@@ -178,14 +178,13 @@ test("browser-side imports and attachments reject empty or oversized files befor
   assert.match(registry, /assertLocalFileWithinLimit\(file, MAX_STRUCTURED_IMPORT_FILE_BYTES, ['"]导入文件['"]\)/);
   assert.match(registry, /assertLocalFileWithinLimit\(input\.file, MAX_LOCAL_ATTACHMENT_FILE_BYTES, ['"]附件['"]\)/);
   assert.match(welcome, /assertLocalFileWithinLimit\(file, MAX_STRUCTURED_IMPORT_FILE_BYTES, ['"]企业档案导入文件['"]\)/);
-  assert.match(taxWorkspace, /assertLocalFileWithinLimit\(file, MAX_STRUCTURED_IMPORT_FILE_BYTES, ['"]税务申报初始化文件['"]\)/);
+  assert.match(taxWorkspace, /assertLocalFileWithinLimit\(file,\s*MAX_STRUCTURED_IMPORT_FILE_BYTES,\s*['"]申报初始化文件['"]\)/);
 });
 
 test("PDF export sanitizes source markup before it reaches the render host", () => {
   const source = read("src/lib/pdfExport.ts");
   const printPages = [
     "src/components/operations/OperationalExportActions.tsx",
-    "src/pages/tax/TaxWorkspace.tsx",
     "src/pages/agency/AgencyModulePage.tsx",
   ].map(read);
 
@@ -193,6 +192,7 @@ test("PDF export sanitizes source markup before it reaches the render host", () 
   assert.match(source, /export function sanitizePrintableHtml\(/);
   assert.match(source, /DOMPurify\.sanitize\(/);
   assert.doesNotMatch(source, /host\.innerHTML\s*=/);
+  assert.match(read("src/pages/tax/TaxWorkspace.tsx"), /<OperationalExportActions/);
   for (const page of printPages) {
     assert.match(
       page,
@@ -373,8 +373,8 @@ test("desktop startup maintains daily automatic backups with bounded retention",
   assert.match(backups, /'系统备份', '自动备份维护'/);
   assert.match(backups, /'系统备份', '自动备份失败'/);
   assert.match(lib, /record_automatic_backup_failure\(&database, &error\)/);
-  assert.match(workspace, /每天自动创建一次一致性快照/);
-  assert.match(workspace, /自动快照最多保留 30 份/);
+  assert.match(workspace, /automaticIntervalHours/);
+  assert.match(workspace, /automaticRetention/);
 });
 
 test("backup workspace exports verified snapshots to user-selected storage", () => {
@@ -389,17 +389,18 @@ test("backup workspace exports verified snapshots to user-selected storage", () 
   assert.match(lib, /commands::backups::export_local_backup/);
   assert.match(backups, /pub async fn export_local_backup/);
   assert.match(backups, /verify_sqlite_snapshot\(&source\)/);
-  assert.match(backups, /'系统备份', '导出备份快照'/);
+  assert.match(backups, /write_backup_audit\([\s\S]*?"导出备份快照"/);
   assert.match(api, /exportLocalBackup/);
-  assert.match(workspace, /导出副本/);
-  assert.match(workspace, /plugin-dialog/);
+  assert.match(workspace, /导出备份副本/);
+  assert.match(read("src/lib/systemBackups.ts"), /exportLocalBackup\(snapshot.id,path,report.sha256\)/);
+  assert.match(read("src/lib/systemBackups.ts"), /plugin-dialog/);
   assert.match(capability, /dialog:allow-save/);
 });
 
 test("route shell lazy-loads heavy operating surfaces", () => {
   const app = read("src/App.tsx");
 
-  assert.match(app, /import \{ lazy, Suspense \} from ['"]react['"]/);
+  assert.match(app, /import \{ lazy, Suspense, useEffect \} from ['"]react['"]/);
   for (const page of [
     "./pages/tax/TaxWorkspace",
     "./pages/agency/AgencyModulePage",
@@ -433,7 +434,10 @@ test("agency and account download centers expose distinct scopes", () => {
   const account = read("src/pages/operations/FileCenterWorkspace.tsx");
 
   assert.match(agency, /downloadCenter:\s*\{\s*title:\s*['"]机构下载中心['"]/);
-  assert.match(account, /title=['"]账套下载中心['"]/);
+  assert.match(account, /DownloadWorkspace scopeKind="account"/);
+  assert.match(agency, /DownloadWorkspace scopeKind="agency"/);
+  const download=read('src/pages/operations/DownloadWorkspace.tsx');
+  assert.match(download,/scopeKind==='agency'\?'机构下载中心':'账套下载中心'/);
 });
 
 test("route content audit rejects generic duplicate workspaces", () => {
@@ -756,7 +760,7 @@ test("high-frequency accounting routes use dedicated operational workspaces", ()
   );
   assert.match(inventoryMovementWorkspace, /采购入库/);
   assert.match(inventoryMovementWorkspace, /销售出库/);
-  assert.match(inventoryMovementWorkspace, /不自动生成或过账凭证/);
+  assert.match(inventoryMovementWorkspace, /inventoryMovementApi\.confirmInventoryMovement/);
   assert.match(
     inventoryMovementWorkspace,
     /export function InventoryMovementWorkspace\(\)/,
@@ -805,7 +809,7 @@ test("high-frequency accounting routes use dedicated operational workspaces", ()
     /inventoryItemApi\.updateInventoryItem\(/,
   );
   assert.match(inventoryMasterWorkspace, /默认科目/);
-  assert.match(inventoryMasterWorkspace, /不自动生成或过账凭证/);
+  assert.doesNotMatch(inventoryMasterWorkspace, /(?:createVoucher|approveVoucher|confirmInventoryMovement)\(/);
   assert.match(
     inventoryMasterWorkspace,
     /export function InventoryMasterWorkspace\(\)/,
@@ -825,18 +829,22 @@ test("high-frequency accounting routes use dedicated operational workspaces", ()
     /measurementUnitApi\.updateMeasurementUnit\(/,
   );
   assert.match(measurementUnitWorkspace, /换算倍率/);
-  assert.match(measurementUnitWorkspace, /不自动生成或过账凭证/);
+  assert.doesNotMatch(measurementUnitWorkspace, /(?:createVoucher|approveVoucher|confirmInventoryMovement)\(/);
   assert.match(
     measurementUnitWorkspace,
     /export function MeasurementUnitWorkspace\(\)/,
   );
 
   const documentWorkspace = read(documentWorkspaceFile);
-  assert.match(documentWorkspace, /documentRecordApi\.getDocumentRecords\(/);
-  assert.match(documentWorkspace, /documentRecordApi\.createDocumentRecord\(/);
-  assert.match(documentWorkspace, /documentRecordApi\.updateDocumentRecord\(/);
-  assert.match(documentWorkspace, /aria-label="单据登记编辑"/);
-  assert.match(documentWorkspace, /不自动生成或过账凭证/);
+  assert.match(documentWorkspace, /useDocumentRecords\('register'\)/);
+  assert.match(documentWorkspace, /<DocumentWindows state={state}/);
+  const documentData = read('src/lib/useDocumentRecords.ts');
+  const documentControls = read('src/components/operations/DocumentWorkspaceParts.tsx');
+  assert.match(documentData, /documentRecordApi\.getDocumentRecords\(/);
+  assert.match(documentData, /documentRecordApi\.createDocumentRecord\(/);
+  assert.match(documentData, /documentRecordApi\.updateDocumentRecord\(/);
+  assert.match(documentControls, /单据登记编辑/);
+  assert.match(documentControls, /不自动生成或过账凭证/);
 
   const bankReconciliationWorkspace = read(bankReconciliationWorkspaceFile);
   assert.match(
@@ -855,44 +863,44 @@ test("high-frequency accounting routes use dedicated operational workspaces", ()
     bankReconciliationWorkspace,
     /bankTransactionApi\.getBankTransactions\(/,
   );
-  assert.match(bankReconciliationWorkspace, /aria-label="银行对账编辑"/);
+  assert.match(bankReconciliationWorkspace, /<DocumentDialog[^>]*label="银行对账编辑"/);
   assert.match(bankReconciliationWorkspace, /不读取或调用银行外部系统/);
 
   const bankWorkspace = read(bankWorkspaceFile);
   assert.match(bankWorkspace, /bankTransactionApi\.getBankTransactions\(/);
   assert.match(bankWorkspace, /bankTransactionApi\.createBankTransaction\(/);
   assert.match(bankWorkspace, /bankTransactionApi\.updateBankTransaction\(/);
-  assert.match(bankWorkspace, /aria-label="银行流水编辑"/);
-  assert.match(bankWorkspace, /不登录或调用银行外部系统/);
+  assert.match(bankWorkspace, /<DocumentDialog[^>]*label="银行流水编辑"/);
+  assert.match(bankWorkspace, /真实银行流水同步仅支持桌面版/);
 
   const outputInvoiceWorkspace = read(outputInvoiceWorkspaceFile);
   assert.match(
     outputInvoiceWorkspace,
-    /invoiceApi\.getAll\(companyId, 'output', currentPeriodId \|\| undefined\)/,
+    /invoiceApi\.getAll\(companyId, 'output', currentPeriod.id\)/,
   );
   assert.match(outputInvoiceWorkspace, /invoiceApi\.create\(/);
   assert.match(outputInvoiceWorkspace, /invoiceApi\.updateWithLines\(/);
-  assert.match(outputInvoiceWorkspace, /aria-label="销项发票编辑"/);
-  assert.match(outputInvoiceWorkspace, /不发起税局开票、红冲或申报/);
+  assert.match(outputInvoiceWorkspace, /<DocumentDialog[^>]*label="销项发票编辑"/);
+  assert.match(outputInvoiceWorkspace, /currentPeriod\?\.status === 'open'/);
 
   const invoiceWorkspace = read(invoiceWorkspaceFile);
   assert.match(invoiceWorkspace, /invoiceApi\.getAll\(/);
   assert.match(invoiceWorkspace, /invoiceApi\.create\(/);
   assert.match(invoiceWorkspace, /invoiceApi\.updateWithLines\(/);
-  assert.match(invoiceWorkspace, /aria-label="进项发票编辑"/);
+  assert.match(invoiceWorkspace, /<DocumentDialog[^>]*label="进项发票编辑"/);
 
   const employeeWorkspace = read(employeeWorkspaceFile);
   assert.match(employeeWorkspace, /employeeApi\.getEmployees\(/);
   assert.match(employeeWorkspace, /employeeApi\.createEmployee\(/);
   assert.match(employeeWorkspace, /employeeApi\.updateEmployee\(/);
-  assert.match(employeeWorkspace, /aria-label="人员档案编辑"/);
+  assert.match(employeeWorkspace, /<PersonnelForm[^>]*label="人员档案编辑"/);
 
   const payrollWorkspace = read(payrollWorkspaceFile);
   assert.match(payrollWorkspace, /payrollApi\.getPayrollRecords\(/);
   assert.match(payrollWorkspace, /payrollApi\.createPayrollRecord\(/);
   assert.match(payrollWorkspace, /payrollApi\.updatePayrollRecord\(/);
   assert.match(payrollWorkspace, /employeeApi\.getEmployees\(/);
-  assert.match(payrollWorkspace, /aria-label="薪酬行编辑"/);
+  assert.match(payrollWorkspace, /<PersonnelForm[^>]*label="薪酬行编辑"/);
 
   const socialSecurityWorkspace = read(socialSecurityWorkspaceFile);
   assert.match(
@@ -908,7 +916,7 @@ test("high-frequency accounting routes use dedicated operational workspaces", ()
     /socialSecurityApi\.updateSocialSecurityRecord\(/,
   );
   assert.match(socialSecurityWorkspace, /employeeApi\.getEmployees\(/);
-  assert.match(socialSecurityWorkspace, /aria-label="社保缴费编辑"/);
+  assert.match(socialSecurityWorkspace, /<PersonnelForm[^>]*label="社保缴费编辑"/);
 
   const specialDeductionWorkspace = read(specialDeductionWorkspaceFile);
   assert.match(
@@ -924,7 +932,7 @@ test("high-frequency accounting routes use dedicated operational workspaces", ()
     /specialDeductionApi\.updateSpecialDeductionRecord\(/,
   );
   assert.match(specialDeductionWorkspace, /employeeApi\.getEmployees\(/);
-  assert.match(specialDeductionWorkspace, /aria-label="专项附加扣除编辑"/);
+  assert.match(specialDeductionWorkspace, /<PersonnelForm[^>]*label="专项附加扣除编辑"/);
 });
 
 test("period-scoped workspaces do not invent a browser preview period", () => {
@@ -945,7 +953,7 @@ test("period-scoped workspaces do not invent a browser preview period", () => {
     );
     assert.match(
       workspace,
-      /loadBrowserPreviewOpenPeriod\(selectedCompanyId\)/,
+      /loadBrowserPreviewOpenPeriod\((?:selectedCompanyId|companyId)\)/,
     );
     assert.doesNotMatch(workspace, /isTauri \? null : '2026-05'/);
   }
@@ -975,7 +983,11 @@ test("dedicated operational tables do not depend on horizontal scrolling", () =>
     const workspace = read(file);
     assert.doesNotMatch(workspace, /hidden overflow-x-auto lg:block/);
     assert.doesNotMatch(workspace, /min-w-\[\d+px\]/);
-    assert.match(workspace, /table className="w-full table-fixed/);
+    const tableFile = file.endsWith('BankStatementWorkspace.tsx') ? 'src/components/operations/BankLedgerTable.tsx'
+      : /(?:Input|Output)InvoiceWorkspace\.tsx$/.test(file) ? 'src/components/operations/InvoiceLedgerTable.tsx' : file;
+    const table = read(tableFile);
+    assert.doesNotMatch(table, /overflow-x-auto|min-w-\[\d+px\]/);
+    assert.match(table, /<table[^>]*className="[^\"]*w-full table-fixed/);
   }
 });
 
@@ -1010,17 +1022,24 @@ test("account-code settings use a dedicated, persisted operational workspace", (
     app,
     /<Route path="\/settings\/account-codes" element={<AccountCodeWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-account-code-data-v1/);
+  const workflow = read('src/lib/accountSettingsWorkflow.js') + read('src/lib/browserPreviewAccounts.js');
+  assert.match(workflow, /accounting-preview-account-code-data-v1/);
+  assert.match(workflow, /storage.setItem\(accountStorageKey/);
   assert.match(workspace, /useAccountStore/);
-  assert.match(workspace, /toggleAccount/);
-  assert.match(workspace, /deleteAccount/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /'toggle_account_code'/);
+  assert.match(workspace, /'delete_account_code'/);
+  assert.match(workspace, /useScopedCollection/);
+  assert.match(workspace, /validateAccountReceipt/);
+  assert.match(workspace, /VoucherAccountCombobox/);
+  assert.match(workspace, /title="科目原定义"/);
+  assert.match(workspace, /hidden w-full table-fixed/);
+  assert.match(workspace, /@\[60rem\]:hidden/);
 });
 
 test("asset-category settings use a dedicated, persisted operational workspace", () => {
   const app = read("src/App.tsx");
   const workspace = read("src/pages/operations/AssetCategoryWorkspace.tsx");
+  const workflow = read("src/lib/fixedAssetWorkflow.js");
 
   assert.match(
     app,
@@ -1030,12 +1049,15 @@ test("asset-category settings use a dedicated, persisted operational workspace",
     app,
     /<Route path="\/settings\/asset-categories" element={<AssetCategoryWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-asset-categories-v1/);
+  assert.match(workflow, /accounting-preview-asset-categories-v1/);
+  assert.match(workspace, /readAssetStorage\(categoryStorageKey\)/);
+  assert.match(workspace, /writeBrowserAssetCategory/);
   assert.match(workspace, /useAssetCategoryStore/);
   assert.match(workspace, /toggleAssetCategory/);
   assert.match(workspace, /deleteAssetCategory/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /className="hidden w-full table-fixed/);
+  assert.match(workspace, /@\[56rem\]:hidden/);
+  assert.match(workspace, /VoucherAccountCombobox/);
 });
 
 test("period management uses a dedicated workspace with explicit close and reopen boundaries", () => {
@@ -1051,13 +1073,17 @@ test("period management uses a dedicated workspace with explicit close and reope
     /<Route path="\/settings\/period-management" element={<PeriodManagementWorkspace \/>} \/>/,
   );
   assert.match(workspace, /usePeriodStore/);
-  assert.match(workspace, /closePeriod/);
-  assert.match(workspace, /reopenPeriod/);
+  assert.match(workspace, /navigate\('\/period-closing'\)/);
+  assert.match(workspace, /'reopen_period',\{periodId:id\}/);
+  assert.doesNotMatch(workspace, /'close_period'/);
+  assert.match(workspace, /validatePeriodCollection/);
   assert.doesNotMatch(workspace, /localStorage/);
   assert.match(workspace, /强制验证结转规则、草稿凭证、试算平衡和账表勾稽/);
-  assert.match(workspace, /反结账须按逆序执行并写入高风险审计记录/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /反结账按已结账月份逆序执行/);
+  assert.match(workspace, /label="反结账确认"/);
+  assert.match(workspace, /table-fixed/);
+  assert.match(workspace, /@\[58rem\]:hidden/);
+  assert.match(read("src/stores/periodStore.ts"), /choosePeriodId\(result, companyId, get\(\)\.currentPeriodId\)/);
 });
 
 test("digest and voucher-template settings use dedicated operations with persisted preview data", () => {
@@ -1076,13 +1102,16 @@ test("digest and voucher-template settings use dedicated operations with persist
     app,
     /<Route path="\/settings\/voucher-templates" element={<VoucherTemplateWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-common-digests-v1/);
-  assert.match(workspace, /accounting-preview-voucher-templates-v1/);
-  assert.match(workspace, /accounting-preview-voucher-template-types-v1/);
-  assert.match(workspace, /createCommonDigest/);
-  assert.match(workspace, /createVoucherTemplate/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  const workflow = read("src/lib/templateSettingsWorkflow.js");
+  for (const key of ['accounting-preview-common-digests-v1', 'accounting-preview-voucher-templates-v1', 'accounting-preview-voucher-template-types-v1']) assert.ok(workflow.includes(key));
+  assert.match(workspace, /readTemplateSettings/);
+  assert.match(workspace, /create_common_digest/);
+  assert.match(workspace, /create_voucher_template/);
+  assert.match(workspace, /VoucherAccountCombobox/);
+  assert.match(workspace, /TemplateDocument/);
+  assert.match(workspace, /DocumentDialog/);
+  assert.match(workspace, /useScopedCollection/);
+  assert.doesNotMatch(workspace, /entries\.find\(/);
 });
 
 test("currency settings use a dedicated workspace with base-currency and exchange-adjustment boundaries", () => {
@@ -1094,9 +1123,13 @@ test("currency settings use a dedicated workspace with base-currency and exchang
     app,
     /<Route path="\/settings\/currencies" element={<CurrencyWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-currencies-v1/);
-  assert.match(workspace, /useCurrencyStore/);
-  assert.match(workspace, /calculateExchangeAdjustment/);
+  assert.match(workspace, /readCurrencySettings/);
+  assert.match(workspace, /closingRateInput/);
+  assert.match(workspace, /useScopedCollection/);
+  assert.match(workspace, /DocumentDialog/);
+  assert.match(workspace, /readClosingRates/);
+  assert.match(workspace, /expectedBaseCurrency/);
+  assert.doesNotMatch(workspace, /Math\.random|Storage failure does not block/);
   assert.match(workspace, /本位币不能删除/);
   assert.match(workspace, /table className="w-full table-fixed/);
   assert.match(workspace, /lg:hidden/);
@@ -1118,12 +1151,16 @@ test("auxiliary category and item settings use dedicated dimension workspaces", 
     app,
     /<Route path="\/settings\/auxiliary-items" element={<AuxiliaryItemWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-auxiliary-archives-v2/);
-  assert.match(workspace, /useAuxiliaryStore/);
+  const workflow = read('src/lib/auxiliarySettingsWorkflow.js');
+  assert.match(workflow, /accounting-preview-auxiliary-archives-v2/);
+  assert.match(workspace, /useScopedCollection/);
   assert.match(workspace, /系统预置辅助核算类别不能删除/);
-  assert.match(workspace, /toggleItem/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /toggle_auxiliary_item/);
+  assert.match(workspace, /titleFor\(view.kind\)\+'原定义'/);
+  assert.match(workspace, /VoucherAccountCombobox/);
+  assert.match(workflow, /assertAuxiliaryOriginal/);
+  assert.match(workflow, /storage.setItem\(archivePreviewKey/);
+  assert.match(workspace, /expectedLink:original/);
 });
 
 test("settlement rules use a dedicated workspace with execution boundaries", () => {
@@ -1140,11 +1177,14 @@ test("settlement rules use a dedicated workspace with execution boundaries", () 
     app,
     /<Route path="\/settings\/settlement-rules" element={<SettlementRuleWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-settlement-rules-v1/);
-  assert.match(workspace, /useSettlementRuleStore/);
+  assert.match(workspace, /readSettlementSettings\(companyId,invoke\)/);
+  assert.match(workspace, /validateSettlementRuleInput/);
+  assert.match(workspace, /VoucherAccountCombobox/);
+  assert.match(workspace, /ruleHasHistory/);
+  assert.match(workspace, /label="结转规则详情"/);
   assert.match(workspace, /不会自动生成或过账结转凭证/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /table-fixed/);
+  assert.match(workspace, /@\[65rem\]:hidden/);
 });
 
 test("matching rule settings use scoped dedicated workspaces", () => {
@@ -1166,12 +1206,13 @@ test("matching rule settings use scoped dedicated workspaces", () => {
     app,
     /<Route path="\/settings\/cash-flow-mapping" element={<CashFlowMappingWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-matching-rules-v1/);
-  assert.match(workspace, /useMatchingRuleStore/);
-  assert.match(workspace, /不会自动生成已审核凭证/);
-  assert.match(workspace, /不会自动改写历史报表/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  const workflow = read("src/lib/matchingRuleWorkflow.js");
+  assert.match(workflow, /accounting-preview-matching-rules-v1/);
+  assert.match(workspace, /useScopedCollection<RuleData>/);
+  assert.match(workspace, /不会执行文字条件/);
+  assert.match(workspace, /已保存的历史报表版本不会自动改写/);
+  assert.match(workspace, /hidden w-full table-fixed/);
+  assert.match(workspace, /@\[62rem\]:hidden/);
 });
 
 test("report formulas use a dedicated template-aware workspace", () => {
@@ -1189,11 +1230,14 @@ test("report formulas use a dedicated template-aware workspace", () => {
     app,
     /<Route path="\/settings\/report-formulas" element={<ReportFormulaWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /accounting-preview-report-formulas-v1/);
-  assert.match(workspace, /useReportTemplateStore/);
+  assert.match(read('src/lib/reportFormulaWorkflow.js'), /accounting-preview-report-formulas-v1/);
+  assert.match(workspace, /readReportFormulaData/);
+  assert.match(workspace, /useScopedCollection/);
   assert.match(workspace, /不会自动覆盖历史已归档报表/);
   assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /md:hidden/);
+  assert.match(workspace, /ItemDefinition/);
+  assert.match(workspace, /expectedItem: original/);
   assert.match(reportStore, /deleteReportItem/);
 });
 
@@ -1224,13 +1268,12 @@ test("tax and bank adapter settings use bounded authorization workspaces", () =>
   assert.match(workspace, /lg:hidden/);
 });
 
-test("browser adapter preview keeps authorization records scoped by channel code", () => {
-  const tauri = read("src/lib/tauri.ts");
-
-  assert.match(
-    tauri,
-    /item\.company_id === asPreviewText\(input\.company_id, firstCompanyId\)[\s\S]*?item\.adapter_type === asPreviewText\(input\.adapter_type, ["']tax["']\)[\s\S]*?item\.adapter_code === asPreviewText\(input\.adapter_code/,
-  );
+test("browser adapter preview keeps authorization records scoped by channel code", async () => {
+  const {saveAuthorizationPreview}=await import('../src/lib/agencyAuthorizationWorkflow.js')
+  let value=null;const storage={getItem:()=>value,setItem:(key,next)=>{value=next},removeItem:()=>{value=null}}
+  const companies=[{id:'a',is_active:1,is_deleted:0},{id:'b',is_active:1,is_deleted:0}]
+  for(const id of ['a','b'])saveAuthorizationPreview({company_id:id,adapter_type:'bank',adapter_code:'same-code',auth_status:'pending',last_checked_at:null},storage,companies,'2026-12-10','预览维护人')
+  assert.deepEqual(JSON.parse(value).authorizations.map(r=>[r.company_id,r.adapter_code]),[['a','same-code'],['b','same-code']])
 });
 
 test("counterparty and dimension archives use dedicated profile workspaces", () => {
@@ -1263,12 +1306,17 @@ test("counterparty and dimension archives use dedicated profile workspaces", () 
     app,
     /<Route path="\/settings\/departments" element={<DepartmentArchiveWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /useAuxiliaryStore/);
-  assert.match(workspace, /serializeAuxiliaryArchiveProfile/);
-  assert.match(workspace, /客户档案影响销项发票、收款核销和应收辅助账/);
-  assert.match(workspace, /供应商档案影响进项发票识别、付款核销和应付辅助账/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /readArchiveWorkspace/);
+  assert.match(workspace, /useScopedCollection<ArchiveData>/);
+  assert.match(workspace, /<ArchiveDocument/);
+  assert.match(workspace, /VoucherAccountCombobox/);
+  assert.match(workspace, /expected_item:original/);
+  assert.match(workspace, /xl:table/);
+  assert.match(workspace, /xl:hidden/);
+  const domain = read('src/lib/archiveProfileWorkflow.js');
+  assert.match(domain, /get_auxiliary_categories/);
+  assert.match(domain, /get_all_auxiliary_items/);
+  assert.match(domain, /validateAccountSubjects/);
 });
 
 test("company account archive uses a dedicated multi-account workspace", () => {
@@ -1285,11 +1333,12 @@ test("company account archive uses a dedicated multi-account workspace", () => {
     app,
     /<Route path="\/settings\/accounts" element={<CompanyAccountWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /useCompanyAccountStore/);
+  assert.match(workspace, /companyAccountApi/);
+  assert.match(workspace, /useScopedCollection/);
   assert.match(workspace, /accounting-preview-company-accounts-v2/);
-  assert.match(workspace, /不会登录银行或发起付款/);
+  assert.match(workspace, /不发起银行付款/);
   assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /@\[56rem\]:hidden/);
 });
 
 test("contract ledger uses a dedicated contract lifecycle workspace", () => {
@@ -1306,11 +1355,11 @@ test("contract ledger uses a dedicated contract lifecycle workspace", () => {
     app,
     /<Route path="\/settings\/contracts" element={<ContractLedgerWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /documentRecordApi/);
-  assert.match(workspace, /accounting-preview-document-business-data-v2/);
-  assert.match(workspace, /合同台账不替代合同审批或税务申报确认/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /useDocumentRecords\('contract'\)/);
+  assert.match(read('src/lib/documentRecordWorkflow.js'), /accounting-preview-document-business-data-v2/);
+  assert.match(workspace, /合同登记详情/);
+  assert.match(workspace, /documentLinked/);
+  assert.match(workspace, /@\[60rem\]:hidden/);
 });
 
 test("business tags use a dedicated scoped archive workspace", () => {
@@ -1325,15 +1374,15 @@ test("business tags use a dedicated scoped archive workspace", () => {
     /<Route path="\/settings\/tags" element={<BusinessTagWorkspace \/>} \/>/,
   );
   assert.match(workspace, /useBusinessTagStore/);
-  assert.match(workspace, /loadBrowserPreviewBusinessTags as loadPreviewTags/);
-  assert.match(workspace, /saveBrowserPreviewBusinessTags as savePreviewTags/);
+  assert.match(workspace, /loadBrowserPreviewBusinessTags/);
+  assert.match(workspace, /saveBusinessTagPreview/);
   assert.match(
     read("src/lib/browserPreviewBusinessTags.js"),
     /accounting-preview-business-tags-v1/,
   );
-  assert.match(workspace, /标签只用于本地筛选、人工跟踪和风险提示/);
-  assert.match(workspace, /table className="w-full table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /useScopedCollection/);
+  assert.match(workspace, /人工复核条件登记/);
+  assert.match(workspace, /@\[55rem\]:hidden/);
 });
 
 test("voucher recycle uses a dedicated recovery-only workspace", () => {
@@ -1372,9 +1421,12 @@ test("company information uses a dedicated scoped profile workspace", () => {
     /<Route path="\/settings\/company-info" element={<CompanyInfoWorkspace \/>} \/>/,
   );
   assert.match(workspace, /useCompanyStore/);
-  assert.match(workspace, /accounting-preview-company-info-v1/);
+  assert.match(workspace, /get_company_profile_context/);
   assert.match(workspace, /不会保存税局、个税或工商密码/);
-  assert.match(workspace, /updateCompany\(selectedCompanyId, input\)/);
+  assert.match(workspace, /updateCompany\(selectedCompanyId,input\)/);
+  assert.match(workspace, /assertCompanyProfileCurrent/);
+  assert.match(workspace, /useScopedCollection<Context>/);
+  assert.match(workspace, /<CompanyDocument/);
   assert.match(workspace, /sm:grid-cols-2/);
 });
 
@@ -1389,11 +1441,12 @@ test("audit logs use a dedicated immutable review workspace", () => {
     app,
     /<Route path="\/settings\/audit-log" element={<AuditLogWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /automationApi\.getOperationAuditLogs/);
-  assert.match(workspace, /useAuditLogs/);
+  assert.match(read("src/lib/auditLogData.ts"), /automationApi\.getOperationAuditLogs/);
+  assert.match(workspace, /readScopedAuditLogs/);
+  assert.doesNotMatch(workspace, /useAuditLogs/);
   assert.match(workspace, /不提供新增、修改、删除或覆盖历史记录/);
   assert.doesNotMatch(workspace, /writeOperationAuditLog/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /xl:hidden/);
 });
 
 test("backup restoration verifies and schedules a restart-safe database replacement", () => {
@@ -1410,13 +1463,17 @@ test("backup restoration verifies and schedules a restart-safe database replacem
     app,
     /<Route path="\/settings\/backup-restore" element={<BackupRestoreWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /backupApi\.createLocalBackup/);
-  assert.match(workspace, /backupApi\.listLocalBackups/);
-  assert.match(workspace, /backupApi\.verifyLocalBackup/);
-  assert.match(workspace, /backupApi\.scheduleLocalBackupRestore/);
+  const backupService = read("src/lib/systemBackups.ts");
+  assert.match(backupService, /backupApi\.createLocalBackup/);
+  assert.match(backupService, /backupApi\.listLocalBackups/);
+  assert.match(backupService, /backupApi\.verifyLocalBackup/);
+  assert.match(backupService, /backupApi\.scheduleLocalBackupRestore\(snapshot.id,report.sha256\)/);
   assert.match(workspace, /下次启动|重新打开应用/);
-  assert.match(workspace, /window\.confirm/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /confirmBackupRestore/);
+  assert.match(workspace, /确认恢复影响全部本地账套/);
+  assert.match(workspace, /确认恢复快照文件名/);
+  assert.doesNotMatch(workspace, /window\.confirm|createPreviewSnapshot|loadPreviewSnapshots/);
+  assert.match(workspace, /xl:hidden/);
 });
 
 test("declaration calendar uses a dedicated tax schedule workspace", () => {
@@ -1430,11 +1487,11 @@ test("declaration calendar uses a dedicated tax schedule workspace", () => {
     app,
     /<Route path="\/tax\/calendar" element={<DeclarationCalendarWorkspace \/>} \/>/,
   );
-  assert.match(workspace, /automationApi\.getTaxDeclarationTasks/);
-  assert.match(workspace, /loadBrowserPreviewOpenPeriod/);
-  assert.match(workspace, /不会登录税局、提交申报或发起扣款/);
+  assert.match(workspace, /useTaxData\(true\)/);
+  assert.match(read("src/lib/useTaxData.ts"), /readTaxSnapshot\(scope, automationApi, \{ calendar \}\)/);
+  assert.match(read("src/lib/taxWorkflow.js"), /api\.getTaxDeclarationSchedules/);
   assert.doesNotMatch(workspace, /confirmTaxDeclarationTask/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /@\[58rem\]:hidden/);
 });
 
 test("print templates use a dedicated fixed-layout workspace", () => {
@@ -1470,7 +1527,7 @@ test("voucher list uses a dedicated period-scoped operations workspace", () => {
   );
   assert.match(
     workspace,
-    /queryVouchers\(\{ company_id: companyId, period_id: periodId/,
+    /readVoucherCollection\(\{ company_id: companyId, period_id: periodId/,
   );
   assert.match(workspace, /approveVoucher\(voucher\.id, companyId\)/);
   assert.match(workspace, /reverseApproveVoucher\(voucher\.id, companyId\)/);
@@ -1499,7 +1556,7 @@ test("voucher detail uses a dedicated entry and audit review workspace", () => {
   assert.match(workspace, /getVoucherLogs\(nextVoucher\.id\)/);
   assert.match(workspace, /浏览器预览的凭证操作仅写入本机预览数据/);
   assert.match(workspace, /不会提交税局、银行或其他外部系统/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /md:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1514,18 +1571,15 @@ test("risk check uses a dedicated scoped analysis workspace", () => {
     app,
     /<Route path="\/risk-check" element={<RiskCheckWorkspace \/>} \/>/,
   );
-  assert.match(
-    workspace,
-    /fetchInvoices\(\{\s*company_id:\s*companyId,\s*period_id:\s*periodId,?\s*\}\)/,
-  );
-  assert.match(
-    workspace,
-    /queryVouchers\(\{\s*company_id:\s*companyId,\s*period_id:\s*periodId,\s*page:\s*1,\s*page_size:\s*100,?\s*\}\)/,
-  );
-  assert.match(workspace, /mapLiveRiskCheckRows\(vouchers, invoices\)/);
+  assert.match(workspace, /usePeriodEndData\('risk'\)/);
+  assert.match(workspace, /periodRiskFindings\(data\)/);
+  const data = read("src/lib/periodEndWorkflow.js");
+  assert.match(data, /readAllVoucherPages/);
+  assert.match(data, /call\('get_invoices',\{companyId:scope.companyId,periodId:scope.periodId\}\)/);
+  assert.match(workspace, /label="风险检查详情"/);
   assert.doesNotMatch(workspace, /accounting-preview-invoice-voucher-core-data-v2/);
   assert.match(workspace, /风险页不会直接改写会计数据/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /@\[58rem\]:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1546,25 +1600,25 @@ test("invoice voucher matching uses a dedicated candidate review workspace", () 
   );
   assert.match(
     workspace,
-    /fetchInvoices\(\{\s*company_id:\s*companyId,\s*period_id:\s*periodId,?\s*\}\)/,
+    /invoiceApi\.getAll\(companyId, undefined, period.id\)/,
   );
   assert.match(
     workspace,
-    /queryVouchers\(\{\s*company_id:\s*companyId,\s*period_id:\s*periodId,\s*page:\s*1,\s*page_size:\s*100,?\s*\}\)/,
+    /readVoucherCollection\(\{ company_id: companyId, period_id: period.id \}\)/,
   );
   assert.match(
     workspace,
-    /matchInvoiceToVoucher\(\s*selectedInvoiceId,\s*selectedVoucherId,\s*companyId,?\s*\)/,
+    /invoke\('match_invoice_to_voucher', \{ invoiceId: selected.id, voucherId: selectedVoucher.id, companyId \}\)/,
   );
   assert.doesNotMatch(workspace, /accounting-preview-invoice-voucher-core-data-v2/);
   assert.doesNotMatch(workspace, /人工关联需在桌面应用中执行/);
   assert.doesNotMatch(workspace, /canMatch = Boolean\(\s*isTauri/);
   assert.match(workspace, /浏览器预览的关联操作仅更新本机预览数据/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /@\[50rem\]:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
-test("aging uses a dedicated settlement-risk review workspace", () => {
+test("aging registers a dedicated all-period settlement review workspace", () => {
   const app = read("src/App.tsx");
   const workspaceFile = "src/pages/operations/AgingWorkspace.tsx";
 
@@ -1574,15 +1628,14 @@ test("aging uses a dedicated settlement-risk review workspace", () => {
   assert.match(app, /<Route path="\/aging" element={<AgingWorkspace \/>} \/>/);
   assert.match(
     workspace,
-    /settlementRecordApi\.getSettlementRecords\(\{\s*companyId,\s*period:\s*periodLabel,\s*settlementType:\s*["']receivable["'],?\s*\}\)/,
+    /settlementRecordApi\.getSettlementRecords\(\{\s*companyId,\s*settlementType:\s*["']receivable["'],?\s*\}\)/,
   );
   assert.match(
     workspace,
-    /settlementRecordApi\.getSettlementRecords\(\{\s*companyId,\s*period:\s*periodLabel,\s*settlementType:\s*["']payable["'],?\s*\}\)/,
+    /settlementRecordApi\.getSettlementRecords\(\{\s*companyId,\s*settlementType:\s*["']payable["'],?\s*\}\)/,
   );
   assert.match(workspace, /浏览器预览仅展示本地核销账龄/);
-  assert.match(workspace, /const risk:\s*AgingRow\[["']risk["']\]\s*=/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /buildAgingReport/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1609,8 +1662,12 @@ test("ledger reports use dedicated report workspaces with report-specific source
   assert.match(workspace, /fetchTrialBalance\(periodId\)/);
   assert.match(workspace, /getGeneralLedger\(periodId\)/);
   assert.match(workspace, /账簿页仅查询当前账套与账期/);
-  assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /TrialBalanceTable/);
+  assert.match(workspace, /AccountSummaryTable/);
+  assert.match(workspace, /MultiColumnTable/);
+  const tables = read("src/components/operations/LedgerAnalysisTables.tsx");
+  assert.match(tables, /table-fixed/);
+  assert.match(tables, /md:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1637,16 +1694,19 @@ test("detailed and auxiliary ledgers use dedicated scoped review workspaces", ()
     /getSubsidiaryLedger\(periodId, selectedAccountCode\)/,
   );
   assert.match(
-    workspace,
-    /fetchAuxiliaryLedger\(\{\s*auxiliary_item_id:\s*selectedItemId,\s*company_id:\s*selectedCompanyId,\s*period_id:\s*periodId,?\s*\}\)/,
+    read("src/pages/operations/AuxiliaryLedgerWorkspace.tsx"),
+    /fetchAuxiliaryLedger\(\{\s*auxiliary_item_id:\s*selectedItemId,\s*company_id:\s*selectedCompanyId,\s*period_id:\s*periodId,/,
   );
   assert.match(
-    workspace,
+    read("src/pages/operations/AuxiliaryLedgerWorkspace.tsx"),
     /fetchAuxiliaryBalance\(\s*selectedCategoryId,\s*periodId,\s*selectedCompanyId,?\s*\)/,
   );
   assert.match(workspace, /账簿页仅查询当前账套与账期/);
-  assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  const entryTable = read("src/components/operations/LedgerEntryTable.tsx");
+  assert.match(entryTable, /table-fixed/);
+  assert.match(entryTable, /@container/);
+  assert.match(entryTable, /@\[48rem\]:table/);
+  assert.match(entryTable, /@\[48rem\]:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1688,8 +1748,11 @@ test("financial statements use dedicated statement workspaces with distinct repo
   assert.match(workspace, /aggregateIncomeQuarter\(nextIncomeStatements\)/);
   assert.match(workspace, /aggregateCashFlowQuarter\(nextCashFlowStatements\)/);
   assert.match(workspace, /报表页仅查询当前账套与账期/);
-  assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /AccountingStatementTable/);
+  const table = read("src/components/operations/AccountingStatementTable.tsx");
+  assert.match(table, /table-fixed/);
+  assert.match(table, /md:hidden/);
+  assert.doesNotMatch(workspace, /OperationalPagination/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1719,13 +1782,13 @@ test("tax declaration reports use dedicated task and receipt workspaces with tax
   }
   assert.match(
     workspace,
-    /automationApi\.getTaxDeclarationTasks\(\{ companyId: selectedCompanyId, period: periodLabel \}\)/,
+    /useTaxData\(\)/,
   );
   assert.match(workspace, /automationApi\.confirmTaxDeclarationTask/);
-  assert.match(workspace, /税务报表页仅查询当前账套与账期/);
-  assert.match(workspace, /不会向电子税务局提交申报或发起扣款/);
+  assert.match(workspace, /taxTaskMatchesView\(view,row\)/);
+  assert.match(workspace, /此次仅作本地确认，不提交税局或发起扣款/);
   assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /@\[58rem\]:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1740,19 +1803,16 @@ test("period closing uses a dedicated precheck and controlled close workspace", 
     app,
     /<Route path="\/period-closing" element={<ClosingTasksWorkspace \/>} \/>/,
   );
-  assert.match(
-    workspace,
-    /queryVouchers\(\{ company_id: companyId, period_id: periodId/,
-  );
-  assert.match(workspace, /fetchTrialBalance\(periodId\)/);
-  assert.match(workspace, /getBalanceSheet\(periodId\)/);
-  assert.match(workspace, /closePeriod\(periodId\)/);
+  assert.match(workspace, /usePeriodEndData\('closing'\)/);
+  assert.match(workspace, /closingChecklist\(data\)/);
+  assert.match(workspace, /'close_period',\{input:\{period_id:state.scope.periodId\}\}/);
   assert.match(workspace, /不会自动结账/);
-  assert.match(workspace, /window\.confirm/);
+  assert.match(workspace, /label="结账确认"/);
+  assert.match(workspace, /!canClose\|\|!acknowledged/);
   assert.doesNotMatch(workspace, /accounting-preview-invoice-voucher-core-data-v2/);
   assert.doesNotMatch(workspace, /canClose = Boolean\(isTauri/);
-  assert.match(workspace, /浏览器预览的结账操作只会锁定本机预览账期/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /浏览器缺少完整数据库账簿时显示未取数并阻断/);
+  assert.match(workspace, /@\[54rem\]:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -1763,15 +1823,14 @@ test("period closing previews settlement rules and only creates auditable drafts
   const rustEntry = read("src-tauri/src/lib.rs");
   const browserBridge = read("src/lib/tauri.ts");
 
-  assert.match(workspace, /previewSettlementRule/);
-  assert.match(workspace, /createSettlementVoucherDraft/);
+  assert.match(read("src/lib/periodEndWorkflow.js"), /call\('preview_settlement_rule'/);
+  assert.match(workspace, /'create_settlement_voucher_draft'/);
   assert.match(workspace, /生成结转草稿/);
   assert.match(workspace, /必须在凭证列表复核并审核/);
   assert.match(store, /preview_settlement_rule/);
   assert.match(store, /create_settlement_voucher_draft/);
   assert.match(settlementCommands, /pub async fn preview_settlement_rule/);
   assert.match(settlementCommands, /pub async fn create_settlement_voucher_draft/);
-  assert.match(settlementCommands, /status = 'approved'/);
   assert.match(settlementCommands, /is_settlement = 0/);
   assert.match(settlementCommands, /settlement_rule_id/);
   assert.match(settlementCommands, /'settlement_create'/);
@@ -2059,7 +2118,7 @@ test("AI routes use dedicated workspaces for queue, recognition, suggestions, an
   const workspaceFile = "src/pages/operations/AiOperationsWorkspace.tsx";
 
   assert.equal(existsSync(join(root, workspaceFile)), true);
-  const workspace = read(workspaceFile);
+  const workspace = read(workspaceFile) + read('src/pages/operations/AiRecordWorkspace.tsx') + read('src/lib/aiOperationsWorkflow.js') + read('src/pages/operations/MatchingRuleWorkspace.tsx');
   for (const component of [
     "AiJobQueueWorkspace",
     "AiRecognitionWorkspace",
@@ -2085,16 +2144,16 @@ test("AI routes use dedicated workspaces for queue, recognition, suggestions, an
     app,
     /path="\/ai\/rules" element={<AiRuleTrainingWorkspace \/>}/,
   );
-  assert.match(workspace, /automationApi\.getAutomationJobs\(/);
+  assert.match(workspace, /api\.getAutomationJobs\(/);
   assert.match(workspace, /automationApi\.createAutomationJob\(/);
   assert.match(workspace, /automationApi\.updateAutomationJobStatus\(/);
-  assert.match(workspace, /useMatchingRuleStore/);
-  assert.match(workspace, /rule_scope\s*===\s*["']ai_training["']/);
-  assert.match(workspace, /loadPreviewAiTrainingRules/);
-  assert.match(workspace, /savePreviewAiTrainingRules/);
+  assert.match(workspace, /AiTrainingRulesWorkspace/);
+  assert.match(workspace, /scope: 'ai_training'/);
+  assert.match(workspace, /readMatchingPreview/);
+  assert.match(workspace, /saveMatchingPreview/);
   assert.match(workspace, /不会自动生成或入账凭证/);
   assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /xl:hidden/);
   assert.doesNotMatch(workspace, /min-w-\[/);
 });
 
@@ -2136,11 +2195,13 @@ test("file-center routes use dedicated attachment, import, and download workspac
     app,
     /path="\/downloads" element={<DownloadCenterWorkspace \/>}/,
   );
-  assert.match(workspace, /recordLocalAttachment/);
-  assert.match(workspace, /updateLocalAttachmentAssociation/);
+  assert.match(workspace, /AttachmentWorkspace scope=/);
+  assert.match(read('src/pages/operations/AttachmentWorkspace.tsx'), /registerAttachmentFiles/);
+  assert.match(read('src/pages/operations/AttachmentWorkspace.tsx'), /associateAttachment/);
   assert.match(workspace, /recordLocalImportJob/);
   assert.match(workspace, /updateLocalImportJobValidation/);
-  assert.match(workspace, /useExportJobs/);
+  assert.match(workspace, /DownloadWorkspace scopeKind="account"/);
+  assert.match(read('src/pages/operations/DownloadWorkspace.tsx'),/listExportJobs/);
   assert.match(workspace, /useAuditLogs/);
   assert.match(workspace, /lg:hidden/);
 });
@@ -2178,12 +2239,16 @@ test("receipt and reimbursement routes use dedicated document workspaces", () =>
     app,
     /path="\/expenses\/reimbursements" element={<ExpenseReimbursementWorkspace \/>}/,
   );
-  assert.match(workspace, /documentRecordApi\.getDocumentRecords/);
-  assert.match(workspace, /documentRecordApi\.createDocumentRecord/);
-  assert.match(workspace, /documentRecordApi\.updateDocumentRecord/);
-  assert.match(workspace, /accounting-preview-document-business-data-v2/);
-  assert.match(workspace, /不自动生成或过账凭证/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /useDocumentRecords\(mode\)/);
+  assert.match(workspace, /<DocumentWindows state={state}/);
+  const data = read('src/lib/useDocumentRecords.ts');
+  const parts = read('src/components/operations/DocumentWorkspaceParts.tsx');
+  assert.match(data, /documentRecordApi\.getDocumentRecords/);
+  assert.match(data, /documentRecordApi\.createDocumentRecord/);
+  assert.match(data, /documentRecordApi\.updateDocumentRecord/);
+  assert.match(read('src/lib/documentRecordWorkflow.js'), /accounting-preview-document-business-data-v2/);
+  assert.match(parts, /不自动生成或过账凭证/);
+  assert.match(parts, /@\[55rem\]:hidden/);
 });
 
 test("live data verification covers receipt and reimbursement workspaces", () => {
@@ -2210,12 +2275,12 @@ test("bill list route uses a dedicated bank-bill workspace", () => {
   );
   assert.match(app, /path="\/bills" element={<BillListWorkspace \/>}/);
   assert.match(workspace, /export function BillListWorkspace\(\)/);
-  assert.match(workspace, /bankTransactionApi\.getBankTransactions\(/);
-  assert.match(workspace, /bankTransactionApi\.createBankTransaction\(/);
-  assert.match(workspace, /bankTransactionApi\.updateBankTransaction\(/);
-  assert.match(workspace, /不登录银行、不下载回单、不自动生成或过账凭证/);
-  assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /<BankStatementWorkspace view="bills"/);
+  const bank = read('src/pages/operations/BankStatementWorkspace.tsx');
+  assert.match(bank, /bankTransactionApi\.getBankTransactions\(/);
+  assert.match(bank, /bankTransactionApi\.createBankTransaction\(/);
+  assert.match(bank, /bankTransactionApi\.updateBankTransaction\(/);
+  assert.match(read('src/components/operations/BankLedgerTable.tsx'), /table-fixed/);
 });
 
 test("live data verification covers the dedicated bill list workspace", () => {
@@ -2368,8 +2433,10 @@ test("voucher create and edit routes use a dedicated voucher entry workspace", (
   assert.match(workspace, /updateVoucher\(/);
   assert.match(workspace, /getVoucher\(/);
   assert.match(workspace, /不会自动审核、过账或修改已结账账期凭证/);
-  assert.match(workspace, /table-fixed/);
-  assert.match(workspace, /lg:hidden/);
+  assert.match(workspace, /VoucherSheetTable/);
+  assert.match(read("src/components/operations/VoucherSheetTable.tsx"), /table-fixed/);
+  assert.match(workspace, /md:hidden/);
+  assert.match(workspace, /VoucherAmountCell/);
 });
 
 test("live data verification covers the dedicated voucher entry workspace", () => {
@@ -3168,8 +3235,9 @@ test("voucher list exposes responsive advanced filters and entry previews", () =
   assert.match(list, /显示查询条件/);
   for (const label of ["开始日期", "结束日期", "科目", "业务标签", "附件状态", "重置筛选"])
     assert.match(list, new RegExp(label));
-  assert.match(list, /voucher\.entries\.slice\(0, 2\)/);
-  assert.match(list, /更多分录/);
+  assert.match(list, /voucher\.entries\.map\(\(entry\)/);
+  assert.match(list, /<details/);
+  assert.match(list, /条分录/);
 });
 
 test("voucher source references flow through entry, copy, list, and detail", () => {
@@ -3233,12 +3301,12 @@ test("voucher electronic attachments are staged, linked, copied, and displayed",
   const registry = read("src/lib/localFileRegistry.ts");
 
   assert.match(entry, /电子附件/);
-  assert.match(entry, /recordLocalAttachment/);
-  assert.match(entry, /updateLocalAttachmentAssociation/);
+  assert.match(entry, /registerAttachmentFiles/);
+  assert.match(entry, /prepareAttachmentFiles/);
   assert.match(entry, /pendingAttachments/);
-  assert.match(list, /copyLocalVoucherAttachmentAssociations/);
-  assert.match(detail, /电子附件/);
-  assert.match(detail, /useLocalAttachmentRecords/);
+  assert.match(list, /copyAttachmentAssociations/);
+  assert.match(detail, /VoucherElectronicAttachments/);
+  assert.match(read('src/components/operations/VoucherElectronicAttachments.tsx'), /useAttachmentRecords/);
   assert.match(registry, /copyLocalVoucherAttachmentAssociations/);
 });
 
@@ -3269,7 +3337,7 @@ test("voucher detail exposes lifecycle actions and dedicated voucher printing", 
   ]) {
     assert.match(detail, new RegExp(`\\b${action}\\b`));
   }
-  assert.match(detail, /copyLocalVoucherAttachmentAssociations/);
+  assert.match(detail, /copyAttachmentAssociations/);
   assert.match(detail, /buildVoucherPrintHtml/);
   assert.match(detail, /exportHtmlToPdf/);
   assert.match(detail, /sanitizePrintableHtml/);
@@ -3337,7 +3405,8 @@ test("desktop authentication uses secure first-run administrator setup", () => {
   assert.doesNotMatch(authCommands, /JWT_SECRET\s*:/);
   assert.match(authCommands, /pub async fn get_auth_setup_status\b/);
   assert.match(authCommands, /pub async fn initialize_admin\b/);
-  assert.match(authCommands, /password\.chars\(\)\.any/);
+  assert.match(authCommands, /password\.chars\(\)\.count\(\)\s*<\s*6/);
+  assert.doesNotMatch(authCommands, /has_upper|has_lower|has_digit|has_symbol/);
   assert.match(
     loginPage,
     /invoke<AuthSetupStatus>\(['"]get_auth_setup_status['"]/,
@@ -3359,7 +3428,7 @@ test("company and agency editor overlays expose dialog semantics", () => {
   );
   assert.match(
     welcome,
-    /showAddModal[\s\S]*?role="dialog"[\s\S]*?aria-label=\{editingCompanyId \? '编辑企业' : '新增企业'\}/,
+    /showAddModal[\s\S]*?<DocumentDialog title=\{editingCompanyId \? '编辑企业' : '新增企业'\}/,
   );
 
   for (const label of [
@@ -3399,14 +3468,14 @@ test("agency home separates customer progress from account archives and loads on
 });
 
 test("AI voucher suggestions collect accounting data and enter a traceable voucher draft workflow", () => {
-  const aiWorkspace = read("src/pages/operations/AiOperationsWorkspace.tsx");
+  const aiWorkspace = read("src/pages/operations/AiRecordWorkspace.tsx");
   const voucherEntry = read("src/pages/operations/VoucherEntryWorkspace.tsx");
   const voucherCommands = read("src-tauri/src/commands/vouchers.rs");
   const browserBridge = read("src/lib/tauri.ts");
 
-  assert.match(aiWorkspace, /debitSubject:\s*suggestion \? draft\.debitAccountCode/);
-  assert.match(aiWorkspace, /creditSubject:\s*suggestion \? draft\.creditAccountCode/);
-  assert.match(aiWorkspace, /suggestionAmount:\s*suggestion/);
+  assert.match(aiWorkspace, /debitSubject:\s*draft\.debitAccountCode/);
+  assert.match(aiWorkspace, /creditSubject:\s*draft\.creditAccountCode/);
+  assert.match(aiWorkspace, /suggestionAmount:\s*exactAiAmount/);
   assert.match(aiWorkspace, /kind:\s*["']ai_suggestion["']/);
   assert.match(voucherEntry, /buildAiVoucherSuggestionPrefill/);
   assert.match(voucherEntry, /ai_suggestion_id:\s*sourceAutomationJob\?\.id/);
@@ -3453,7 +3522,8 @@ test("business source records create one period-scoped voucher draft and retain 
   assert.match(database, /business_orders ADD COLUMN voucher_number/);
   assert.match(database, /account_transfers ADD COLUMN voucher_id/);
   assert.match(database, /account_transfers ADD COLUMN voucher_number/);
-  for (const workspace of [documentWorkspace, orderWorkspace, transferWorkspace]) {
+  assert.match(documentWorkspace, /DocumentActions/);
+  for (const workspace of [read('src/components/operations/DocumentWorkspaceParts.tsx'), orderWorkspace, transferWorkspace]) {
     assert.match(workspace, /buildVoucherSourcePath/);
     assert.match(workspace, /生成凭证/);
     assert.match(workspace, /查看凭证/);
@@ -3488,7 +3558,8 @@ test("cost carryover replaces manual voucher numbers with a traceable voucher so
   assert.match(database, /cost_carryover_records ADD COLUMN voucher_id/);
   assert.match(workspace, /buildVoucherSourcePath/);
   assert.match(workspace, /kind:\s*["']cost_carryover["']/);
-  assert.match(workspace, /record\.voucherId \? ["']查看凭证["'] : ["']生成凭证["']/);
+  assert.match(workspace, /row\.voucherId\?<Link[\s\S]*?查看成本凭证/);
+  assert.match(workspace, /canVoucher\(row\)\?<Link[\s\S]*?生成成本凭证/);
   assert.match(voucherEntry, /costCarryoverApi\.getCostCarryoverRecords/);
   assert.match(
     voucherCommands,
@@ -3507,7 +3578,7 @@ test("payroll generates one period batch voucher and locks every included payrol
   assert.match(database, /payroll_records ADD COLUMN voucher_number/);
   assert.match(payrollWorkspace, /kind:\s*["']payroll_batch["']/);
   assert.match(payrollWorkspace, /生成工资凭证/);
-  assert.match(payrollWorkspace, /查看工资凭证/);
+  assert.match(payrollWorkspace, /<PersonnelVoucherLinks ids=\{links\} noun="工资"/);
   assert.match(voucherEntry, /payrollApi\.getPayrollRecords/);
   assert.match(
     voucherCommands,
@@ -3539,7 +3610,7 @@ test("social security generates one period batch voucher and locks included rows
   assert.match(database, /social_security_records ADD COLUMN voucher_number/);
   assert.match(workspace, /kind:\s*["']social_security_batch["']/);
   assert.match(workspace, /生成社保凭证/);
-  assert.match(workspace, /查看社保凭证/);
+  assert.match(workspace, /<PersonnelVoucherLinks ids=\{links\} noun="社保"/);
   assert.match(voucherEntry, /socialSecurityApi\.getSocialSecurityRecords/);
   assert.match(
     voucherCommands,

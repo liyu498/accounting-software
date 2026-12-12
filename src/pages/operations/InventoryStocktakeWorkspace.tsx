@@ -1,875 +1,171 @@
-import {
-  Ban,
-  Boxes,
-  CheckCircle2,
-  ClipboardCheck,
-  FilePenLine,
-  Link2,
-  Plus,
-  RefreshCw,
-  Save,
-  X,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { Link } from "react-router-dom";
-import {
-  inventoryItemApi,
-  inventoryMasterDataApi,
-  inventoryStocktakeApi,
-  type InventoryItem,
-  type InventoryMovement,
-  type InventoryStocktake,
-  type InventoryStocktakeLine,
-  type InventoryWarehouse,
-} from "../../lib/api";
-import {
-  loadBrowserPreviewOpenPeriod,
-  previewPeriodLabel,
-} from "../../lib/browserPreviewPeriod";
-import { createBrowserPreviewVoucher } from "../../lib/browserPreviewVouchers.js";
-import { isTauri } from "../../lib/tauri";
-import { useCompanyStore } from "../../stores/companyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { ArrowLeft, Ban, CheckCircle2, FilePenLine, Plus, RefreshCw, Search } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { InventoryEditor, InventoryField, InventoryInfo, InventorySubjectPicker, inventoryButton as button, inventoryCell as cell, inventoryInput as inputClass, inventoryMuted as muted } from '../../components/operations/InventoryMasterParts'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { inventoryItemApi, inventoryMasterDataApi, inventoryStocktakeApi, type InventoryItem, type InventoryStocktake, type InventoryStocktakeLine, type InventoryWarehouse } from '../../lib/api'
+import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
+import { selectableAccountSubjects, validateAccountSubjects } from '../../lib/companyAccountMapping.js'
+import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
+import { validateScopedIds } from '../../lib/financialSourceValidation.js'
+import { readInventoryArray } from '../../lib/inventoryMasterWorkflow.js'
+import { validateWarehouses } from '../../lib/inventoryMovementWorkflow.js'
+import { addPreviewStocktakeItem, confirmPreviewStocktake, countPreviewStocktake, createPreviewStocktake, stocktakeEpsilon, stocktakeKeys, stocktakeSummary, stocktakeVariance, validateStocktakeLines, validateStocktakes, voidPreviewStocktake } from '../../lib/inventoryStocktakeWorkflow.js'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import type { AccountCode } from '../../stores/accountStore'
+import { currentActorName } from '../../stores/authStore'
+import { useCompanyStore } from '../../stores/companyStore'
+import { usePeriodStore } from '../../stores/periodStore'
 
-type CreateDraft = { stocktakeDate: string; warehouseId: string; note: string };
-type CountDraft = { actualQuantity: string; actualUnitCost: string; reason: string };
+type Scope={companyId:string;periodId:string;period:string;status:string}
+type Word={id:string;company_id:string;word_code:string;word_name:string;is_enabled:number}
+type Sources={headers:InventoryStocktake[];items:InventoryItem[];warehouses:InventoryWarehouse[];subjects:AccountCode[];words:Word[]}
+const money=(value:number)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(value)
+const number=(value:number)=>value!==0&&Math.abs(value)<1e-9?String(value):value.toLocaleString('zh-CN',{maximumFractionDigits:12})
+const bookCost=(row:InventoryStocktakeLine)=>row.bookQuantity>stocktakeEpsilon?row.bookAmount/row.bookQuantity:0
+const stateLabel=(row:InventoryStocktakeLine)=>row.actualQuantity===null?'未盘':row.varianceQuantity>stocktakeEpsilon?'盘盈':row.varianceQuantity< -stocktakeEpsilon?'盘亏':'相符'
 
-const stocktakeStorageKey = "accounting-preview-inventory-stocktake-data-v1";
-const lineStorageKey = "accounting-preview-inventory-stocktake-line-data-v1";
-const movementStorageKey = "accounting-preview-inventory-movement-data-v1";
-const itemStorageKey = "accounting-preview-inventory-item-data-v1";
-const warehouseStorageKey = "accounting-preview-inventory-warehouse-data-v1";
-const voucherStorageKey = "accounting-preview-vouchers-v1";
-const epsilon = 0.000001;
-
-function currency(value: number) {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-  }).format(value);
-}
-function localArray<T>(key: string): T[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(key) || "[]") as unknown;
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+export function InventoryStocktakeWorkspace(){
+  const selectedCompanyId=useCompanyStore(state=>state.selectedCompanyId);const company=useCompanyStore(state=>state.companies.find(row=>row.id===state.selectedCompanyId))
+  const companyId=selectedCompanyId || (isTauri?null:'browser-preview-company')
+  const periods=usePeriodStore(state=>state.periods);const currentPeriodId=usePeriodStore(state=>state.currentPeriodId);const fetchPeriods=usePeriodStore(state=>state.fetchPeriods)
+  let previewError:string|null=null
+  if(!isTauri){try{readInventoryArray(stocktakeKeys.periods)}catch(error){previewError=documentErrorMessage(error)}}
+  const current=periods.find(row=>row.id===currentPeriodId&&row.company_id===companyId) || (!currentPeriodId&&!isTauri?loadBrowserPreviewOpenPeriod(companyId):undefined)
+  const period=previewPeriodLabel(current);const key=JSON.stringify([companyId,current?.id,period,current?.status])
+  const scope:Scope={companyId:companyId || '',periodId:current?.id || '',period:period || '',status:current?.status || ''}
+  useEffect(()=>{if(isTauri&&companyId&&!periods.some(row=>row.company_id===companyId))void fetchPeriods(companyId)},[companyId,fetchPeriods,periods])
+  const headers=useScopedCollection<Sources>(key,async()=>{
+    let documents:InventoryStocktake[];let items:InventoryItem[];let warehouses:InventoryWarehouse[]
+    if(isTauri){
+      const a=await inventoryStocktakeApi.getInventoryStocktakes({companyId:companyId!,periodId:current!.id})
+      const b=await inventoryItemApi.getInventoryItems({companyId:companyId!})
+      const c=await inventoryMasterDataApi.getInventoryWarehouses({companyId:companyId!})
+      if(!a.success||!b.success||!c.success||!a.data||!b.data||!c.data)throw new Error(a.error||b.error||c.error||'盘点来源读取失败')
+      documents=a.data;items=b.data;warehouses=c.data
+    }else{
+      const owned=<T extends {companyId:string},>(key:string)=>{const rows=readInventoryArray(key);if(rows.some(row=>!row.companyId))throw new Error('盘点来源缺少账套标识');return rows.filter(row=>row.companyId===companyId) as T[]}
+      documents=owned<InventoryStocktake>(stocktakeKeys.headers).filter(row=>row.periodId===current!.id);items=owned<InventoryItem>(stocktakeKeys.items);warehouses=owned<InventoryWarehouse>(stocktakeKeys.warehouses)
+    }
+    validateStocktakes(documents,scope);validateScopedIds(items,companyId);validateWarehouses(warehouses,companyId)
+    const subjects=validateAccountSubjects(await invoke<AccountCode[]>('get_account_codes',{companyId}),companyId)
+    const words=await invoke<Word[]>('get_voucher_words',{companyId})
+    if(!Array.isArray(words)||words.some(row=>row.company_id!==companyId||!row.id||!row.word_name||!row.word_code||![0,1].includes(row.is_enabled)))throw new Error('凭证字来源无效或不属于当前账套')
+    return[{headers:documents,items,warehouses,subjects,words}]
+  },Boolean(companyId&&current&&period&&!previewError))
+  const data=headers.rows[0];const documents=data?.headers || [];const items=data?.items || [];const warehouses=data?.warehouses || []
+  const [selectedId,setSelectedId]=useState('');const [view,setView]=useState<'register'|'sheet'>('register');const [editMode,setEditMode]=useState(false)
+  const selected=documents.find(row=>row.id===selectedId)
+  const details=useScopedCollection<InventoryStocktakeLine>(JSON.stringify([key,selectedId]),async()=>{
+    if(!selected)throw new Error('盘点单不属于当前账套或账期')
+    let rows:InventoryStocktakeLine[]
+    if(isTauri){const result=await inventoryStocktakeApi.getInventoryStocktakeLines({companyId:companyId!,stocktakeId:selected.id});if(!result.success||!result.data)throw new Error(result.error || '盘点明细读取失败');rows=result.data}
+    else rows=readInventoryArray(stocktakeKeys.lines).filter((row:InventoryStocktakeLine)=>row.stocktakeId===selected.id&&row.companyId===companyId)
+    return validateStocktakeLines(rows,selected)
+  },headers.ready&&Boolean(selected))
+  const lines=details.rows
+  const [keyword,setKeyword]=useState('');const [status,setStatus]=useState('all');const [warehouseId,setWarehouseId]=useState('all');const [lineKeyword,setLineKeyword]=useState('');const [lineState,setLineState]=useState('all')
+  const [page,setPage]=useState(1);const [pageSize,setPageSize]=useState(20)
+  const [busy,setBusy]=useState(false);const [failure,setFailure]=useState<string|null>(null);const [notice,setNotice]=useState('')
+  const [modal,setModal]=useState<'create'|'count'|'add'|'confirm'|null>(null);const [lineId,setLineId]=useState('');const [viewLineId,setViewLineId]=useState('')
+  const [createDraft,setCreateDraft]=useState({stocktakeDate:'',warehouseId:'',note:''})
+  const [countDraft,setCountDraft]=useState({actualQuantity:'',actualUnitCost:'',reason:''})
+  const [addItemId,setAddItemId]=useState('');const [adjustmentCode,setAdjustmentCode]=useState('')
+  useEffect(()=>{setSelectedId('');setView('register');setEditMode(false);setModal(null);setViewLineId('');setBusy(false);setFailure(null);setNotice('');setKeyword('');setStatus('all');setWarehouseId('all');setPage(1)},[key])
+  useEffect(()=>{setModal(null);setViewLineId('');setBusy(false);setFailure(null);setLineKeyword('');setLineState('all');setPage(1)},[selectedId])
+  useEffect(()=>setPage(1),[view,keyword,status,warehouseId,lineKeyword,lineState])
+  const writable=headers.ready&&current?.status==='open'&&!busy
+  const sheetWritable=writable&&details.ready&&selected?.status==='草稿'
+  const editingActive=editMode&&sheetWritable
+  const summary=stocktakeSummary(lines)
+  const countLine=lines.find(row=>row.id===lineId);const viewedLine=lines.find(row=>row.id===viewLineId)
+  const available=items.filter(item=>item.status==='启用'&&!lines.some(row=>row.inventoryItemId===item.id))
+  const excludedCodes=new Set(lines.filter(row=>Math.abs(row.varianceQuantity)>stocktakeEpsilon).map(row=>row.inventorySubject.trim().split(/\s+/)[0]))
+  const adjustmentChoices=selectableAccountSubjects(data?.subjects || [],companyId).filter(row=>!excludedCodes.has(row.code))
+  const filtered=documents.filter(row=>(status==='all'||row.status===status)&&(warehouseId==='all'||row.warehouseId===warehouseId)&&[row.stocktakeNo,row.warehouseName,row.note,row.createdBy].join(' ').toLowerCase().includes(keyword.trim().toLowerCase()))
+  const filteredLines=lines.filter(row=>(lineState==='all'||stateLabel(row)===lineState)&&[row.itemCode,row.itemName,row.inventorySubject,row.reason].join(' ').toLowerCase().includes(lineKeyword.trim().toLowerCase()))
+  const registerPage=paginateOperationalRows(filtered,page,pageSize);const linePage=paginateOperationalRows(filteredLines,page,pageSize)
+  const choose=(id:string,edit=false)=>{setSelectedId(id);setView('sheet');setEditMode(edit);setNotice('')}
+  const begin=(kind:typeof modal)=>{setFailure(null);setModal(kind)}
+  const capture=()=>({header:headers.captureScope(),line:details.captureScope()})
+  const isCurrent=(stamp:ReturnType<typeof capture>)=>headers.isCurrent(stamp.header)&&details.isCurrent(stamp.line)
+  const mutate=async<T,>(work:()=>Promise<T>,message:string,after?:(result:T)=>void)=>{
+    const stamp=capture();setBusy(true);setFailure(null);setNotice('')
+    try{const result=await work();if(isCurrent(stamp)){setModal(null);setNotice(message);await headers.refresh();if(isCurrent(stamp))after?.(result)}}
+    catch(error){if(isCurrent(stamp)){if(modal)setFailure(documentErrorMessage(error));else setNotice(documentErrorMessage(error))}}
+    finally{if(isCurrent(stamp))setBusy(false)}
   }
-}
-function saveLocal<T>(key: string, rows: T[]) {
-  window.localStorage.setItem(key, JSON.stringify(rows));
-}
-function roundMoney(value: number) {
-  return Math.round(value * 100) / 100;
-}
-function bookBalance(
-  movements: InventoryMovement[],
-  companyId: string,
-  itemId: string,
-  warehouseId: string,
-  throughDate: string,
-) {
-  return movements
-    .filter(
-      (movement) =>
-        movement.companyId === companyId &&
-        movement.inventoryItemId === itemId &&
-        movement.warehouseId === warehouseId &&
-        movement.movementDate <= throughDate &&
-        ["已核验", "已生成凭证"].includes(movement.status),
-    )
-    .reduce(
-      (result, movement) => {
-        const sign = movement.direction === "inbound" ? 1 : -1;
-        result.quantity += sign * movement.quantity;
-        result.amount += sign * movement.amount;
-        return result;
-      },
-      { quantity: 0, amount: 0 },
-    );
-}
-function varianceForLine(
-  line: InventoryStocktakeLine,
-  actualQuantity: number,
-  actualUnitCost?: number,
-) {
-  const varianceQuantity = actualQuantity - line.bookQuantity;
-  if (Math.abs(varianceQuantity) <= epsilon) {
-    return { varianceQuantity: 0, varianceAmount: 0, unitCost: line.bookUnitCost };
+  const create=async(event:FormEvent)=>{
+    event.preventDefault();if(!writable)return
+    await mutate(async()=>{
+      if(!isTauri)return createPreviewStocktake(createDraft,scope,currentActorName())
+      const result=await inventoryStocktakeApi.createInventoryStocktake({companyId:companyId!,periodId:current!.id,...createDraft});if(!result.success||!result.data)throw new Error(result.error || '创建盘点单失败');return result.data
+    },'盘点单及账面快照已创建。',result=>{setSelectedId(result.id);setView('sheet');setEditMode(true)})
   }
-  const unitCost =
-    varianceQuantity > 0 && line.bookUnitCost <= epsilon
-      ? actualUnitCost || 0
-      : line.bookUnitCost;
-  if (!Number.isFinite(unitCost) || unitCost <= 0) {
-    throw new Error("账面无库存的盘盈必须填写大于零的实盘单位成本");
+  const saveCount=async(event:FormEvent)=>{
+    event.preventDefault();if(!sheetWritable||!countLine)return
+    try{const result=stocktakeVariance(countLine,countDraft.actualQuantity,countDraft.actualUnitCost);if(Math.abs(result.varianceQuantity)>stocktakeEpsilon&&!countDraft.reason.trim())throw new Error('存在盘盈/盘亏时须填写差异原因')}catch(error){setFailure(documentErrorMessage(error));return}
+    await mutate(async()=>{
+      if(!isTauri)return countPreviewStocktake(countLine.id,countDraft,scope,currentActorName())
+      const result=await inventoryStocktakeApi.saveInventoryStocktakeCount({companyId:companyId!,lineId:countLine.id,actualQuantity:Number(countDraft.actualQuantity),actualUnitCost:countDraft.actualUnitCost.trim()?Number(countDraft.actualUnitCost):undefined,reason:countDraft.reason});if(!result.success||!result.data)throw new Error(result.error || '保存实盘失败');return result.data
+    },'实盘数量和差异原因已保存。')
   }
-  const varianceAmount = roundMoney(varianceQuantity * unitCost);
-  if (Math.abs(varianceAmount) < 0.01) {
-    throw new Error("盘点差异金额不足 0.01 元，请核对数量和单位成本");
+  const add=async(event:FormEvent)=>{
+    event.preventDefault();if(!sheetWritable||!selected)return
+    await mutate(async()=>{
+      if(!isTauri)return addPreviewStocktakeItem(selected.id,addItemId,scope,currentActorName())
+      const result=await inventoryStocktakeApi.addInventoryStocktakeLine({companyId:companyId!,stocktakeId:selected.id,inventoryItemId:addItemId});if(!result.success||!result.data)throw new Error(result.error || '增加存货失败');return result.data
+    },'存货已加入盘点明细。')
   }
-  return { varianceQuantity, varianceAmount, unitCost };
+  const confirm=async(event:FormEvent)=>{
+    event.preventDefault();if(!sheetWritable||!selected||summary.uncounted||!lines.length)return
+    if(summary.different&&!adjustmentChoices.some(row=>row.code===adjustmentCode)){setFailure('请选择本账套已启用的末级盘点差异科目');return}
+    await mutate(async()=>{
+      if(!isTauri)return confirmPreviewStocktake(selected.id,scope,adjustmentCode,data!.subjects,data!.words,currentActorName())
+      const result=await inventoryStocktakeApi.confirmInventoryStocktake({id:selected.id,companyId:companyId!,adjustmentAccountCode:adjustmentCode || undefined});if(!result.success||!result.data)throw new Error(result.error || '确认盘点失败');return result.data
+    },'盘点已确认；库存调整已核验，有差异时关联调整凭证草稿。',()=>setEditMode(false))
+  }
+  const voidDocument=(row:InventoryStocktake)=>{
+    if(!writable||row.status!=='草稿'||!window.confirm('确认作废盘点单 '+row.stocktakeNo+'？'))return
+    void mutate(async()=>{if(!isTauri)return voidPreviewStocktake(row.id,scope,currentActorName());const result=await inventoryStocktakeApi.voidInventoryStocktake({id:row.id,companyId:companyId!});if(!result.success||!result.data)throw new Error(result.error || '作废失败');return result.data},'盘点单已作废，库存及凭证不变。',()=>setEditMode(false))
+  }
+  const openCount=(row:InventoryStocktakeLine)=>{if(!editingActive)return;setLineId(row.id);setCountDraft({actualQuantity:row.actualQuantity===null?'':String(row.actualQuantity),actualUnitCost:row.actualUnitCost===null?'':String(row.actualUnitCost),reason:row.reason || ''});begin('count')}
+  let variance:ReturnType<typeof stocktakeVariance>|null=null
+  if(countLine&&countDraft.actualQuantity.trim()){try{variance=stocktakeVariance(countLine,countDraft.actualQuantity,countDraft.actualUnitCost)}catch{}}
+  const registerIdentity=(row:InventoryStocktake)=><button type="button" aria-label={'查看盘点单 '+row.stocktakeNo} title="查看只读盘点单" className="max-w-full break-words text-left font-mono text-[#145369] hover:underline dark:text-[#67c6df]" onClick={()=>choose(row.id)}>{row.stocktakeNo}</button>
+  const lineIdentity=(row:InventoryStocktakeLine)=><button type="button" aria-label={'查看盘点存货 '+row.itemCode} title="查看盘点存货详情" className="break-words text-left font-mono text-[#145369] hover:underline dark:text-[#67c6df]" onClick={()=>setViewLineId(row.id)}>{row.itemCode}</button>
+  const lineAction=(row:InventoryStocktakeLine)=><button type="button" aria-label={'录入实盘 '+row.itemCode} title="录入或修改实盘数量" disabled={!editingActive} className={button+' w-8 px-0'} onClick={()=>openCount(row)}><FilePenLine className="h-3.5 w-3.5"/></button>
+  const exportHeaders=view==='register'?['盘点单号','盘点日期','仓库快照','状态','说明','登记人','确认人','调整凭证ID']:['存货编码','存货名称','单位','账面数量','账面金额','账面均价','实盘数量','已存计价成本','差异数量','差异金额','差异原因','库存调整ID']
+  const exportRows=view==='register'?filtered.map(row=>[row.stocktakeNo,row.stocktakeDate,row.warehouseName,row.status,row.note || '未登记',row.createdBy,row.confirmedBy || '未确认',row.voucherId || '未关联']):filteredLines.map(row=>[row.itemCode,row.itemName,row.unit,row.bookQuantity,row.bookAmount,bookCost(row),row.actualQuantity===null?'未盘':row.actualQuantity,row.actualUnitCost===null?'未登记':row.actualUnitCost,row.actualQuantity===null?'未盘':row.varianceQuantity,row.actualQuantity===null?'未盘':row.varianceAmount,row.reason || '未登记',row.movementId || '未生成'])
+  return <main data-operational-export-root className="@container min-h-full min-w-0 bg-white text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">库存盘点</h1><p className={'mt-1 break-words text-xs '+muted}>{company?.name || '未选择账套'} · {period || '未选择账期'} · {current?(current.status==='open'?'开放期间':'已结账'):'待选择期间'}</p></div><div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新盘点数据" title="刷新盘点数据" disabled={busy} className={button+' w-8 px-0'} onClick={()=>void headers.refresh()}><RefreshCw className="h-3.5 w-3.5"/></button><OperationalExportActions sourceResource="inventory" title={view==='register'?'盘点单台账':(selected?.stocktakeNo || '盘点')+'明细'} companyName={company?.name} periodLabel={period || ''} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{'账面数量':'0.############','账面金额':'0.00','账面均价':'0.############','实盘数量':'0.############','已存计价成本':'0.############','差异数量':'0.############','差异金额':'0.00'}} disabled={!headers.ready||busy||(view==='sheet'&&!details.ready)}/><button type="button" disabled={!writable} className={button} onClick={()=>{setCreateDraft({stocktakeDate:current?.end_date || '',warehouseId:'',note:''});begin('create')}}><Plus className="h-3.5 w-3.5"/>新建盘点单</button></div></header>
+    {notice&&<p role="status" className="break-words border-b border-slate-200 px-4 py-2 text-sm dark:border-[#26303d]">{notice}</p>}
+    {(headers.error||previewError)&&<p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{headers.error||previewError}</p>}
+    {!companyId||!current?<p className="p-6 text-sm">请选择账套及所属会计期间。</p>:headers.loading?<p className="p-6 text-sm">正在读取盘点台账...</p>:null}
+    {headers.ready&&(view==='register'?<>
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 dark:border-[#26303d]"><label className="relative min-w-0 flex-[1_1_16rem]"><Search aria-hidden className={'absolute left-2 top-3 h-3.5 w-3.5 '+muted}/><input aria-label="搜索盘点单" className={inputClass+' pl-7'} placeholder="盘点单号、仓库、说明、登记人" value={keyword} onChange={event=>setKeyword(event.target.value)}/></label><select aria-label="筛选盘点状态" className={inputClass+' max-w-36'} value={status} onChange={event=>setStatus(event.target.value)}><option value="all">全部状态</option><option>草稿</option><option>已确认</option><option>已作废</option></select><select aria-label="筛选盘点仓库" className={inputClass+' max-w-44'} value={warehouseId} onChange={event=>setWarehouseId(event.target.value)}><option value="all">全部仓库</option>{warehouses.map(row=><option key={row.id} value={row.id}>{row.warehouseCode} · {row.warehouseName}</option>)}</select></div>
+      {filtered.length?<><table aria-label="库存盘点台账" className="hidden w-full table-fixed text-left text-xs @[56rem]:table"><colgroup>{['22%','20%','26%','20%','12%'].map((width,index)=><col key={index} style={{width}}/>)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['盘点单 / 日期','仓库快照','说明 / 登记人','状态 / 凭证','操作'].map(label=><th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead><tbody>{registerPage.rows.map(row=><tr key={row.id}><td className={cell}>{registerIdentity(row)}<p className={'mt-1 '+muted}>{row.stocktakeDate}</p></td><td className={cell}>{row.warehouseName}</td><td className={cell}><p>{row.note || '未登记说明'}</p><p className={'mt-1 '+muted}>{row.createdBy}</p></td><td className={cell}><p>{row.status}</p>{row.voucherId&&<Link to={'/vouchers/detail/'+row.voucherId} className="mt-1 inline-block text-[#145369] underline dark:text-[#67c6df]">调整凭证</Link>}</td><td className={cell}><button type="button" aria-label={'开始实盘 '+row.stocktakeNo} title="进入实盘录入" disabled={!writable||row.status!=='草稿'} className={button+' w-8 px-0'} onClick={()=>choose(row.id,true)}><FilePenLine className="h-3.5 w-3.5"/></button></td></tr>)}</tbody></table><div className="divide-y divide-slate-200 @[56rem]:hidden dark:divide-[#26303d]">{registerPage.rows.map(row=><article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex justify-between gap-3">{registerIdentity(row)}<span>{row.status}</span></div><dl className="mt-3 grid grid-cols-2 gap-3">{[['日期',row.stocktakeDate],['仓库快照',row.warehouseName],['说明',row.note || '未登记'],['登记人',row.createdBy]].map(([label,value])=><InventoryInfo key={label} label={label} value={value}/>)}</dl><button type="button" disabled={!writable||row.status!=='草稿'} className={button+' mt-3'} onClick={()=>choose(row.id,true)}><FilePenLine className="h-3.5 w-3.5"/>录入实盘</button></article>)}</div></>:<p className="p-6 text-sm">当前范围没有盘点单。</p>}
+      <OperationalPagination page={registerPage} onPageChange={setPage} onPageSizeChange={setPageSize}/>
+    </>:selected?<>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-4 dark:border-[#26303d]"><div className="min-w-0"><button type="button" className={button} onClick={()=>{setView('register');setEditMode(false)}}><ArrowLeft className="h-3.5 w-3.5"/>盘点台账</button><h2 className="mt-3 break-words text-sm font-semibold">{selected.stocktakeNo} · {selected.warehouseName}</h2><p className={'mt-1 break-words text-xs '+muted}>{selected.stocktakeDate} · {selected.status} · {selected.note || '无盘点说明'}</p></div><div className="flex max-w-full flex-wrap items-center gap-2"><div role="group" aria-label="盘点单模式" className="inline-flex border border-slate-300 dark:border-[#2e3a4a]"><button type="button" aria-pressed={!editingActive} className={'h-8 px-3 text-xs '+(!editingActive?'bg-slate-100 dark:bg-[#1e2936]':'')} onClick={()=>setEditMode(false)}>查看</button><button type="button" aria-pressed={editingActive} disabled={!sheetWritable} className={'h-8 px-3 text-xs disabled:opacity-50 '+(editingActive?'bg-slate-100 dark:bg-[#1e2936]':'')} onClick={()=>setEditMode(true)}>实盘录入</button></div><button type="button" disabled={!editingActive||!available.length} className={button} onClick={()=>{setAddItemId('');begin('add')}}><Plus className="h-3.5 w-3.5"/>增加存货</button><button type="button" disabled={!sheetWritable} className={button+' text-red-700 dark:text-red-300'} onClick={()=>voidDocument(selected)}><Ban className="h-3.5 w-3.5"/>作废</button><button type="button" disabled={!sheetWritable||!lines.length||summary.uncounted>0} className={button+' bg-[#145369] text-white hover:bg-[#0f4052]'} onClick={()=>{setAdjustmentCode('');begin('confirm')}}><CheckCircle2 className="h-3.5 w-3.5"/>确认盘点并生成调整</button>{selected.voucherId&&<Link to={'/vouchers/detail/'+selected.voucherId} className={button}>调整凭证</Link>}</div></div>
+      <dl className="grid grid-cols-2 divide-x divide-slate-200 border-b border-slate-200 sm:grid-cols-4 dark:divide-[#26303d] dark:border-[#26303d]">{[['盘点明细',details.ready?lines.length+' 项':'—'],['未盘明细',details.ready?summary.uncounted+' 项':'—'],['已盘盘盈金额',details.ready?money(summary.gain):'—'],['已盘盘亏金额',details.ready?money(summary.loss):'—']].map(([label,value])=><div key={label} className="min-w-0 p-3"><dt className={'text-xs '+muted}>{label}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value}</dd></div>)}</dl>
+      {details.error&&<div className="p-4"><p role="alert" className="break-words text-sm text-red-700 dark:text-red-300">{details.error}</p><button type="button" className={button+' mt-2'} onClick={()=>void details.refresh()}><RefreshCw className="h-3.5 w-3.5"/>重试盘点明细</button></div>}
+      {details.loading&&<p className="p-6 text-sm">正在读取盘点明细...</p>}
+      {details.ready&&<><div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 dark:border-[#26303d]"><input aria-label="搜索盘点存货" className={inputClass+' min-w-0 flex-[1_1_16rem]'} placeholder="存货编码、名称、科目、差异原因" value={lineKeyword} onChange={event=>setLineKeyword(event.target.value)}/><select aria-label="筛选盘点结果" className={inputClass+' max-w-40'} value={lineState} onChange={event=>setLineState(event.target.value)}><option value="all">全部结果</option>{['未盘','盘盈','盘亏','相符'].map(value=><option key={value}>{value}</option>)}</select></div>
+        {filteredLines.length?<><table aria-label="盘点数量与金额明细" className="hidden w-full table-fixed text-left text-xs @[60rem]:table"><colgroup>{['22%','20%','15%','20%','15%','8%'].map((width,index)=><col key={index} style={{width}}/>)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['存货 / 单位','账面数量 / 金额','实盘数量','盘盈/盘亏','原因 / 结果','操作'].map(label=><th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead><tbody>{linePage.rows.map(row=><tr key={row.id}><td className={cell}>{lineIdentity(row)}<p className="mt-1">{row.itemName} · {row.unit}</p><p className={'mt-1 '+muted}>{row.inventorySubject}</p></td><td className={cell+' tabular-nums'}><p>{number(row.bookQuantity)} {row.unit}</p><p className="mt-1">{money(row.bookAmount)}</p><p className={'mt-1 '+muted}>均价 {number(bookCost(row))}</p></td><td className={cell+' tabular-nums'}>{row.actualQuantity===null?'未盘':number(row.actualQuantity)+' '+row.unit}</td><td className={cell+' tabular-nums'}>{row.actualQuantity===null?'未盘':<><p>{number(row.varianceQuantity)} {row.unit}</p><p className="mt-1">{money(row.varianceAmount)}</p></>}</td><td className={cell}><p>{stateLabel(row)}</p><p className={'mt-1 '+muted}>{row.reason || '未登记'}</p></td><td className={cell}>{lineAction(row)}</td></tr>)}</tbody></table><div className="divide-y divide-slate-200 @[60rem]:hidden dark:divide-[#26303d]">{linePage.rows.map(row=><article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex justify-between gap-3">{lineIdentity(row)}{lineAction(row)}</div><p className="mt-2">{row.itemName} · {stateLabel(row)}</p><dl className="mt-3 grid grid-cols-2 gap-3">{[['账面数量',number(row.bookQuantity)+' '+row.unit],['账面金额',money(row.bookAmount)],['实盘数量',row.actualQuantity===null?'未盘':number(row.actualQuantity)+' '+row.unit],['差异数量',row.actualQuantity===null?'未盘':number(row.varianceQuantity)+' '+row.unit],['差异金额',row.actualQuantity===null?'未盘':money(row.varianceAmount)],['差异原因',row.reason || '未登记']].map(([label,value])=><InventoryInfo key={label} label={label} value={value}/>)}</dl></article>)}</div></>:<p className="p-6 text-sm">当前范围没有盘点明细。</p>}
+        <OperationalPagination page={linePage} onPageChange={setPage} onPageSizeChange={setPageSize}/>
+        <dl className="grid grid-cols-2 gap-3 border-t border-slate-200 p-3 text-xs sm:grid-cols-4 dark:border-[#26303d]">{[['登记人',selected.createdBy],['最近修改人',selected.updatedBy],['确认人',selected.confirmedBy || '未确认'],['作废人',selected.voidedBy || '未作废']].map(([label,value])=><InventoryInfo key={label} label={label} value={value}/>)}</dl>
+      </>}
+    </>:<p className="p-6 text-sm">当前盘点单不存在或不属于当前账期。</p>)}
+    <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className={'mt-2 max-w-[75ch] leading-6 '+muted}>账面快照按真实仓库与存货ID确定。确认时重新核对库存及差异原因，不能追溯改写后续已核验成本。盘盈和盘亏分别保留；差异科目须人工选择本账套末级科目。确认产生已核验库存调整及待审核凭证，不等于凭证已审核入账。</p><Link to="/settings/audit-log" className="mt-2 inline-block text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></details>
+    {viewedLine&&<DocumentDialog title={viewedLine.itemCode+' · '+viewedLine.itemName} label="盘点存货详情" width="max-w-3xl" onClose={()=>setViewLineId('')}><dl className="grid grid-cols-2 gap-5 p-4 text-sm">{[['存货编码',viewedLine.itemCode],['存货科目',viewedLine.inventorySubject],['账面数量',number(viewedLine.bookQuantity)+' '+viewedLine.unit],['账面金额',money(viewedLine.bookAmount)],['账面均价',number(bookCost(viewedLine))],['实盘数量',viewedLine.actualQuantity===null?'未盘':number(viewedLine.actualQuantity)],['差异数量',viewedLine.actualQuantity===null?'未盘':number(viewedLine.varianceQuantity)],['差异金额',viewedLine.actualQuantity===null?'未盘':money(viewedLine.varianceAmount)],['差异原因',viewedLine.reason || '未登记'],['库存调整关联',viewedLine.movementId || '未生成']].map(([label,value])=><InventoryInfo key={label} label={label} value={value}/>)}</dl></DocumentDialog>}
+    {modal==='create'&&<InventoryEditor title="新建盘点单" label="新建盘点单" draft={createDraft} busy={busy} failure={failure} onClose={()=>setModal(null)} onSubmit={create}><div className="grid gap-4 sm:grid-cols-2"><InventoryField label="盘点日期"><input aria-label="盘点日期" required type="date" min={current?.start_date} max={current?.end_date} className={inputClass} value={createDraft.stocktakeDate} onChange={event=>setCreateDraft({...createDraft,stocktakeDate:event.target.value})}/></InventoryField><InventoryField label="盘点仓库"><select aria-label="盘点仓库" required className={inputClass} value={createDraft.warehouseId} onChange={event=>setCreateDraft({...createDraft,warehouseId:event.target.value})}><option value="">请选择仓库</option>{warehouses.filter(row=>row.status==='启用').map(row=><option key={row.id} value={row.id}>{row.warehouseCode} · {row.warehouseName}</option>)}</select></InventoryField><InventoryField label="盘点说明"><input aria-label="盘点说明" className={inputClass} value={createDraft.note} onChange={event=>setCreateDraft({...createDraft,note:event.target.value})}/></InventoryField></div></InventoryEditor>}
+    {modal==='count'&&countLine&&<InventoryEditor title={countLine.itemCode+' · 实盘录入'} label="实盘数量录入" draft={countDraft} busy={busy} failure={failure} onClose={()=>setModal(null)} onSubmit={saveCount}><dl className="mb-4 grid grid-cols-2 gap-4 text-sm"><InventoryInfo label="账面数量" value={number(countLine.bookQuantity)+' '+countLine.unit}/><InventoryInfo label="账面金额" value={money(countLine.bookAmount)}/></dl><div className="grid gap-4 sm:grid-cols-2"><InventoryField label={'实盘数量（'+countLine.unit+'）'}><input aria-label="实盘数量" required type="number" min="0" step="any" className={inputClass} value={countDraft.actualQuantity} onChange={event=>setCountDraft({...countDraft,actualQuantity:event.target.value})}/></InventoryField><InventoryField label="新发现存货单位成本"><input aria-label="新发现存货单位成本" type="number" min="0" step="any" disabled={countLine.bookQuantity>stocktakeEpsilon} className={inputClass} value={countDraft.actualUnitCost} onChange={event=>setCountDraft({...countDraft,actualUnitCost:event.target.value})}/></InventoryField><InventoryField label="差异原因"><input aria-label="差异原因" className={inputClass} value={countDraft.reason} onChange={event=>setCountDraft({...countDraft,reason:event.target.value})}/></InventoryField></div><dl className="mt-4 grid grid-cols-2 gap-4 border-t border-slate-200 pt-4 text-sm dark:border-[#26303d]"><InventoryInfo label="差异数量预核" value={variance?number(variance.varianceQuantity)+' '+countLine.unit:'尚未完成录入'}/><InventoryInfo label="差异金额预核" value={variance?money(variance.varianceAmount):'尚未完成录入'}/></dl></InventoryEditor>}
+    {modal==='add'&&<InventoryEditor title="增加盘点存货" label="增加盘点存货" draft={addItemId} busy={busy} failure={failure} onClose={()=>setModal(null)} onSubmit={add}><InventoryField label="存货档案"><select aria-label="存货档案" required className={inputClass} value={addItemId} onChange={event=>setAddItemId(event.target.value)}><option value="">请选择存货</option>{available.map(row=><option key={row.id} value={row.id}>{row.itemCode} · {row.itemName} · {row.unit}</option>)}</select></InventoryField></InventoryEditor>}
+    {modal==='confirm'&&selected&&<DocumentDialog title="确认盘点并生成调整" label="盘点确认" busy={busy} width="max-w-2xl" onClose={()=>setModal(null)}><form onSubmit={confirm}>{failure&&<p role="alert" className="px-4 pt-3 text-sm text-red-700 dark:text-red-300">{failure}</p>}<fieldset disabled={busy} className="min-w-0 space-y-4 p-4"><dl className="grid grid-cols-2 gap-4 text-sm"><InventoryInfo label="盘点单" value={selected.stocktakeNo}/><InventoryInfo label="差异明细" value={summary.different+' 项'}/><InventoryInfo label="盘盈金额" value={money(summary.gain)}/><InventoryInfo label="盘亏金额" value={money(summary.loss)}/></dl>{summary.different?<><InventorySubjectPicker label="盘点差异科目" value={adjustmentCode} companyId={companyId!} subjects={adjustmentChoices} onChange={setAdjustmentCode}/><p className={'text-xs '+muted}>确认后库存调整已核验，生成的调整凭证仍为待审核草稿。</p></>:<p className="text-sm">无盘点差异，不生成调整凭证。</p>}</fieldset><footer className="flex justify-end gap-2 border-t border-slate-200 p-4 dark:border-[#26303d]"><button type="button" disabled={busy} className={button} onClick={()=>setModal(null)}>取消</button><button type="submit" disabled={busy} className={button+' bg-[#145369] text-white hover:bg-[#0f4052]'}><CheckCircle2 className="h-3.5 w-3.5"/>{busy?'确认中...':'确认并生成调整'}</button></footer></form></DocumentDialog>}
+  </main>
 }
-
-export function InventoryStocktakeWorkspace() {
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const periods = usePeriodStore((state) => state.periods);
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
-  const currentPeriod = periods.find((candidate) => candidate.id === currentPeriodId);
-  const browserPeriod = isTauri
-    ? undefined
-    : loadBrowserPreviewOpenPeriod(selectedCompanyId);
-  const periodId = currentPeriodId || browserPeriod?.id || null;
-  const period =
-    previewPeriodLabel(currentPeriod) || previewPeriodLabel(browserPeriod);
-  const periodEnd = currentPeriod?.end_date || browserPeriod?.end_date || "";
-  const [stocktakes, setStocktakes] = useState<InventoryStocktake[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [lines, setLines] = useState<InventoryStocktakeLine[]>([]);
-  const [items, setItems] = useState<InventoryItem[]>([]);
-  const [warehouses, setWarehouses] = useState<InventoryWarehouse[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [countLine, setCountLine] = useState<InventoryStocktakeLine | null>(null);
-  const [addItemOpen, setAddItemOpen] = useState(false);
-  const [createDraft, setCreateDraft] = useState<CreateDraft>({
-    stocktakeDate: "",
-    warehouseId: "",
-    note: "",
-  });
-  const [countDraft, setCountDraft] = useState<CountDraft>({
-    actualQuantity: "",
-    actualUnitCost: "",
-    reason: "",
-  });
-  const [addItemId, setAddItemId] = useState("");
-
-  useEffect(() => {
-    if (selectedCompanyId && isTauri) void fetchPeriods(selectedCompanyId);
-  }, [fetchPeriods, selectedCompanyId]);
-
-  const loadLines = useCallback(
-    async (stocktakeId: string | null) => {
-      if (!stocktakeId || !companyId) {
-        setLines([]);
-        return;
-      }
-      if (!isTauri) {
-        setLines(
-          localArray<InventoryStocktakeLine>(lineStorageKey)
-            .filter(
-              (line) =>
-                line.companyId === companyId &&
-                line.stocktakeId === stocktakeId,
-            )
-            .sort((left, right) => left.itemCode.localeCompare(right.itemCode)),
-        );
-        return;
-      }
-      const result = await inventoryStocktakeApi.getInventoryStocktakeLines({
-        stocktakeId,
-        companyId,
-      });
-      setLines(result.success ? result.data || [] : []);
-      if (!result.success) {
-        setNotice(`读取盘点明细失败：${result.error || "未知错误"}`);
-      }
-    },
-    [companyId],
-  );
-
-  const refresh = useCallback(async () => {
-    if (!companyId || !periodId) {
-      setStocktakes([]);
-      setLines([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    let nextStocktakes: InventoryStocktake[] = [];
-    if (!isTauri) {
-      nextStocktakes = localArray<InventoryStocktake>(stocktakeStorageKey)
-        .filter(
-          (stocktake) =>
-            stocktake.companyId === companyId &&
-            stocktake.periodId === periodId,
-        )
-        .sort(
-          (left, right) =>
-            right.stocktakeDate.localeCompare(left.stocktakeDate) ||
-            right.stocktakeNo.localeCompare(left.stocktakeNo),
-        );
-      setItems(
-        localArray<InventoryItem>(itemStorageKey).filter(
-          (item) => item.companyId === companyId,
-        ),
-      );
-      setWarehouses(
-        localArray<InventoryWarehouse>(warehouseStorageKey).filter(
-          (warehouse) => warehouse.companyId === companyId,
-        ),
-      );
-    } else {
-      const [stocktakeResult, itemResult, warehouseResult] = await Promise.all([
-        inventoryStocktakeApi.getInventoryStocktakes({ companyId, periodId }),
-        inventoryItemApi.getInventoryItems({ companyId }),
-        inventoryMasterDataApi.getInventoryWarehouses({ companyId }),
-      ]);
-      nextStocktakes = stocktakeResult.success
-        ? stocktakeResult.data || []
-        : [];
-      setItems(itemResult.success ? itemResult.data || [] : []);
-      setWarehouses(warehouseResult.success ? warehouseResult.data || [] : []);
-      const error =
-        stocktakeResult.error || itemResult.error || warehouseResult.error;
-      if (error) setNotice(`读取库存盘点失败：${error}`);
-    }
-    setStocktakes(nextStocktakes);
-    const nextSelected = nextStocktakes.some(
-      (stocktake) => stocktake.id === selectedId,
-    )
-      ? selectedId
-      : nextStocktakes[0]?.id || null;
-    setSelectedId(nextSelected);
-    await loadLines(nextSelected);
-    setLoading(false);
-  }, [companyId, loadLines, periodId, selectedId]);
-
-  useEffect(() => {
-    void refresh();
-    // Selection changes load their own detail and should not re-query the header list.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [companyId, periodId]);
-
-  const selected = stocktakes.find((stocktake) => stocktake.id === selectedId);
-  const metrics = useMemo(
-    () => ({
-      uncounted: lines.filter((line) => line.actualQuantity === null).length,
-      gain: lines
-        .filter((line) => line.varianceAmount > 0)
-        .reduce((sum, line) => sum + line.varianceAmount, 0),
-      loss: lines
-        .filter((line) => line.varianceAmount < 0)
-        .reduce((sum, line) => sum + Math.abs(line.varianceAmount), 0),
-      differenceLines: lines.filter(
-        (line) => Math.abs(line.varianceQuantity) > epsilon,
-      ).length,
-    }),
-    [lines],
-  );
-
-  const openCreate = () => {
-    const warehouse = warehouses.find((candidate) => candidate.status === "启用");
-    if (!warehouse) {
-      setNotice("请先维护并启用仓库档案。");
-      return;
-    }
-    setCreateDraft({
-      stocktakeDate: periodEnd,
-      warehouseId: warehouse.id,
-      note: "",
-    });
-    setCreateOpen(true);
-  };
-
-  const createStocktake = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !periodId || !period) return;
-    const warehouse = warehouses.find(
-      (candidate) => candidate.id === createDraft.warehouseId,
-    );
-    if (!warehouse || !createDraft.stocktakeDate) {
-      setNotice("请选择盘点日期和启用仓库。");
-      return;
-    }
-    setSaving(true);
-    if (!isTauri) {
-      const allStocktakes = localArray<InventoryStocktake>(stocktakeStorageKey);
-      if (
-        allStocktakes.some(
-          (row) =>
-            row.companyId === companyId &&
-            row.periodId === periodId &&
-            row.warehouseId === warehouse.id &&
-            row.status === "草稿",
-        )
-      ) {
-        setSaving(false);
-        setNotice("当前仓库在本期已有未确认盘点单，请先完成或作废。");
-        return;
-      }
-      const now = new Date().toISOString();
-      const movements = localArray<InventoryMovement>(movementStorageKey);
-      const scopedCount = allStocktakes.filter(
-        (row) => row.companyId === companyId && row.periodId === periodId,
-      ).length;
-      const stocktake: InventoryStocktake = {
-        id: `preview-stocktake-${Date.now()}`,
-        companyId,
-        periodId,
-        period,
-        stocktakeNo: `PD-${period.replace("-", "")}-${String(scopedCount + 1).padStart(3, "0")}`,
-        stocktakeDate: createDraft.stocktakeDate,
-        warehouseId: warehouse.id,
-        warehouseName: warehouse.warehouseName,
-        status: "草稿",
-        note: createDraft.note.trim() || null,
-        sourceMovementMaxRowid: movements.filter(
-          (movement) =>
-            movement.companyId === companyId &&
-            movement.warehouseId === warehouse.id &&
-            ["已核验", "已生成凭证"].includes(movement.status),
-        ).length,
-        voucherId: null,
-        confirmedAt: null,
-        confirmedBy: null,
-        voidedAt: null,
-        voidedBy: null,
-        createdBy: "admin",
-        updatedBy: "admin",
-        createdAt: now,
-        updatedAt: now,
-      };
-      const snapshotLines = items
-        .filter((item) => item.status === "启用")
-        .map((item) => {
-          const balance = bookBalance(
-            movements,
-            companyId,
-            item.id,
-            warehouse.id,
-            createDraft.stocktakeDate,
-          );
-          const bookAmount = roundMoney(balance.amount);
-          const bookUnitCost =
-            balance.quantity > epsilon
-              ? bookAmount / balance.quantity
-              : 0;
-          return {
-            id: `preview-stocktake-line-${stocktake.id}-${item.id}`,
-            stocktakeId: stocktake.id,
-            companyId,
-            inventoryItemId: item.id,
-            itemCode: item.itemCode,
-            itemName: item.itemName,
-            unit: item.unit,
-            inventorySubject: item.inventorySubject,
-            bookQuantity: balance.quantity,
-            bookAmount,
-            bookUnitCost,
-            actualQuantity: null,
-            actualUnitCost: null,
-            varianceQuantity: 0,
-            varianceAmount: 0,
-            reason: null,
-            movementId: null,
-            createdAt: now,
-            updatedAt: now,
-          } satisfies InventoryStocktakeLine;
-        })
-        .filter(
-          (line) =>
-            Math.abs(line.bookQuantity) > epsilon ||
-            Math.abs(line.bookAmount) >= 0.005,
-        );
-      saveLocal(stocktakeStorageKey, [stocktake, ...allStocktakes]);
-      saveLocal(lineStorageKey, [
-        ...snapshotLines,
-        ...localArray<InventoryStocktakeLine>(lineStorageKey),
-      ]);
-      setCreateOpen(false);
-      setSaving(false);
-      setSelectedId(stocktake.id);
-      setNotice("预览盘点单已创建，账面数量和成本已形成快照。");
-      await refresh();
-      return;
-    }
-    const result = await inventoryStocktakeApi.createInventoryStocktake({
-      companyId,
-      periodId,
-      stocktakeDate: createDraft.stocktakeDate,
-      warehouseId: warehouse.id,
-      note: createDraft.note,
-    });
-    setSaving(false);
-    if (!result.success) {
-      setNotice(`创建盘点单失败：${result.error || "未知错误"}`);
-      return;
-    }
-    setCreateOpen(false);
-    setSelectedId(result.data?.id || null);
-    setNotice("盘点单已创建，账面数量和成本已形成快照。");
-    await refresh();
-  };
-
-  const chooseStocktake = async (id: string) => {
-    setSelectedId(id);
-    await loadLines(id);
-  };
-  const openCount = (line: InventoryStocktakeLine) => {
-    setCountLine(line);
-    setCountDraft({
-      actualQuantity:
-        line.actualQuantity === null ? "" : String(line.actualQuantity),
-      actualUnitCost:
-        line.actualUnitCost === null ? "" : String(line.actualUnitCost),
-      reason: line.reason || "",
-    });
-  };
-
-  const saveCount = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !countLine) return;
-    const actualQuantity = Number(countDraft.actualQuantity);
-    const actualUnitCost = countDraft.actualUnitCost
-      ? Number(countDraft.actualUnitCost)
-      : undefined;
-    if (!Number.isFinite(actualQuantity) || actualQuantity < 0) {
-      setNotice("实盘数量必须是大于或等于零的有效数值。");
-      return;
-    }
-    setSaving(true);
-    if (!isTauri) {
-      try {
-        const variance = varianceForLine(
-          countLine,
-          actualQuantity,
-          actualUnitCost,
-        );
-        if (
-          Math.abs(variance.varianceQuantity) > epsilon &&
-          !countDraft.reason.trim()
-        ) {
-          throw new Error("存在盘盈或盘亏时必须填写差异原因");
-        }
-        const allLines = localArray<InventoryStocktakeLine>(lineStorageKey);
-        const now = new Date().toISOString();
-        saveLocal(
-          lineStorageKey,
-          allLines.map((line) =>
-            line.id === countLine.id
-              ? {
-                  ...line,
-                  actualQuantity,
-                  actualUnitCost: variance.unitCost,
-                  varianceQuantity: variance.varianceQuantity,
-                  varianceAmount: variance.varianceAmount,
-                  reason: countDraft.reason.trim() || null,
-                  updatedAt: now,
-                }
-              : line,
-          ),
-        );
-        setCountLine(null);
-        setSaving(false);
-        setNotice("预览实盘数量已保存。");
-        await loadLines(selectedId);
-      } catch (error) {
-        setSaving(false);
-        setNotice(String(error));
-      }
-      return;
-    }
-    const result = await inventoryStocktakeApi.saveInventoryStocktakeCount({
-      companyId,
-      lineId: countLine.id,
-      actualQuantity,
-      actualUnitCost,
-      reason: countDraft.reason,
-    });
-    setSaving(false);
-    if (!result.success) {
-      setNotice(`保存实盘数量失败：${result.error || "未知错误"}`);
-      return;
-    }
-    setCountLine(null);
-    setNotice("实盘数量已保存。");
-    await loadLines(selectedId);
-  };
-
-  const addItem = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !selected || !addItemId) return;
-    setSaving(true);
-    if (!isTauri) {
-      if (lines.some((line) => line.inventoryItemId === addItemId)) {
-        setSaving(false);
-        setNotice("该存货已在当前盘点单中。");
-        return;
-      }
-      const item = items.find((candidate) => candidate.id === addItemId);
-      if (!item) return;
-      const movements = localArray<InventoryMovement>(movementStorageKey);
-      const balance = bookBalance(
-        movements,
-        companyId,
-        item.id,
-        selected.warehouseId,
-        selected.stocktakeDate,
-      );
-      const now = new Date().toISOString();
-      const line: InventoryStocktakeLine = {
-        id: `preview-stocktake-line-${selected.id}-${item.id}`,
-        stocktakeId: selected.id,
-        companyId,
-        inventoryItemId: item.id,
-        itemCode: item.itemCode,
-        itemName: item.itemName,
-        unit: item.unit,
-        inventorySubject: item.inventorySubject,
-        bookQuantity: balance.quantity,
-        bookAmount: roundMoney(balance.amount),
-        bookUnitCost:
-          balance.quantity > epsilon ? balance.amount / balance.quantity : 0,
-        actualQuantity: null,
-        actualUnitCost: null,
-        varianceQuantity: 0,
-        varianceAmount: 0,
-        reason: null,
-        movementId: null,
-        createdAt: now,
-        updatedAt: now,
-      };
-      saveLocal(lineStorageKey, [
-        line,
-        ...localArray<InventoryStocktakeLine>(lineStorageKey),
-      ]);
-      setAddItemOpen(false);
-      setSaving(false);
-      setNotice("存货已加入预览盘点单。");
-      await loadLines(selected.id);
-      return;
-    }
-    const result = await inventoryStocktakeApi.addInventoryStocktakeLine({
-      companyId,
-      stocktakeId: selected.id,
-      inventoryItemId: addItemId,
-    });
-    setSaving(false);
-    if (!result.success) {
-      setNotice(`新增盘点明细失败：${result.error || "未知错误"}`);
-      return;
-    }
-    setAddItemOpen(false);
-    setNotice("存货已加入盘点单。");
-    await loadLines(selected.id);
-  };
-
-  const confirm = async () => {
-    if (!companyId || !selected || selected.status !== "草稿") return;
-    if (metrics.uncounted > 0) {
-      setNotice(`仍有 ${metrics.uncounted} 条明细未录入实盘数量。`);
-      return;
-    }
-    if (
-      !window.confirm(
-        "确认盘点并生成调整？确认后盘点单和实盘数量不可修改，盘盈/盘亏会进入库存，并形成待审核调整凭证。",
-      )
-    )
-      return;
-    setSaving(true);
-    if (!isTauri) {
-      const movements = localArray<InventoryMovement>(movementStorageKey);
-      const confirmedCount = movements.filter(
-        (movement) =>
-          movement.companyId === companyId &&
-          movement.warehouseId === selected.warehouseId &&
-          ["已核验", "已生成凭证"].includes(movement.status),
-      ).length;
-      if (confirmedCount !== selected.sourceMovementMaxRowid) {
-        setSaving(false);
-        setNotice("盘点快照后已有新的核验出入库，请作废当前盘点单并重新盘点。");
-        return;
-      }
-      const now = new Date().toISOString();
-      const allLines = localArray<InventoryStocktakeLine>(lineStorageKey);
-      const scopedLines = allLines.filter(
-        (line) => line.stocktakeId === selected.id,
-      );
-      const generated: InventoryMovement[] = [];
-      const updatedLines = allLines.map((line) => {
-        if (
-          line.stocktakeId !== selected.id ||
-          Math.abs(line.varianceQuantity) <= epsilon
-        )
-          return line;
-        const movementId = `preview-stocktake-movement-${line.id}`;
-        const gain = line.varianceQuantity > 0;
-        generated.push({
-          id: movementId,
-          companyId,
-          period: selected.period,
-          movementDate: selected.stocktakeDate,
-          billNo: `${selected.stocktakeNo}-${String(generated.length + 1).padStart(3, "0")}`,
-          movementType: gain ? "盘盈入库" : "盘亏出库",
-          inventoryName: line.itemName,
-          warehouse: selected.warehouseName,
-          warehouseId: selected.warehouseId,
-          counterparty: null,
-          unit: line.unit,
-          quantity: Math.abs(line.varianceQuantity),
-          amount: Math.abs(line.varianceAmount),
-          inventoryItemId: line.inventoryItemId,
-          direction: gain ? "inbound" : "outbound",
-          unitCost:
-            Math.abs(line.varianceAmount) /
-            Math.abs(line.varianceQuantity),
-          confirmedAt: now,
-          sourceDocument: `盘点单 ${selected.stocktakeNo}`,
-          status: "已核验",
-          createdAt: now,
-          updatedAt: now,
-        });
-        return { ...line, movementId, updatedAt: now };
-      });
-      saveLocal(movementStorageKey, [...generated, ...movements]);
-      saveLocal(lineStorageKey, updatedLines);
-      let voucherId: string | null = null;
-      if (generated.length > 0) {
-        const vouchers = localArray<Record<string, unknown>>(voucherStorageKey);
-        const entryMap = new Map<
-          string,
-          { account_code: string; account_name: string; direction: string; amount: number }
-        >();
-        const addEntry = (
-          accountCode: string,
-          accountName: string,
-          direction: "debit" | "credit",
-          amount: number,
-        ) => {
-          const key = `${accountCode}:${direction}`;
-          const current = entryMap.get(key);
-          entryMap.set(key, {
-            account_code: accountCode,
-            account_name: accountName,
-            direction,
-            amount: roundMoney((current?.amount || 0) + amount),
-          });
-        };
-        for (const line of scopedLines) {
-          if (Math.abs(line.varianceAmount) < 0.01) continue;
-          const [inventoryCode, ...inventoryNameParts] = line.inventorySubject
-            .trim()
-            .split(/\s+/);
-          const inventoryName = inventoryNameParts.join(" ") || line.itemName;
-          const amount = Math.abs(line.varianceAmount);
-          if (line.varianceAmount > 0) {
-            addEntry(inventoryCode, inventoryName, "debit", amount);
-            addEntry("1901", "待处理财产损溢", "credit", amount);
-          } else {
-            addEntry("1901", "待处理财产损溢", "debit", amount);
-            addEntry(inventoryCode, inventoryName, "credit", amount);
-          }
-        }
-        const voucher = createBrowserPreviewVoucher({
-          input: {
-            company_id: companyId,
-            period_id: selected.periodId,
-            voucher_word_id: `browser-voucher-word-${companyId}-ji`,
-            voucher_date: selected.stocktakeDate,
-            summary: `库存盘点差异调整 ${selected.stocktakeNo}`,
-            reference_number: selected.stocktakeNo,
-            created_by: "admin",
-            entries: [...entryMap.values()].map((entry) => ({
-              ...entry,
-              summary: `库存盘点差异调整 ${selected.stocktakeNo}`,
-            })),
-          },
-          vouchers,
-          now: new Date(now),
-        }) as Record<string, unknown>;
-        voucherId = String(voucher.id);
-        saveLocal(voucherStorageKey, [voucher, ...vouchers]);
-      }
-      saveLocal(
-        stocktakeStorageKey,
-        localArray<InventoryStocktake>(stocktakeStorageKey).map((row) =>
-          row.id === selected.id
-            ? {
-                ...row,
-                status: "已确认",
-                voucherId,
-                confirmedAt: now,
-                confirmedBy: "admin",
-                updatedBy: "admin",
-                updatedAt: now,
-              }
-            : row,
-        ),
-      );
-      setSaving(false);
-      setNotice("预览盘点已确认，盘盈/盘亏记录及待审核调整凭证已生成。");
-      await refresh();
-      return;
-    }
-    const result = await inventoryStocktakeApi.confirmInventoryStocktake({
-      id: selected.id,
-      companyId,
-    });
-    setSaving(false);
-    setNotice(
-      result.success
-        ? "盘点已确认，盘盈/盘亏记录及待审核调整凭证已生成。"
-        : `确认盘点失败：${result.error || "未知错误"}`,
-    );
-    if (result.success) await refresh();
-  };
-
-  const voidStocktake = async () => {
-    if (!companyId || !selected || selected.status !== "草稿") return;
-    if (!window.confirm(`确认作废盘点单 ${selected.stocktakeNo}？`)) return;
-    setSaving(true);
-    if (!isTauri) {
-      const now = new Date().toISOString();
-      saveLocal(
-        stocktakeStorageKey,
-        localArray<InventoryStocktake>(stocktakeStorageKey).map((row) =>
-          row.id === selected.id
-            ? {
-                ...row,
-                status: "已作废",
-                voidedAt: now,
-                voidedBy: "admin",
-                updatedAt: now,
-              }
-            : row,
-        ),
-      );
-      setSaving(false);
-      setNotice("预览盘点单已作废，不产生库存和凭证影响。");
-      await refresh();
-      return;
-    }
-    const result = await inventoryStocktakeApi.voidInventoryStocktake({
-      id: selected.id,
-      companyId,
-    });
-    setSaving(false);
-    setNotice(
-      result.success
-        ? "盘点单已作废，不产生库存和凭证影响。"
-        : `作废盘点单失败：${result.error || "未知错误"}`,
-    );
-    if (result.success) await refresh();
-  };
-
-  const availableItems = items.filter(
-    (item) =>
-      item.status === "启用" &&
-      !lines.some((line) => line.inventoryItemId === item.id),
-  );
-  const editable = selected?.status === "草稿";
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <ClipboardCheck className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">库存盘点</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              冻结仓库账面库存，逐项录入实盘结果；盘盈/盘亏经确认后形成库存调整和待审核凭证。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => void refresh()} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs dark:border-slate-700"><RefreshCw className="h-3.5 w-3.5" /> 刷新</button>
-            <button type="button" disabled={!companyId || !periodId} onClick={openCreate} className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"><Plus className="h-3.5 w-3.5" /> 新建盘点单</button>
-          </div>
-        </header>
-        {notice && <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{notice}</div>}
-        {!companyId || !periodId ? (
-          <Empty message="请选择账套和启用账期后维护库存盘点。" />
-        ) : loading ? (
-          <Empty message="正在读取库存盘点..." />
-        ) : stocktakes.length === 0 ? (
-          <Empty message="当前账期尚无盘点单。新建盘点单会按盘点日期冻结仓库账面数量和移动加权成本。" />
-        ) : (
-          <>
-            <div className="border-b border-slate-200 p-3 dark:border-slate-800">
-              <div className="flex gap-2 overflow-x-auto pb-1">
-                {stocktakes.map((stocktake) => (
-                  <button key={stocktake.id} type="button" onClick={() => void chooseStocktake(stocktake.id)} className={`min-w-48 border px-3 py-2 text-left text-xs ${stocktake.id === selectedId ? "border-blue-500 bg-blue-50 text-blue-800 dark:bg-blue-950/30 dark:text-blue-200" : "border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"}`}>
-                    <span className="flex items-center justify-between gap-2"><strong>{stocktake.stocktakeNo}</strong><span>{stocktake.status}</span></span>
-                    <span className="mt-1 block text-slate-500 dark:text-slate-400">{stocktake.stocktakeDate} · {stocktake.warehouseName}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            {selected && (
-              <>
-                <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-sm font-semibold">{selected.stocktakeNo} · {selected.warehouseName}</h2>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">盘点日期 {selected.stocktakeDate}{selected.note ? ` · ${selected.note}` : ""}</p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {editable && <button type="button" disabled={availableItems.length === 0} onClick={() => { setAddItemId(availableItems[0]?.id || ""); setAddItemOpen(true); }} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs disabled:opacity-50 dark:border-slate-700"><Plus className="h-3.5 w-3.5" /> 增加存货</button>}
-                    {editable && <button type="button" disabled={saving} onClick={() => void voidStocktake()} className="inline-flex h-8 items-center gap-1 border border-rose-300 px-3 text-xs text-rose-700 dark:border-rose-900 dark:text-rose-300"><Ban className="h-3.5 w-3.5" /> 作废</button>}
-                    {editable && <button type="button" disabled={saving || lines.length === 0 || metrics.uncounted > 0} onClick={() => void confirm()} className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs font-medium text-white disabled:opacity-50"><CheckCircle2 className="h-3.5 w-3.5" /> 确认盘点并生成调整</button>}
-                    {selected.voucherId && <Link to={`/vouchers/detail/${selected.voucherId}`} className="inline-flex h-8 items-center gap-1 border border-blue-400 px-3 text-xs text-blue-700 dark:text-blue-300"><Link2 className="h-3.5 w-3.5" /> 调整凭证</Link>}
-                  </div>
-                </div>
-                <div className="grid border-b border-slate-200 sm:grid-cols-2 xl:grid-cols-4 dark:border-slate-800">
-                  <Metric label="盘点明细" value={`${lines.length} 项`} />
-                  <Metric label="未盘数量" value={`${metrics.uncounted} 项`} tone={metrics.uncounted ? "warn" : "ok"} />
-                  <Metric label="盘盈金额" value={currency(metrics.gain)} tone={metrics.gain ? "warn" : "normal"} />
-                  <Metric label="盘亏金额" value={currency(metrics.loss)} tone={metrics.loss ? "warn" : "normal"} />
-                </div>
-                {lines.length === 0 ? <Empty message="盘点快照没有账面库存，可通过“增加存货”登记现场发现的账外存货。" /> : <StocktakeLines lines={lines} editable={editable} onCount={openCount} />}
-              </>
-            )}
-          </>
-        )}
-      </section>
-      {createOpen && <CreateDialog draft={createDraft} warehouses={warehouses} saving={saving} onChange={setCreateDraft} onClose={() => setCreateOpen(false)} onSubmit={createStocktake} />}
-      {countLine && <CountDialog line={countLine} draft={countDraft} saving={saving} onChange={setCountDraft} onClose={() => setCountLine(null)} onSubmit={saveCount} />}
-      {addItemOpen && <AddItemDialog itemId={addItemId} items={availableItems} saving={saving} onChange={setAddItemId} onClose={() => setAddItemOpen(false)} onSubmit={addItem} />}
-    </main>
-  );
-}
-
-function StocktakeLines({ lines, editable, onCount }: { lines: InventoryStocktakeLine[]; editable: boolean; onCount: (line: InventoryStocktakeLine) => void }) {
-  return <>
-    <div className="hidden lg:block"><table className="w-full table-fixed text-left text-xs"><thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400"><tr><th className="w-[12%] px-3 py-3">存货编码</th><th className="w-[18%] px-3 py-3">存货名称</th><th className="w-[12%] px-3 py-3 text-right">账面数量</th><th className="w-[12%] px-3 py-3 text-right">实盘数量</th><th className="w-[13%] px-3 py-3 text-right">盘盈/盘亏</th><th className="w-[13%] px-3 py-3 text-right">差异金额</th><th className="w-[13%] px-3 py-3">差异原因</th><th className="w-[7%] px-3 py-3 text-right">操作</th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{lines.map((line) => <tr key={line.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40"><td className="truncate px-3 py-3 font-mono">{line.itemCode}</td><td className="truncate px-3 py-3">{line.itemName}</td><td className="px-3 py-3 text-right tabular-nums">{line.bookQuantity.toLocaleString("zh-CN")} {line.unit}</td><td className="px-3 py-3 text-right tabular-nums">{line.actualQuantity === null ? "未盘" : `${line.actualQuantity.toLocaleString("zh-CN")} ${line.unit}`}</td><td className={`px-3 py-3 text-right tabular-nums ${line.varianceQuantity > 0 ? "text-emerald-600" : line.varianceQuantity < 0 ? "text-rose-600" : ""}`}>{line.actualQuantity === null ? "-" : line.varianceQuantity > 0 ? `盘盈 ${line.varianceQuantity}` : line.varianceQuantity < 0 ? `盘亏 ${Math.abs(line.varianceQuantity)}` : "相符"}</td><td className="px-3 py-3 text-right tabular-nums">{line.actualQuantity === null ? "-" : currency(line.varianceAmount)}</td><td className="truncate px-3 py-3" title={line.reason || ""}>{line.reason || "-"}</td><td className="px-3 py-3 text-right">{editable ? <button type="button" onClick={() => onCount(line)} className="p-1 text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/30" aria-label={`实盘 ${line.itemName}`}><FilePenLine className="h-4 w-4" /></button> : <span className="text-slate-400">已锁定</span>}</td></tr>)}</tbody></table></div>
-    <div className="space-y-2 p-3 lg:hidden">{lines.map((line) => <article key={line.id} className="border border-slate-200 p-3 dark:border-slate-800"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-medium">{line.itemName}</p><p className="mt-1 truncate font-mono text-xs text-slate-500 dark:text-slate-400">{line.itemCode} · {line.inventorySubject}</p></div>{editable && <button type="button" onClick={() => onCount(line)} className="p-1 text-blue-600 dark:text-blue-400" aria-label={`实盘 ${line.itemName}`}><FilePenLine className="h-4 w-4" /></button>}</div><div className="mt-3 grid grid-cols-2 gap-3 text-xs"><Info label="账面数量" value={`${line.bookQuantity.toLocaleString("zh-CN")} ${line.unit}`} /><Info label="实盘数量" value={line.actualQuantity === null ? "未盘" : `${line.actualQuantity.toLocaleString("zh-CN")} ${line.unit}`} /><Info label="盘盈/盘亏" value={line.actualQuantity === null ? "-" : line.varianceQuantity > 0 ? `盘盈 ${line.varianceQuantity}` : line.varianceQuantity < 0 ? `盘亏 ${Math.abs(line.varianceQuantity)}` : "相符"} /><Info label="差异金额" value={line.actualQuantity === null ? "-" : currency(line.varianceAmount)} /><Info label="差异原因" value={line.reason || "-"} /></div></article>)}</div>
-  </>;
-}
-function CreateDialog({ draft, warehouses, saving, onChange, onClose, onSubmit }: { draft: CreateDraft; warehouses: InventoryWarehouse[]; saving: boolean; onChange: (draft: CreateDraft) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <Dialog title="新建库存盘点" description="创建时会冻结盘点日期之前已核验的仓库账面数量和移动加权成本。" onClose={onClose}><form onSubmit={onSubmit}><div className="grid gap-3 p-4 sm:grid-cols-2"><Field label="盘点日期 *"><input required type="date" value={draft.stocktakeDate} onChange={(event) => onChange({ ...draft, stocktakeDate: event.target.value })} /></Field><Field label="盘点仓库 *"><select required value={draft.warehouseId} onChange={(event) => onChange({ ...draft, warehouseId: event.target.value })}><option value="">请选择仓库</option>{warehouses.filter((warehouse) => warehouse.status === "启用").map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.warehouseCode} · {warehouse.warehouseName}</option>)}</select></Field><Field label="盘点说明"><input value={draft.note} onChange={(event) => onChange({ ...draft, note: event.target.value })} /></Field></div><DialogFooter saving={saving} onClose={onClose} label="创建盘点单" /></form></Dialog>;
-}
-function CountDialog({ line, draft, saving, onChange, onClose, onSubmit }: { line: InventoryStocktakeLine; draft: CountDraft; saving: boolean; onChange: (draft: CountDraft) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  const actual = Number(draft.actualQuantity);
-  const difference = Number.isFinite(actual) ? actual - line.bookQuantity : 0;
-  return <Dialog title={`实盘：${line.itemName}`} description={`账面数量 ${line.bookQuantity.toLocaleString("zh-CN")} ${line.unit}，账面单位成本 ${currency(line.bookUnitCost)}。`} onClose={onClose}><form onSubmit={onSubmit}><div className="grid gap-3 p-4 sm:grid-cols-2"><Field label="实盘数量 *"><input required type="number" min="0" step="0.0001" value={draft.actualQuantity} onChange={(event) => onChange({ ...draft, actualQuantity: event.target.value })} /></Field><Field label="实盘单位成本"><input type="number" min="0" step="0.000001" disabled={!(difference > epsilon && line.bookUnitCost <= epsilon)} value={draft.actualUnitCost} onChange={(event) => onChange({ ...draft, actualUnitCost: event.target.value })} /></Field><div className="sm:col-span-2"><Field label="差异原因（存在盘盈/盘亏时必填）"><input value={draft.reason} onChange={(event) => onChange({ ...draft, reason: event.target.value })} /></Field></div></div><DialogFooter saving={saving} onClose={onClose} label="保存实盘" /></form></Dialog>;
-}
-function AddItemDialog({ itemId, items, saving, onChange, onClose, onSubmit }: { itemId: string; items: InventoryItem[]; saving: boolean; onChange: (id: string) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <Dialog title="增加盘点存货" description="用于补充现场发现但账面快照中没有余额的存货。" onClose={onClose}><form onSubmit={onSubmit}><div className="p-4"><Field label="存货档案 *"><select required value={itemId} onChange={(event) => onChange(event.target.value)}><option value="">请选择存货</option>{items.map((item) => <option key={item.id} value={item.id}>{item.itemCode} · {item.itemName} ({item.unit})</option>)}</select></Field></div><DialogFooter saving={saving} onClose={onClose} label="加入盘点单" /></form></Dialog>;
-}
-function Dialog({ title, description, onClose, children }: { title: string; description: string; onClose: () => void; children: ReactNode }) {
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-label={title}><section className="w-full max-w-xl border border-slate-300 bg-white shadow-xl dark:border-slate-700 dark:bg-[#111827]"><header className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800"><div><h2 className="text-sm font-semibold">{title}</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{description}</p></div><button type="button" onClick={onClose} className="p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800" aria-label={`关闭${title}`}><X className="h-4 w-4" /></button></header>{children}</section></div>;
-}
-function DialogFooter({ saving, onClose, label }: { saving: boolean; onClose: () => void; label: string }) {
-  return <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800"><button type="button" onClick={onClose} className="h-8 border border-slate-300 px-3 text-xs dark:border-slate-700">取消</button><button disabled={saving} className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs font-medium text-white disabled:opacity-50"><Save className="h-3.5 w-3.5" />{saving ? "处理中..." : label}</button></footer>;
-}
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300"><span>{label}</span><span className="[&_input]:h-8 [&_input]:w-full [&_input]:border [&_input]:border-slate-300 [&_input]:bg-white [&_input]:px-2 [&_input]:text-sm [&_select]:h-8 [&_select]:w-full [&_select]:border [&_select]:border-slate-300 [&_select]:bg-white [&_select]:px-2 [&_select]:text-sm dark:[&_input]:border-slate-700 dark:[&_input]:bg-[#0d1423] dark:[&_input]:text-slate-100 dark:[&_select]:border-slate-700 dark:[&_select]:bg-[#0d1423] dark:[&_select]:text-slate-100">{children}</span></label>;
-}
-function Metric({ label, value, tone = "normal" }: { label: string; value: string; tone?: "normal" | "ok" | "warn" }) { return <div className="border-b border-slate-200 px-4 py-3 sm:border-r xl:border-b-0 dark:border-slate-800"><p className="text-xs text-slate-500 dark:text-slate-400">{label}</p><p className={`mt-1 text-lg font-semibold tabular-nums ${tone === "ok" ? "text-emerald-600 dark:text-emerald-400" : tone === "warn" ? "text-amber-600 dark:text-amber-400" : ""}`}>{value}</p></div>; }
-function Info({ label, value }: { label: string; value: string }) { return <div className="min-w-0"><p className="text-slate-500 dark:text-slate-400">{label}</p><p className="mt-0.5 truncate" title={value}>{value}</p></div>; }
-function Empty({ message }: { message: string }) { return <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400"><Boxes className="mx-auto mb-2 h-5 w-5" />{message}</div>; }

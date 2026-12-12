@@ -25,6 +25,7 @@ test("save-and-new resets business data while preserving entry context", () => {
       voucherWordId: "word-1",
       summary: "支付服务费",
       attachmentCount: "3",
+      referenceNumber: "上一张的来源单号",
       entries: [
         {
           accountCode: "6602",
@@ -50,6 +51,7 @@ test("save-and-new resets business data while preserving entry context", () => {
   assert.equal(nextDraft.voucherNumber, "记字第019号");
   assert.equal(nextDraft.summary, "");
   assert.equal(nextDraft.attachmentCount, "0");
+  assert.equal(nextDraft.referenceNumber, "");
   assert.deepEqual(
     nextDraft.entries.map((entry) => ({
       direction: entry.direction,

@@ -41,7 +41,12 @@ test("AI provider configuration is company scoped and never stores credentials",
     const body = commandBody(automation, command);
     assert.match(body, /auth_token: String/);
     assert.match(body, /authenticated_actor/);
-    assert.match(body, /operation_audit_logs/);
+    if (command === 'upsert_ai_provider_config') {
+      assert.match(body, /automation_records::provider/);
+      const records = read('src-tauri/src/commands/automation_records.rs');
+      assert.match(records, /operation_audit_logs/);
+      assert.match(records, /pub\(super\) async fn provider[\s\S]*audit\(/);
+    } else assert.match(body, /operation_audit_logs/);
   }
 });
 
@@ -50,7 +55,7 @@ test("recognition adapter blocks unsafe egress and leaves results pending review
   const api = read("src/lib/api.ts");
   const preview = read("src/lib/tauri.ts");
   const workspace = read(
-    "src/pages/operations/AiOperationsWorkspace.tsx",
+    "src/pages/operations/AiRecordWorkspace.tsx",
   );
 
   assert.match(automation, /fn validate_ai_provider_endpoint/);

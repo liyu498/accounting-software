@@ -3,33 +3,24 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
-  Banknote,
   Bot,
   CalendarDays,
   CheckCircle2,
   ClipboardList,
-  FileBarChart,
   FileCheck2,
-  FileText,
-  ReceiptText,
+  FilePlus2,
   RefreshCw,
   type LucideIcon,
 } from 'lucide-react'
-import { recordAuditLog } from '../lib/exportJobs'
+import { Button } from '../components/ui/Button'
 import { hasDashboardDataScope } from '../lib/dashboardDataScope.js'
+import { recordAuditLog } from '../lib/exportJobs'
 import { automationApi, bankTransactionApi, type AutomationJob, type BankTransaction, type TaxDeclarationTask } from '../lib/api'
+import { cn } from '../lib/utils'
 import { useCompanyStore } from '../stores/companyStore'
 import { useInvoiceStore } from '../stores/invoiceStore'
 import { usePeriodStore } from '../stores/periodStore'
 import { useVoucherStore } from '../stores/voucherStore'
-
-type DashboardCard = {
-  label: string
-  value: string
-  sub: string
-  icon: LucideIcon
-  path: string
-}
 
 type DashboardTodo = {
   module: string
@@ -42,22 +33,14 @@ type DashboardProgress = {
   name: string
   percent: number
   description: string
+  path: string
 }
 
-const dashboardCardDefinitions: Array<Pick<DashboardCard, 'label' | 'icon' | 'path'>> = [
-  { label: '销项发票', icon: ReceiptText, path: '/invoices/output' },
-  { label: '进项发票', icon: FileCheck2, path: '/invoices/input' },
-  { label: '银行账单', icon: Banknote, path: '/bills' },
-  { label: '会计凭证', icon: FileText, path: '/vouchers' },
-  { label: 'AI任务队列', icon: Bot, path: '/ai/jobs' },
-  { label: '税务申报', icon: FileBarChart, path: '/tax/workspace' },
-]
-
-const dashboardProgressDefinitions: Array<Pick<DashboardProgress, 'name' | 'description'>> = [
-  { name: '资料采集', description: '发票、流水、工资、社保资料' },
-  { name: 'AI识别', description: 'OCR、流水分类、规则建议' },
-  { name: '凭证生成', description: '草稿、审核、附件追溯' },
-  { name: '报表申报', description: '报表重算、税表取数、申报确认' },
+const dashboardProgressDefinitions: Array<Pick<DashboardProgress, 'name' | 'description' | 'path'>> = [
+  { name: '资料采集', description: '发票、流水、工资与社保', path: '/invoices/output' },
+  { name: 'AI 识别与建议', description: 'OCR、分类与规则建议', path: '/ai/jobs' },
+  { name: '凭证核算', description: '制证、审核与附件追溯', path: '/vouchers' },
+  { name: '报表与申报', description: '报表重算、税表取数确认', path: '/tax/workspace' },
 ]
 
 function percentOf(completed: number, total: number) {
@@ -85,6 +68,9 @@ export function Dashboard() {
   const [automationJobs, setAutomationJobs] = useState<AutomationJob[]>([])
   const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([])
   const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId)
+  const selectedCompany = useCompanyStore((state) =>
+    state.companies.find((company) => company.id === state.selectedCompanyId),
+  )
   const invoices = useInvoiceStore((state) => state.invoices)
   const fetchInvoices = useInvoiceStore((state) => state.fetchInvoices)
   const vouchers = useVoucherStore((state) => state.vouchers)
@@ -127,49 +113,69 @@ export function Dashboard() {
   const pendingVouchers = useMemo(() => vouchers.filter((voucher) => !['approved', 'posted'].includes(voucher.status.toLowerCase())), [vouchers])
   const unbalancedVouchers = useMemo(() => vouchers.filter((voucher) => voucher.total_debit !== voucher.total_credit), [vouchers])
   const pendingAutomationJobs = useMemo(() => automationJobs.filter(automationNeedsReview), [automationJobs])
-  const completedAutomationJobs = useMemo(() => automationJobs.filter(automationIsCompleted), [automationJobs])
   const pendingTaxTasks = useMemo(() => taxTasks.filter((task) => taxTaskStatus(task) !== '已确认'), [taxTasks])
   const pendingBankTransactions = useMemo(() => bankTransactions.filter((transaction) => transaction.status !== '已确认' && transaction.status !== '已生成凭证'), [bankTransactions])
 
-  const statusCards = useMemo<DashboardCard[]>(() => {
-    if (!usesLiveDashboardData) return dashboardCardDefinitions.map((item) => ({ ...item, value: '0', sub: '当前账期暂无数据' }))
+  const stripMetrics = useMemo(() => {
+    if (!usesLiveDashboardData) {
+      return [
+        { label: '销项发票', value: '0', sub: '暂无数据', path: '/invoices/output' },
+        { label: '进项发票', value: '0', sub: '暂无数据', path: '/invoices/input' },
+        { label: '银行流水', value: '0', sub: '暂无数据', path: '/bank' },
+        { label: '会计凭证', value: '0', sub: '暂无数据', path: '/vouchers' },
+        { label: 'AI 队列', value: '0', sub: '暂无数据', path: '/ai/jobs' },
+        { label: '税务申报', value: '0', sub: '暂无数据', path: '/tax/workspace' },
+      ]
+    }
     return [
-      { label: '销项发票', value: `${outputInvoices.length} 张`, sub: `已匹配 ${outputInvoices.filter((invoice) => invoice.voucher_id || invoice.status === 'matched').length} 张`, icon: ReceiptText, path: '/invoices/output' },
-      { label: '进项发票', value: `${inputInvoices.length} 张`, sub: `未匹配 ${inputInvoices.filter((invoice) => !invoice.voucher_id && invoice.status !== 'matched').length} 张`, icon: FileCheck2, path: '/invoices/input' },
-      { label: '银行账单', value: `${bankTransactions.length} 笔`, sub: `待处理 ${bankTransactions.filter((transaction) => transaction.status !== '已确认' && transaction.status !== '已生成凭证').length} 笔`, icon: Banknote, path: '/bills' },
-      { label: '会计凭证', value: `${vouchers.length} 张`, sub: `待审核 ${pendingVouchers.length} 张`, icon: FileText, path: '/vouchers' },
-      { label: 'AI任务队列', value: `${automationJobs.length} 项`, sub: `待确认 ${pendingAutomationJobs.length} 项`, icon: Bot, path: '/ai/jobs' },
-      { label: '税务申报', value: `${taxTasks.length} 项`, sub: `待确认 ${pendingTaxTasks.length} 项 / 风险 ${taxTasks.reduce((total, task) => total + task.riskCount, 0)} 项`, icon: FileBarChart, path: '/tax/workspace' },
+      { label: '销项发票', value: `${outputInvoices.length}`, sub: `已匹配 ${outputInvoices.filter((i) => i.voucher_id || i.status === 'matched').length}`, path: '/invoices/output' },
+      { label: '进项发票', value: `${inputInvoices.length}`, sub: `未匹配 ${inputInvoices.filter((i) => !i.voucher_id && i.status !== 'matched').length}`, path: '/invoices/input' },
+      { label: '银行流水', value: `${bankTransactions.length}`, sub: `待处理 ${pendingBankTransactions.length}`, path: '/bank' },
+      { label: '会计凭证', value: `${vouchers.length}`, sub: `待审核 ${pendingVouchers.length}`, path: '/vouchers' },
+      { label: 'AI 队列', value: `${automationJobs.length}`, sub: `待确认 ${pendingAutomationJobs.length}`, path: '/ai/jobs' },
+      { label: '税务申报', value: `${taxTasks.length}`, sub: `待确认 ${pendingTaxTasks.length}`, path: '/tax/workspace' },
     ]
-  }, [automationJobs.length, bankTransactions, inputInvoices, outputInvoices, pendingAutomationJobs.length, pendingTaxTasks.length, pendingVouchers.length, taxTasks, usesLiveDashboardData, vouchers.length])
+  }, [
+    automationJobs.length,
+    bankTransactions.length,
+    inputInvoices,
+    outputInvoices,
+    pendingAutomationJobs.length,
+    pendingBankTransactions.length,
+    pendingTaxTasks.length,
+    pendingVouchers.length,
+    taxTasks.length,
+    usesLiveDashboardData,
+    vouchers.length,
+  ])
 
   const todoRows = useMemo<DashboardTodo[]>(() => {
     if (!usesLiveDashboardData) return []
     const rows: DashboardTodo[] = []
     const pendingInputs = inputInvoices.filter((invoice) => !invoice.voucher_id && invoice.status !== 'matched').length
     if (pendingInputs > 0) rows.push({ module: '进项发票', text: `${pendingInputs} 张进项发票尚未匹配凭证`, due: '本期', path: '/invoices/input' })
-    if (pendingBankTransactions.length > 0) rows.push({ module: '银行账单', text: `${pendingBankTransactions.length} 笔银行流水尚未匹配或生成凭证`, due: '本期', path: '/bills' })
-    if (pendingAutomationJobs.length > 0) rows.push({ module: 'AI自动化', text: `${pendingAutomationJobs.length} 项本地 AI 任务等待人工确认`, due: '本期', path: '/ai/jobs' })
+    if (pendingBankTransactions.length > 0) rows.push({ module: '银行流水', text: `${pendingBankTransactions.length} 笔银行流水尚未匹配或生成凭证`, due: '本期', path: '/bank' })
+    if (pendingAutomationJobs.length > 0) rows.push({ module: 'AI 自动化', text: `${pendingAutomationJobs.length} 项本地 AI 任务等待人工确认`, due: '本期', path: '/ai/jobs' })
     if (pendingVouchers.length > 0) rows.push({ module: '会计凭证', text: `${pendingVouchers.length} 张凭证尚未审核或过账`, due: '结账前', path: '/vouchers' })
     if (pendingTaxTasks.length > 0) rows.push({ module: '税务申报', text: `${pendingTaxTasks.length} 项税务任务尚未确认`, due: '本期', path: '/tax/workspace' })
     return rows
   }, [inputInvoices, pendingAutomationJobs.length, pendingBankTransactions.length, pendingTaxTasks.length, pendingVouchers.length, usesLiveDashboardData])
 
   const progress = useMemo<DashboardProgress[]>(() => {
-    if (!usesLiveDashboardData) return dashboardProgressDefinitions.map((item) => ({ ...item, percent: 0, description: '当前账期暂无可汇总数据' }))
+    if (!usesLiveDashboardData) return dashboardProgressDefinitions.map((item) => ({ ...item, percent: 0 }))
     const invoiceTotal = invoices.length
     const recognized = automationJobs.filter((job) => job.jobType === 'document_ocr')
     return [
-      { name: '资料采集', percent: percentOf(matchedInvoices.length, invoiceTotal), description: `发票已匹配 ${matchedInvoices.length}/${invoiceTotal}` },
-      { name: 'AI识别', percent: percentOf(recognized.filter(automationIsCompleted).length, recognized.length), description: `OCR 任务已完成 ${recognized.filter(automationIsCompleted).length}/${recognized.length}` },
-      { name: '凭证生成', percent: percentOf(vouchers.length - pendingVouchers.length, vouchers.length), description: `已审核或过账 ${vouchers.length - pendingVouchers.length}/${vouchers.length}` },
-      { name: '报表申报', percent: percentOf(taxTasks.filter((task) => taxTaskStatus(task) === '已确认').length, taxTasks.length), description: `税务任务已确认 ${taxTasks.filter((task) => taxTaskStatus(task) === '已确认').length}/${taxTasks.length}` },
+      { name: '资料采集', percent: percentOf(matchedInvoices.length, invoiceTotal), description: `已匹配 ${matchedInvoices.length}/${invoiceTotal}`, path: '/invoices/output' },
+      { name: 'AI 识别与建议', percent: percentOf(recognized.filter(automationIsCompleted).length, recognized.length), description: `OCR 已完成 ${recognized.filter(automationIsCompleted).length}/${recognized.length}`, path: '/ai/jobs' },
+      { name: '凭证核算', percent: percentOf(vouchers.length - pendingVouchers.length, vouchers.length), description: `已审核 ${vouchers.length - pendingVouchers.length}/${vouchers.length}`, path: '/vouchers' },
+      { name: '报表与申报', percent: percentOf(taxTasks.filter((task) => taxTaskStatus(task) === '已确认').length, taxTasks.length), description: `已确认 ${taxTasks.filter((task) => taxTaskStatus(task) === '已确认').length}/${taxTasks.length}`, path: '/tax/workspace' },
     ]
   }, [automationJobs, invoices.length, matchedInvoices.length, pendingVouchers.length, taxTasks, usesLiveDashboardData, vouchers.length])
 
   const taxCalendarRows = useMemo(() => {
     if (!usesLiveDashboardData) return []
-    return taxTasks.slice(0, 3).map((task) => ({ period: `所属期 ${task.period}`, name: task.taxType, status: taxTaskStatus(task) }))
+    return taxTasks.slice(0, 4).map((task) => ({ period: `所属期 ${task.period}`, name: task.taxType, status: taxTaskStatus(task) }))
   }, [taxTasks, usesLiveDashboardData])
 
   const risks = useMemo(() => {
@@ -197,94 +203,220 @@ export function Dashboard() {
       attachment: '进度快照',
     })
     void reloadDashboardData()
-    setOperationNotice('已重新读取当前账套的本地发票、凭证、AI 队列和税务任务。')
+    setOperationNotice('已刷新当前账套的本地发票、凭证、AI 队列与税务任务。')
   }
 
-  const headline = '集中处理资料、AI 做账、凭证、报表、结账和申报。'
-
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">账套工作台</h1>
-          <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">{headline}</p>
+    <main className="mx-auto max-w-[1440px] space-y-3">
+      {/* Compact Header */}
+      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-card dark:border-[#26303d] dark:bg-[#141b23] sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">账套工作台</h1>
+            {selectedCompany && (
+              <span className="truncate rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300">
+                {selectedCompany.name} · {currentPeriodLabel || '未选账期'}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            发票流水采集、AI 建议复核、凭证账簿与申报主链路概览。
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Link to="/ai/jobs" className="inline-flex h-9 items-center gap-2 rounded border border-[#1f65a7] bg-white px-3 text-sm font-medium text-[#1f65a7] hover:bg-[#eef6ff]">
-            <Bot className="h-4 w-4" />
-            AI任务队列
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={handleRefreshProgress}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新进度
+          </Button>
+          <Link
+            to="/ai/jobs"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"
+          >
+            <Bot className="h-3.5 w-3.5" />
+            AI 建议队列
           </Link>
-          <Link to="/tax/workspace" className="inline-flex h-9 items-center gap-2 rounded bg-[#1f65a7] px-3 text-sm font-medium text-white hover:bg-[#174f82]">
-            <FileCheck2 className="h-4 w-4" />
-            申报工作台
+          <Link
+            to="/vouchers/new"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            新增凭证
           </Link>
         </div>
       </div>
 
-      {operationNotice && <div className="border border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-5 text-amber-800">{operationNotice}</div>}
+      {operationNotice && (
+        <div className="rounded-md border border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
+          {operationNotice}
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
-        {statusCards.map((item) => (
-          <Link key={item.label} to={item.path} className="rounded border border-slate-200 bg-white p-3 hover:border-[#2d6fa8] hover:bg-[#f8fbff]">
-            <div className="flex items-center justify-between"><span className="text-xs text-slate-500">{item.label}</span><item.icon className="h-4 w-4 text-[#2d6fa8]" /></div>
-            <div className="mt-2 text-2xl font-semibold tabular-nums text-slate-900">{item.value}</div>
-            <div className="mt-1 truncate text-xs text-slate-500">{item.sub}</div>
-          </Link>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_360px]">
-        <section className="rounded border border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-            <div><h2 className="font-semibold text-slate-900">业务处理进度</h2><p className="text-xs text-slate-500">按当前账套本地数据汇总采集、识别、凭证和申报主链路。</p></div>
-            <button type="button" onClick={handleRefreshProgress} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
-          </div>
-          <div className="grid gap-3 p-4 md:grid-cols-2">
-            {progress.map((item) => (
-              <div key={item.name} className="rounded border border-slate-200 p-3">
-                <div className="flex items-center justify-between text-sm"><span className="font-medium text-slate-900">{item.name}</span><span className="font-semibold text-[#1f65a7]">{item.percent}%</span></div>
-                <div className="mt-2 h-2 rounded bg-slate-100"><div className="h-2 rounded bg-[#2d6fa8]" style={{ width: `${item.percent}%` }} /></div>
-                <div className="mt-2 text-xs text-slate-500">{item.description}</div>
+      {/* Unified Horizontal Metrics Ribbon + 4-Step Pipeline */}
+      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 dark:divide-[#26303d] dark:border-[#26303d] md:grid-cols-3 md:divide-y-0 xl:grid-cols-6">
+          {stripMetrics.map((item) => (
+            <Link
+              key={item.label}
+              to={item.path}
+              className="group block px-4 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-[#19212b]"
+            >
+              <div className="text-[11px] font-medium text-slate-500 group-hover:text-[#145369] dark:text-slate-400 dark:group-hover:text-[#67c6df]">
+                {item.label}
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="rounded border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-4 py-3 font-semibold text-slate-900">税务日历</div>
-          <div className="space-y-2 p-4">
-            {taxCalendarRows.length === 0 ? <div className="rounded bg-slate-50 px-3 py-4 text-xs text-slate-500">当前账期暂无已落库税务任务。</div> : taxCalendarRows.map((item) => (
-              <div key={`${item.name}-${item.period}`} className="flex items-center justify-between rounded bg-slate-50 px-3 py-2">
-                <div className="flex items-center gap-3"><CalendarDays className="h-4 w-4 text-[#2d6fa8]" /><div><div className="text-sm font-medium">{item.name}</div><div className="text-xs text-slate-500">{item.period}</div></div></div>
-                <span className="rounded bg-white px-2 py-1 text-xs text-slate-600">{item.status}</span>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                  {item.value}
+                </span>
+                <span className="truncate text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  {item.sub}
+                </span>
               </div>
-            ))}
-          </div>
-        </section>
-      </div>
+            </Link>
+          ))}
+        </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_360px]">
-        <section className="rounded border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-4 py-3 font-semibold text-slate-900">待办事项</div>
+        <div className="grid gap-3 bg-slate-50/50 p-3 dark:bg-[#19212b]/50 md:grid-cols-2 xl:grid-cols-4">
+          {progress.map((item, index) => (
+            <Link
+              key={item.name}
+              to={item.path}
+              className="rounded-md border border-slate-200 bg-white px-3 py-2.5 transition-colors hover:border-[#145369] dark:border-[#26303d] dark:bg-[#141b23] dark:hover:border-[#67c6df]"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-800 dark:text-slate-100">
+                  {index + 1}. {item.name}
+                </span>
+                <span className="font-semibold tabular-nums text-[#145369] dark:text-[#67c6df]">
+                  {item.percent}%
+                </span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-[#26303d]">
+                <div
+                  className="h-full rounded-full bg-[#145369] transition-all dark:bg-[#2a8fa8]"
+                  style={{ width: `${item.percent}%` }}
+                />
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {item.description}
+              </div>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      {/* Main Content Split: Actionable Todos (Left 2/3) + Risk & Tax Calendar (Right 1/3) */}
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1fr_340px]">
+        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]">
+            <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">本期待办事项</h2>
+            <Link to="/notifications" className="text-[11px] font-medium text-[#145369] hover:underline dark:text-[#67c6df]">
+              全部待办 →
+            </Link>
+          </div>
           <div className="overflow-x-auto">
-            <table className="min-w-[760px] w-full text-left text-sm">
-              <thead className="bg-[#f3f7fb] text-xs font-semibold text-slate-600"><tr><th className="px-4 py-3">模块</th><th className="px-4 py-3">事项</th><th className="px-4 py-3">期限</th><th className="px-4 py-3 text-right">操作</th></tr></thead>
-              <tbody className="divide-y divide-slate-100">
-                {todoRows.length === 0 ? <tr><td colSpan={4} className="px-4 py-8 text-center text-sm text-slate-500">当前账期暂无待处理的本地任务。</td></tr> : todoRows.map((item) => (
-                  <tr key={`${item.module}-${item.text}`} className="hover:bg-[#f8fbff]"><td className="px-4 py-3 font-medium">{item.module}</td><td className="px-4 py-3 text-slate-600">{item.text}</td><td className="px-4 py-3 text-slate-500">{item.due}</td><td className="px-4 py-3 text-right"><Link to={item.path} className="inline-flex items-center gap-1 text-[#1f65a7]">处理<ArrowRight className="h-4 w-4" /></Link></td></tr>
-                ))}
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-[#26303d] dark:bg-[#18202a] dark:text-slate-300">
+                <tr>
+                  <th className="px-4 py-2.5">模块</th>
+                  <th className="px-4 py-2.5">待处理事项</th>
+                  <th className="px-4 py-2.5">期限</th>
+                  <th className="px-4 py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-[#222c38]">
+                {todoRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                      当前账期暂无待处理的本地任务。
+                    </td>
+                  </tr>
+                ) : (
+                  todoRows.map((item) => (
+                    <tr key={`${item.module}-${item.text}`} className="hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
+                      <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{item.module}</td>
+                      <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{item.text}</td>
+                      <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">{item.due}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        <Link
+                          to={item.path}
+                          className="inline-flex items-center gap-1 font-medium text-[#145369] hover:underline dark:text-[#67c6df]"
+                        >
+                          处理
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </section>
 
-        <section className="rounded border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-4 py-3 font-semibold text-slate-900">风险提示</div>
-          <div className="space-y-3 p-4 text-sm">
-            {risks.map((risk) => <div key={risk.text} className={`flex gap-2 rounded border p-3 ${risk.tone === 'red' ? 'border-red-100 bg-red-50 text-red-700' : risk.tone === 'amber' ? 'border-amber-100 bg-amber-50 text-amber-700' : 'border-green-100 bg-green-50 text-green-700'}`}><risk.icon className="mt-0.5 h-4 w-4 shrink-0" /><span>{risk.text}</span></div>)}
-          </div>
-        </section>
+        <div className="space-y-3">
+          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]">
+              <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">结账前风险检查</h2>
+              <Link to="/risk-check" className="text-[11px] font-medium text-[#145369] hover:underline dark:text-[#67c6df]">
+                详情
+              </Link>
+            </div>
+            <div className="space-y-2 p-3 text-xs">
+              {risks.map((risk) => (
+                <div
+                  key={risk.text}
+                  className={cn(
+                    'flex items-start gap-2 rounded-md border px-3 py-2',
+                    risk.tone === 'red'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300'
+                      : risk.tone === 'amber'
+                        ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300',
+                  )}
+                >
+                  <risk.icon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span className="leading-5">{risk.text}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]">
+              <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">本期税务日历</h2>
+              <Link to="/tax/workspace" className="inline-flex items-center gap-1 text-[11px] font-medium text-[#145369] hover:underline dark:text-[#67c6df]">
+                <FileCheck2 className="h-3 w-3" />
+                申报台
+              </Link>
+            </div>
+            <div className="space-y-1.5 p-3">
+              {taxCalendarRows.length === 0 ? (
+                <div className="rounded-md bg-slate-50 px-3 py-3 text-xs text-slate-500 dark:bg-[#19212b] dark:text-slate-400">
+                  当前账期暂无已落库税务任务。
+                </div>
+              ) : (
+                taxCalendarRows.map((item) => (
+                  <div
+                    key={`${item.name}-${item.period}`}
+                    className="flex items-center justify-between rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-[#26303d] dark:bg-[#19212b]"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <CalendarDays className="h-3.5 w-3.5 text-[#145369] dark:text-[#67c6df]" />
+                      <div>
+                        <div className="text-xs font-medium text-slate-800 dark:text-slate-100">{item.name}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">{item.period}</div>
+                      </div>
+                    </div>
+                    <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-300">
+                      {item.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
       </div>
-    </div>
+    </main>
   )
 }

@@ -5,7 +5,7 @@ const companyValidationModule = await import(
   "../src/lib/companyValidation.js"
 ).catch(() => null);
 const taxConfirmationModule = await import(
-  "../src/lib/taxConfirmation.js"
+  "../src/lib/taxWorkflow.js"
 ).catch(() => null);
 const browserPeriodModule = await import(
   "../src/lib/browserPreviewPeriods.js"
@@ -105,41 +105,19 @@ test("company creation rejects missing tax authorization fields", () => {
   assert.equal(validate(baseDraft), null);
 });
 
-test("tax confirmation stops when the reviewer cancels", () => {
-  assert.notEqual(
-    taxConfirmationModule,
-    null,
-    "tax confirmation guard is missing",
-  );
-
-  let prompt = "";
-  const confirmed = taxConfirmationModule.confirmTaxDeclarationReview(
-    { formName: "增值税及附加申报表" },
-    (message) => {
-      prompt = message;
-      return false;
-    },
-  );
-
-  assert.equal(confirmed, false);
-  assert.match(prompt, /增值税及附加申报表/);
-  assert.match(prompt, /不会向电子税务局提交申报/);
+test("tax confirmation requires a collected, passed, risk-free identified snapshot", () => {
+  const task = { collectStatus: 'collected', validationStatus: 'passed', declarationStatus: 'draft', riskCount: 0, snapshotVersion: 1, snapshotFingerprint: 'original', sourceSnapshot: 'original source' };
+  assert.equal(taxConfirmationModule.canConfirmTaxTask(task), true);
+  for (const patch of [{ collectStatus: 'not_collected' }, { validationStatus: 'pending' }, { riskCount: 1 }, { snapshotVersion: 0 }, { snapshotFingerprint: null }, { sourceSnapshot: '' }]) {
+    assert.equal(taxConfirmationModule.canConfirmTaxTask({ ...task, ...patch }), false);
+  }
 });
 
-test("tax confirmation continues after explicit reviewer approval", () => {
-  assert.notEqual(
-    taxConfirmationModule,
-    null,
-    "tax confirmation guard is missing",
-  );
-
-  assert.equal(
-    taxConfirmationModule.confirmTaxDeclarationReview(
-      { formName: "企业所得税申报表" },
-      () => true,
-    ),
-    true,
-  );
+test("tax confirmation never reopens a final or unknown channel state", () => {
+  const task = { collectStatus: 'collected', validationStatus: 'passed', riskCount: 0, snapshotVersion: 1, snapshotFingerprint: 'original', sourceSnapshot: 'original source' };
+  for (const declarationStatus of ['confirmed', 'submitted', 'completed', 'archived', 'unknown-channel-state']) {
+    assert.equal(taxConfirmationModule.canConfirmTaxTask({ ...task, declarationStatus }), false);
+  }
 });
 
 test("browser preview creates a complete accounting year for a new company", () => {
@@ -579,7 +557,8 @@ test("browser preview preserves extended voucher entry dimensions", () => {
           unit_price: 140,
           unit: "件",
           currency_id: "currency-usd",
-          exchange_rate: 7.1,
+          exchange_rate: 7,
+          original_amount: 200,
         },
         {
           account_code: "1002",
@@ -613,7 +592,7 @@ test("browser preview preserves extended voucher entry dimensions", () => {
       unit_price: 140,
       unit: "件",
       currency_id: "currency-usd",
-      exchange_rate: 7.1,
+      exchange_rate: 7,
       auxiliary_items: [
         {
           auxiliary_category_id: "customer",
@@ -953,7 +932,8 @@ test("browser preview reversal closes the source voucher and records the operato
   assert.equal(result.reversal.approved_by, "王会计");
   assert.equal(result.reversal.reversal_of_id, source.id);
   assert.equal(result.reversal.reference_number, "INV-001");
-  assert.equal(result.reversal.entries[0].direction, "credit");
+  assert.equal(result.reversal.entries[0].direction, "debit");
+  assert.equal(result.reversal.entries[0].amount, -source.entries[0].amount);
   assert.deepEqual(result.reversal.entries[0].auxiliary_items, [
     {
       auxiliary_category_id: "supplier",
@@ -964,7 +944,8 @@ test("browser preview reversal closes the source voucher and records the operato
       auxiliary_item_id: "project-1",
     },
   ]);
-  assert.equal(result.reversal.entries[1].direction, "debit");
+  assert.equal(result.reversal.entries[1].direction, "credit");
+  assert.equal(result.reversal.entries[1].amount, -source.entries[1].amount);
   assert.equal(result.vouchers.length, 2);
   assert.throws(
     () => browserVoucherModule.reverseBrowserPreviewVoucher({
@@ -1207,7 +1188,7 @@ test("browser voucher import parses chronological and standard Excel rows with r
   );
   assert.equal(standard.total_rows, 2);
   assert.equal(standard.rows[0].direction, "debit");
-  assert.match(standard.rows[1].errors.join("；"), /金额为零或负数/);
+  assert.match(standard.rows[1].errors.join("；"), /金额不能为零/);
   assert.equal(standard.error_count, 1);
 });
 
@@ -1555,10 +1536,13 @@ test("AI voucher suggestions reject unsafe, incomplete, cross-period and duplica
 test("bank transactions create balanced traceable voucher candidates", () => {
   assert.notEqual(bankVoucherWorkflowModule, null, "bank voucher workflow is missing");
   const accounts = [
-    { code: "1002", name: "银行存款", is_detail: 1, is_enabled: 1 },
+    { company_id: "c1", code: "1002", name: "银行存款", is_detail: 1, is_enabled: 1 },
   ];
+  const companyAccounts = [{ id: "fund1", company_id: "c1", subject_code: "1002", status: "启用", account_type: "银行账户" }];
   const sourceRecord = {
     id: "bank-1",
+    companyId: "c1",
+    companyAccountId: "fund1",
     period: "2026-05",
     serialNo: "B-001",
     transactionDate: "2026-05-16",
@@ -1571,6 +1555,7 @@ test("bank transactions create balanced traceable voucher candidates", () => {
   const income = bankVoucherWorkflowModule.buildBankVoucherPrefill({
     record: sourceRecord,
     accounts,
+    companyAccounts,
     periodLabel: "2026-05",
   });
   assert.equal(income.referenceNumber, "B-001");
@@ -1585,6 +1570,7 @@ test("bank transactions create balanced traceable voucher candidates", () => {
   const expense = bankVoucherWorkflowModule.buildBankVoucherPrefill({
     record: { ...sourceRecord, id: "bank-2", incomeAmount: 0, expenseAmount: 880 },
     accounts,
+    companyAccounts,
     periodLabel: "2026-05",
   });
   assert.deepEqual(
@@ -1688,16 +1674,24 @@ test("business documents, orders and transfers build traceable balanced voucher 
     kind: "account_transfer",
     record: {
       id: "transfer-1",
+      companyId: "c1",
       period: "2026-05",
       transferDate: "2026-05-11",
       fromAccount: "1002 银行存款",
       toAccount: "1122 应收账款",
+      fromAccountId: "from",
+      toAccountId: "to",
+      feeSubjectCode: "6602",
       amount: 1000,
       fee: 10,
       serialNo: "ZZ-001",
       voucherId: null,
     },
-    accounts,
+    accounts: accounts.map(row => ({ ...row, company_id: "c1" })),
+    companyAccounts: [
+      { id: "from", company_id: "c1", account_name: "1002 银行存款", subject_code: "1002", status: "启用" },
+      { id: "to", company_id: "c1", account_name: "1122 应收账款", subject_code: "1122", status: "启用" },
+    ],
     periodLabel: "2026-05",
   });
   assert.deepEqual(
@@ -1715,19 +1709,25 @@ test("cost carryover builds a traceable draft from its configured subjects", () 
     kind: "cost_carryover",
     periodLabel: "2026-05",
     accounts: [
-      { code: "6401", name: "主营业务成本", is_enabled: 1, is_detail: 1 },
-      { code: "1405", name: "库存商品", is_enabled: 1, is_detail: 1 },
+      { company_id: "cost-company", code: "6401", name: "主营业务成本", is_enabled: 1, is_detail: 1 },
+      { company_id: "cost-company", code: "1405", name: "库存商品", is_enabled: 1, is_detail: 1 },
     ],
     record: {
       id: "carryover-1",
+      companyId: "cost-company",
       period: "2026-05",
       batchNo: "CB-2026-05",
       carryoverDate: "2026-05-31",
       inventoryName: "库存商品",
+      valuationMethod: "移动加权",
+      sourceBillNo: "OUT1",
       debitSubject: "6401 主营业务成本",
       creditSubject: "1405 库存商品",
       costAmount: 18600,
+      differenceAmount: 0,
       voucherId: null,
+      voucherNo: null,
+      sourceDocument: null,
       status: "已核验",
     },
   });

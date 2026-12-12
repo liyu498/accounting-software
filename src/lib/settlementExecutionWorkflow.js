@@ -1,15 +1,13 @@
+import Decimal from 'decimal.js';
+import { parseSettlementSources, resolveSettlementTarget } from './settlementRuleWorkflow.js';
 const MONEY_EPSILON = 0.005;
 
 function roundMoney(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
-function accountCodeFromText(value) {
-  return String(value ?? "").match(/\b\d{4,12}\b/)?.[0] ?? "";
-}
-
 export function extractSettlementSourceAccountCodes(formula) {
-  return [...new Set(String(formula ?? "").match(/\b\d{4,12}\b/g) ?? [])];
+  return parseSettlementSources(formula);
 }
 
 function isExistingSettlementVoucher(voucher, ruleId) {
@@ -22,7 +20,7 @@ function isExistingSettlementVoucher(voucher, ruleId) {
 
 function isEligibleSourceVoucher(voucher) {
   return (
-    String(voucher?.status ?? "") === "approved" &&
+    ["approved", "reversed"].includes(String(voucher?.status ?? "")) &&
     Number(voucher?.is_deleted ?? 0) !== 1 &&
     Number(voucher?.is_settlement ?? 0) !== 1 &&
     !voucher?.settlement_rule_id
@@ -35,6 +33,7 @@ export function buildSettlementRulePreview({
   accounts = [],
   vouchers = [],
   existingVouchers = vouchers,
+  auxiliary = {links:[],categories:[],items:[]},
 }) {
   if (!rule || Number(rule.is_enabled ?? 1) !== 1) {
     throw new Error("结转规则未启用");
@@ -44,12 +43,12 @@ export function buildSettlementRulePreview({
   }
 
   const enabledDetails = accounts.filter(
-    (account) => Number(account.is_enabled ?? 1) === 1 && Number(account.is_detail ?? 1) === 1,
+    (account) => Number(account.is_enabled ?? 1) === 1 && Number(account.is_detail ?? 1) === 1 && !accounts.some(child => child.parent_code === account.code),
   );
   const accountByCode = new Map(
     enabledDetails.map((account) => [String(account.code), account]),
   );
-  const targetAccountCode = accountCodeFromText(rule.target_account_code);
+  const targetAccountCode = resolveSettlementTarget(rule.target_account_code, accounts);
   const targetAccount = accountByCode.get(targetAccountCode);
   if (!targetAccount) {
     throw new Error("目标科目不存在、已停用或不是明细科目");
@@ -78,14 +77,33 @@ export function buildSettlementRulePreview({
   }
 
   const sourceSet = new Set(sourceAccountCodes);
-  const netByAccount = new Map(sourceAccountCodes.map((code) => [code, 0]));
+  const describe=(code,values)=>{
+    const seen=new Set(),labels=[];
+    for(const value of values){
+      const {auxiliary_category_id:c,auxiliary_item_id:i}=value;
+      if(seen.has(c)||!auxiliary.links.some(l=>l.company_id===rule.company_id&&l.account_code===code&&l.auxiliary_category_id===c))throw new Error('结转辅助项目重复或未关联');
+      seen.add(c);
+      const category=auxiliary.categories.find(row=>row.id===c&&row.company_id===rule.company_id),item=auxiliary.items.find(row=>row.id===i&&row.category_id===c&&row.company_id===rule.company_id&&row.is_enabled===1);
+      if(!category||!item)throw new Error('结转辅助类别或项目不属于当前账套、已停用或不匹配');
+      labels.push(`${category.code} · ${category.name} / ${item.code} · ${item.name}`);
+    }
+    if(auxiliary.links.some(l=>l.company_id===rule.company_id&&l.account_code===code&&l.is_required===1&&!seen.has(l.auxiliary_category_id)))throw new Error(`结转科目 ${code} 的必填辅助项目缺失，不能自动猜选项目`);
+    return labels.join('；')||'未设置辅助';
+  };
+  const netByAccount = new Map();
   for (const voucher of vouchers.filter(isEligibleSourceVoucher)) {
     for (const entry of voucher.entries ?? []) {
       const code = String(entry.account_code ?? "");
       if (!sourceSet.has(code)) continue;
-      const amount = Number(entry.amount ?? 0);
-      const signed = String(entry.direction) === "debit" ? amount : -amount;
-      netByAccount.set(code, (netByAccount.get(code) ?? 0) + signed);
+      const amount = entry.amount;
+      if (typeof amount !== 'number' || !Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1e15 || new Decimal(amount).decimalPlaces() > 2 || !['debit','credit'].includes(entry.direction)) throw new Error('结转来源分录金额或方向无效');
+      const signed = new Decimal(amount).times(entry.direction === "debit" ? 1 : -1);
+      if(entry.auxiliary_type||entry.auxiliary_id)throw new Error('结转来源存在旧式辅助字段，请先核对真实辅助项目');
+      if(entry.auxiliary_items!=null&&!Array.isArray(entry.auxiliary_items))throw new Error('结转辅助项目格式损坏');
+      const values=(entry.auxiliary_items??[]).map(a=>({auxiliary_category_id:a?.auxiliary_category_id,auxiliary_item_id:a?.auxiliary_item_id})).sort((a,b)=>String(a.auxiliary_category_id).localeCompare(String(b.auxiliary_category_id))||String(a.auxiliary_item_id).localeCompare(String(b.auxiliary_item_id)));
+      const label=describe(code,values),key=JSON.stringify([code,values]);
+      const current=netByAccount.get(key)||{code,values,label,net:new Decimal(0)};
+      current.net=current.net.plus(signed);netByAccount.set(key,current);
     }
   }
 
@@ -94,8 +112,10 @@ export function buildSettlementRulePreview({
     .replaceAll("{期间}", period)
     .replaceAll("{账期}", period);
   const entries = [];
-  for (const code of [...sourceAccountCodes].sort()) {
-    const netDebit = roundMoney(netByAccount.get(code) ?? 0);
+  for (const [,group] of [...netByAccount].sort(([a],[b])=>a.localeCompare(b))) {
+    const {code,values,label}=group;
+    const netDebit = group.net.toDecimalPlaces(2).toNumber();
+    if (!Number.isFinite(netDebit) || Math.abs(netDebit) > 1e15) throw new Error('结转来源合计金额超出范围');
     if (Math.abs(netDebit) < MONEY_EPSILON) continue;
     const account = accountByCode.get(code);
     entries.push({
@@ -104,19 +124,18 @@ export function buildSettlementRulePreview({
       direction: netDebit > 0 ? "credit" : "debit",
       amount: roundMoney(Math.abs(netDebit)),
       summary,
+      auxiliaryItems:values,
+      auxiliaryLabel:label,
     });
   }
   if (entries.length === 0) {
     throw new Error("当前账期没有可结转的来源科目发生额");
   }
 
-  let totalDebit = roundMoney(
-    entries.filter((entry) => entry.direction === "debit").reduce((sum, entry) => sum + entry.amount, 0),
-  );
-  let totalCredit = roundMoney(
-    entries.filter((entry) => entry.direction === "credit").reduce((sum, entry) => sum + entry.amount, 0),
-  );
-  const difference = roundMoney(totalDebit - totalCredit);
+  const total = direction => entries.filter(entry => entry.direction === direction).reduce((sum, entry) => sum.plus(entry.amount), new Decimal(0)).toDecimalPlaces(2).toNumber();
+  let totalDebit = total('debit');
+  let totalCredit = total('credit');
+  const difference = new Decimal(totalDebit).minus(totalCredit).toDecimalPlaces(2).toNumber();
   if (Math.abs(difference) >= MONEY_EPSILON) {
     entries.push({
       accountCode: targetAccountCode,
@@ -124,18 +143,17 @@ export function buildSettlementRulePreview({
       direction: difference > 0 ? "credit" : "debit",
       amount: roundMoney(Math.abs(difference)),
       summary,
+      auxiliaryItems:[],
+      auxiliaryLabel:describe(targetAccountCode,[]),
     });
-    totalDebit = roundMoney(
-      entries.filter((entry) => entry.direction === "debit").reduce((sum, entry) => sum + entry.amount, 0),
-    );
-    totalCredit = roundMoney(
-      entries.filter((entry) => entry.direction === "credit").reduce((sum, entry) => sum + entry.amount, 0),
-    );
+    totalDebit = total('debit');
+    totalCredit = total('credit');
   }
 
   if (entries.length < 2 || Math.abs(totalDebit - totalCredit) >= MONEY_EPSILON) {
     throw new Error("结转分录无法形成借贷平衡凭证");
   }
+  if (![totalDebit,totalCredit].every(value => Number.isFinite(value) && value <= 1e15)) throw new Error('结转借贷合计金额超出范围');
 
   return {
     ruleId: String(rule.id),

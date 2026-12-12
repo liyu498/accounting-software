@@ -4,14 +4,15 @@ function daysInMonth(year, month) {
 
 function buildPeriod(companyId, year, month, now) {
   const paddedMonth = String(month).padStart(2, '0')
+  const paddedYear = String(year).padStart(4, '0')
   const timestamp = now.toISOString()
   return {
     id: `browser-period-${companyId}-${year}-${paddedMonth}`,
     company_id: companyId,
     period_year: year,
     period_month: month,
-    start_date: `${year}-${paddedMonth}-01`,
-    end_date: `${year}-${paddedMonth}-${daysInMonth(year, month)}`,
+    start_date: `${paddedYear}-${paddedMonth}-01`,
+    end_date: `${paddedYear}-${paddedMonth}-${daysInMonth(year, month)}`,
     status: 'open',
     closed_at: null,
     closed_by: null,
@@ -36,6 +37,7 @@ export function ensureBrowserPreviewPeriods({ company, periods, now = new Date()
   const year = Number.isInteger(company.enable_year) && company.enable_year > 0
     ? company.enable_year
     : now.getFullYear()
+  if (year < 1 || year > 9999) throw new Error('会计期间启用年份无效')
   const companyPeriods = periods.filter((period) => period.company_id === company.id)
   const existingMonths = new Set(
     companyPeriods
@@ -68,7 +70,7 @@ export function createBrowserPreviewPeriod({
   periods,
   now = new Date(),
 }) {
-  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+  if (!Number.isInteger(year) || year < 1 || year > 9999 || !Number.isInteger(month) || month < 1 || month > 12) {
     throw new Error('会计期间的年份或月份无效')
   }
   if (

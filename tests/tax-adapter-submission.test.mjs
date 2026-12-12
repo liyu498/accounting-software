@@ -14,7 +14,7 @@ function commandBody(source, command) {
 
 test('tax adapter executions are versioned, idempotent, and auditable', () => {
   const db = read('src-tauri/src/db.rs')
-  assert.match(db, /const LATEST_SCHEMA_VERSION: i64 = 15/)
+  assert.match(db, /const LATEST_SCHEMA_VERSION: i64 = 28/)
   assert.match(db, /name: "audited_external_adapter_executions"/)
   assert.match(db, /CREATE TABLE IF NOT EXISTS external_adapter_executions/)
   assert.match(db, /idempotency_key TEXT NOT NULL UNIQUE/)
@@ -62,5 +62,6 @@ test('tax submission and receipt sync are wired through desktop and guarded in b
   assert.match(preview, /真实税局申报与回执同步仅支持桌面版/)
   assert.match(workspace, /提交税局/)
   assert.match(workspace, /同步回执/)
-  assert.match(workspace, /不会自动发起扣款或付款/)
+  assert.match(workspace, /不发起付款/)
+  assert.match(workspace, /if\(!external\|\|!ack\|\|!ready/)
 })

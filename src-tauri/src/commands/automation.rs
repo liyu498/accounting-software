@@ -27,6 +27,296 @@ const AI_PROVIDER_MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const AI_PROVIDER_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const EXTERNAL_ADAPTER_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
+#[cfg(test)]
+mod ai_record_workflow_tests {
+    use super::*;
+    use tauri::Manager;
+    #[tokio::test]
+    async fn signed_suggestion_confirmation_is_scoped_atomic_and_cannot_be_repeated() {
+        let (db, path, token) = fixture().await;
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let original = create_automation_job(
+            serde_json::from_value(create_input()).unwrap(),
+            token.clone(),
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        let request =
+            json!({"id":original.id,"company_id":"a","status":"confirmed","expected_job":original});
+        sqlx::query("UPDATE accounting_periods SET status='closed' WHERE id='p'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(update_automation_job_status(
+            serde_json::from_value(request.clone()).unwrap(),
+            token.clone(),
+            app.state::<Database>()
+        )
+        .await
+        .is_err());
+        sqlx::query("UPDATE accounting_periods SET status='open' WHERE id='p'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let saved = update_automation_job_status(
+            serde_json::from_value(request.clone()).unwrap(),
+            token.clone(),
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        assert!(update_automation_job_status(
+            serde_json::from_value(request).unwrap(),
+            token.clone(),
+            app.state::<Database>()
+        )
+        .await
+        .is_err());
+        let detail:(String,String)=sqlx::query_as("SELECT detail,operator FROM operation_audit_logs WHERE module_name='AI自动化' AND action='复核自动化任务'").fetch_one(db.pool()).await.unwrap();
+        assert_eq!(saved.suggestion_amount, Some(-0.29));
+        assert_eq!(saved.reviewer.as_deref(), Some("AI复核员 (ai-reviewer)"));
+        assert_eq!(detail.1, "AI复核员 (ai-reviewer)");
+        let audited: Value = serde_json::from_str(&detail.0).unwrap();
+        assert_eq!(audited["before"]["status"], "waiting_confirmation");
+        assert_eq!(audited["after"]["suggestion_amount"], -0.29);
+        drop(app);
+        finish(db, path).await;
+    }
+    #[tokio::test]
+    async fn recognition_review_requires_the_exact_viewed_original_response() {
+        let (db, path, token) = fixture().await;
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let mut input = create_input();
+        input["job_type"] = json!("invoice_recognition");
+        input["status"] = json!("queued");
+        let job = create_automation_job(
+            serde_json::from_value(input).unwrap(),
+            token.clone(),
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        let config=upsert_ai_provider_config(serde_json::from_value(json!({"company_id":"a","provider_name":"隔离服务","provider_type":"generic_json","endpoint":"https://example.com/recognize","model":"fixture-model","credential_env":"AI_TEST_CREDENTIAL","timeout_seconds":30,"max_file_bytes":1048576,"is_enabled":0})).unwrap(),token.clone(),app.state::<Database>()).await.unwrap();
+        let payload =
+            json!({"summary":" 真实结果 ","confidence":0.0,"fields":{"amount":0,"matched":false}})
+                .to_string();
+        let checksum = sha256_hex(payload.as_bytes());
+        sqlx::query("INSERT INTO ai_provider_runs(id,job_id,company_id,provider_config_id,provider_name,model,source_file_name,source_checksum,request_fingerprint,response_checksum,response_payload,status,confidence,result_summary,executed_by) VALUES('run',?,'a',?,'隔离服务','fixture-model','source.pdf','fixture-source','fixture-request',?,?,'pending_review',0,'真实结果','原执行员')").bind(&job.id).bind(&config.id).bind(checksum).bind(payload).execute(db.pool()).await.unwrap();
+        sqlx::query("UPDATE automation_jobs SET status='pending_review',confidence=0,result_summary='真实结果' WHERE id=?").bind(&job.id).execute(db.pool()).await.unwrap();
+        let job = get_automation_job_by_id(&job.id, &db).await.unwrap();
+        let runs = get_ai_recognition_runs("a".into(), job.id.clone(), app.state::<Database>())
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert!(
+            get_ai_recognition_runs("foreign".into(), job.id.clone(), app.state::<Database>())
+                .await
+                .is_err()
+        );
+        let run = serde_json::to_value(&runs[0]).unwrap();
+        let mut changed = run.clone();
+        changed["response_checksum"] = json!("changed");
+        let request = json!({"id":job.id,"company_id":"a","status":"completed","expected_job":job,"expected_run":changed});
+        assert!(update_automation_job_status(
+            serde_json::from_value(request).unwrap(),
+            token.clone(),
+            app.state::<Database>()
+        )
+        .await
+        .is_err());
+        let saved=update_automation_job_status(serde_json::from_value(json!({"id":job.id,"company_id":"a","status":"completed","expected_job":job,"expected_run":run})).unwrap(),token,app.state::<Database>()).await.unwrap();
+        assert_eq!(saved.confidence, Some(0.0));
+        assert_eq!(saved.result_summary.as_deref(), Some("真实结果"));
+        drop(app);
+        finish(db, path).await;
+    }
+    #[tokio::test]
+    async fn audit_side_effects_roll_back_ai_records_and_success_logs() {
+        for trigger in ["CREATE TRIGGER change_ai_source AFTER INSERT ON operation_audit_logs WHEN NEW.module_name='AI自动化' AND NEW.action='登记AI任务' BEGIN UPDATE automation_jobs SET source_module='被审计改变' WHERE id=NEW.object_ref; END", "CREATE TRIGGER reject_ai_audit BEFORE INSERT ON operation_audit_logs WHEN NEW.module_name='AI自动化' BEGIN SELECT RAISE(ABORT,'audit-failed'); END"] {
+            let (db,path,token)=fixture().await;let app=tauri::test::mock_app();app.manage(db.clone());
+            sqlx::query(trigger).execute(db.pool()).await.unwrap();
+            let result=create_automation_job(serde_json::from_value(create_input()).unwrap(),token,app.state::<Database>()).await;
+            let count:(i64,i64)=sqlx::query_as("SELECT (SELECT COUNT(*) FROM automation_jobs),(SELECT COUNT(*) FROM operation_audit_logs WHERE module_name='AI自动化')").fetch_one(db.pool()).await.unwrap();
+            drop(app);finish(db,path).await;assert!(result.is_err());assert_eq!(count,(0,0));
+        }
+    }
+    async fn fixture() -> (Database, std::path::PathBuf, String) {
+        use crate::commands::auth::{initialize_admin, login, InitializeAdminInput, LoginRequest};
+        let path = std::env::temp_dir().join(format!("ai-records-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(path.clone()).await.unwrap();
+        for sql in [
+            "INSERT INTO companies(id,code,name,accounting_system) VALUES('a','A','AI隔离验收','enterprise')",
+            "INSERT INTO accounting_periods(id,company_id,period_year,period_month,start_date,end_date) VALUES('p','a',2026,11,'2026-11-01','2026-11-30')",
+            "INSERT INTO account_codes(company_id,code,name,is_enabled,is_detail,parent_code) VALUES('a','CASH','现金',1,1,NULL),('a','EXP','费用',1,1,NULL),('a','PARENT','上级',1,0,NULL),('a','CHILD','下级',1,1,'PARENT')",
+        ] { sqlx::query(sql).execute(db.pool()).await.unwrap(); }
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let password = uuid::Uuid::new_v4().to_string();
+        initialize_admin(
+            InitializeAdminInput {
+                username: "ai-reviewer".into(),
+                real_name: "AI复核员".into(),
+                password: password.clone(),
+            },
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        let token = login(
+            LoginRequest {
+                username: "ai-reviewer".into(),
+                password,
+            },
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+        drop(app);
+        (db, path, token)
+    }
+    async fn finish(db: Database, path: std::path::PathBuf) {
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "AI record fixture");
+    }
+    fn create_input() -> Value {
+        json!({"company_id":"a","period":"2026-11","job_type":"voucher_suggestion","source_module":"人工复核资料","source_id":"source-1","suggestion_no":"S1","debit_subject":"EXP","credit_subject":"CASH","suggestion_amount":-0.29,"status":"waiting_confirmation","risk_level":"normal"})
+    }
+    #[tokio::test]
+    async fn creation_rejects_forged_review_and_invalid_suggestion_sources() {
+        let (db, path, token) = fixture().await;
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let mut accepted = Vec::new();
+        for (field, value) in [
+            ("status", json!("completed")),
+            ("period", json!("2026-13")),
+            ("risk_level", json!("unknown")),
+            ("confidence", json!(1.5)),
+            ("reviewer", json!("伪造复核人")),
+            ("debit_subject", json!("PARENT")),
+            ("suggestion_amount", json!(0)),
+            ("suggestion_amount", json!(0.291)),
+        ] {
+            let mut input = create_input();
+            input[field] = value;
+            if create_automation_job(
+                serde_json::from_value(input).unwrap(),
+                token.clone(),
+                app.state::<Database>(),
+            )
+            .await
+            .is_ok()
+            {
+                accepted.push(field);
+            }
+        }
+        drop(app);
+        finish(db, path).await;
+        assert!(
+            accepted.is_empty(),
+            "accepted invalid AI jobs: {accepted:?}"
+        );
+    }
+    #[tokio::test]
+    async fn queued_recognition_cannot_be_marked_completed_without_results() {
+        let (db, path, token) = fixture().await;
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let mut value = create_input();
+        value["job_type"] = json!("invoice_recognition");
+        value["status"] = json!("queued");
+        value["suggestion_amount"] = Value::Null;
+        value["debit_subject"] = Value::Null;
+        value["credit_subject"] = Value::Null;
+        let job = create_automation_job(
+            serde_json::from_value(value).unwrap(),
+            token.clone(),
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        let input = serde_json::from_value(
+            json!({"id":job.id,"company_id":"a","status":"completed","expected_job":job}),
+        )
+        .unwrap();
+        let result = update_automation_job_status(input, token, app.state::<Database>()).await;
+        let status: String = sqlx::query_scalar("SELECT status FROM automation_jobs WHERE id=?")
+            .bind(&job.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        drop(app);
+        finish(db, path).await;
+        assert!(result.is_err());
+        assert_eq!(status, "queued");
+    }
+    #[tokio::test]
+    async fn provider_rename_keeps_identity_and_does_not_create_a_second_config() {
+        let (db, path, token) = fixture().await;
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let mut input = json!({"company_id":"a","provider_name":"原服务","provider_type":"generic_json","endpoint":"https://example.com/recognition","model":"fixture-model","credential_env":"AI_TEST_CREDENTIAL","timeout_seconds":30,"max_file_bytes":1048576,"is_enabled":0});
+        let original = upsert_ai_provider_config(
+            serde_json::from_value(input.clone()).unwrap(),
+            token.clone(),
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        input["id"] = json!(original.id);
+        input["provider_name"] = json!("更名服务");
+        input["expected_config"] = serde_json::to_value(&original).unwrap();
+        let result = upsert_ai_provider_config(
+            serde_json::from_value(input).unwrap(),
+            token,
+            app.state::<Database>(),
+        )
+        .await;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM ai_provider_configs WHERE company_id='a'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        drop(app);
+        finish(db, path).await;
+        assert!(result.is_ok(), "rename failed: {result:?}");
+        assert_eq!(result.unwrap().id, original.id);
+        assert_eq!(count, 1);
+    }
+    #[tokio::test]
+    async fn ai_rule_edits_require_the_same_original_snapshot_as_other_rule_types() {
+        let (db, path, token) = fixture().await;
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let input = json!({"company_id":"a","rule_scope":"ai_training","name":"原定义","condition_text":"业务条件","action_text":"人工核对","priority":50,"is_enabled":0});
+        let original = crate::commands::matching_rules::create_matching_rule(
+            serde_json::from_value(input.clone()).unwrap(),
+            token.clone(),
+            app.state::<Database>(),
+        )
+        .await
+        .unwrap();
+        let result = crate::commands::matching_rules::update_matching_rule(
+            original.id,
+            serde_json::from_value(input).unwrap(),
+            token,
+            app.state::<Database>(),
+        )
+        .await;
+        drop(app);
+        finish(db, path).await;
+        assert!(
+            result.is_err(),
+            "AI rule updates must not bypass original-definition checks"
+        );
+    }
+}
+
 fn require_non_empty(value: &str, field: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         Err(format!("{} cannot be empty", field))
@@ -196,7 +486,7 @@ fn validate_external_provider_endpoint(endpoint: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn validate_ai_provider_endpoint(endpoint: &str) -> Result<Url, String> {
+pub(super) fn validate_ai_provider_endpoint(endpoint: &str) -> Result<Url, String> {
     validate_external_provider_endpoint(endpoint)
         .map_err(|message| message.replace("外部接口", "识别服务"))
 }
@@ -228,7 +518,7 @@ async fn validate_ai_provider_destination(url: &Url) -> Result<SocketAddr, Strin
         .map_err(|message| message.replace("外部接口", "识别服务"))
 }
 
-fn validate_credential_env(value: &str) -> Result<&str, String> {
+pub(super) fn validate_credential_env(value: &str) -> Result<&str, String> {
     let credential_env = value.trim();
     if credential_env.is_empty()
         || credential_env.len() > 128
@@ -685,6 +975,47 @@ pub async fn get_ai_provider_configs(
     .map_err(|error| format!("读取识别服务配置失败: {error}"))
 }
 
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct AiRecognitionRun {
+    pub id: String,
+    pub job_id: String,
+    pub company_id: String,
+    pub provider_config_id: String,
+    pub provider_name: String,
+    pub model: String,
+    pub source_file_name: String,
+    pub source_checksum: String,
+    pub request_fingerprint: String,
+    pub response_checksum: Option<String>,
+    pub response_payload: Option<String>,
+    pub status: String,
+    pub http_status: Option<i64>,
+    pub confidence: Option<f64>,
+    pub result_summary: Option<String>,
+    pub error_message: Option<String>,
+    pub executed_by: String,
+    pub started_at: String,
+    pub completed_at: Option<String>,
+    pub created_at: String,
+}
+#[tauri::command]
+pub async fn get_ai_recognition_runs(
+    company_id: String,
+    job_id: String,
+    db: State<'_, Database>,
+) -> Result<Vec<AiRecognitionRun>, String> {
+    let mut connection = db.pool().acquire().await.map_err(|e| e.to_string())?;
+    super::automation_records::current_job(&mut connection, &job_id, &company_id).await?;
+    sqlx::query_as(
+        "SELECT * FROM ai_provider_runs WHERE company_id=? AND job_id=? ORDER BY rowid DESC",
+    )
+    .bind(company_id)
+    .bind(job_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn upsert_ai_provider_config(
     input: UpsertAiProviderConfigInput,
@@ -692,107 +1023,7 @@ pub async fn upsert_ai_provider_config(
     db: State<'_, Database>,
 ) -> Result<AiProviderConfig, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
-    for (value, field) in [
-        (&input.company_id, "company_id"),
-        (&input.provider_name, "provider_name"),
-        (&input.provider_type, "provider_type"),
-        (&input.endpoint, "endpoint"),
-        (&input.model, "model"),
-        (&input.credential_env, "credential_env"),
-    ] {
-        require_non_empty(value, field)?;
-    }
-    if input.provider_type != "generic_json" {
-        return Err("当前仅支持通用 JSON 识别协议".to_string());
-    }
-    validate_ai_provider_endpoint(&input.endpoint)?;
-    if !(5..=120).contains(&input.timeout_seconds) {
-        return Err("识别超时时间必须在 5 到 120 秒之间".to_string());
-    }
-    if !(1024..=AI_PROVIDER_MAX_FILE_BYTES as i64).contains(&input.max_file_bytes) {
-        return Err("识别文件上限必须在 1 KB 到 20 MB 之间".to_string());
-    }
-    if !matches!(input.is_enabled, 0 | 1) {
-        return Err("启用状态无效".to_string());
-    }
-    let credential_env = validate_credential_env(&input.credential_env)?;
-    let id = input
-        .id
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let mut transaction = db
-        .pool()
-        .begin()
-        .await
-        .map_err(|error| format!("创建识别服务配置事务失败: {error}"))?;
-    sqlx::query(
-        r#"INSERT INTO ai_provider_configs (
-                id, company_id, provider_name, provider_type, endpoint, model,
-                credential_env, timeout_seconds, max_file_bytes, is_enabled,
-                created_by, updated_by
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(company_id, provider_name) DO UPDATE SET
-                provider_type = excluded.provider_type,
-                endpoint = excluded.endpoint,
-                model = excluded.model,
-                credential_env = excluded.credential_env,
-                timeout_seconds = excluded.timeout_seconds,
-                max_file_bytes = excluded.max_file_bytes,
-                is_enabled = excluded.is_enabled,
-                updated_by = excluded.updated_by,
-                updated_at = datetime('now')"#,
-    )
-    .bind(&id)
-    .bind(input.company_id.trim())
-    .bind(input.provider_name.trim())
-    .bind(input.provider_type.trim())
-    .bind(input.endpoint.trim())
-    .bind(input.model.trim())
-    .bind(credential_env)
-    .bind(input.timeout_seconds)
-    .bind(input.max_file_bytes)
-    .bind(input.is_enabled)
-    .bind(&actor)
-    .bind(&actor)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| format!("保存识别服务配置失败: {error}"))?;
-    sqlx::query(
-        r#"INSERT INTO operation_audit_logs
-           (id, company_id, module_name, action, object_ref, risk_level, result, detail, operator)
-           VALUES (?, ?, 'AI自动化', '维护识别服务配置', ?, 'high', 'success', ?, ?)"#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(input.company_id.trim())
-    .bind(input.provider_name.trim())
-    .bind(format!(
-        "服务={}，模型={}，凭据来源=环境变量 {}，启用={}",
-        input.endpoint.trim(),
-        input.model.trim(),
-        credential_env,
-        input.is_enabled
-    ))
-    .bind(&actor)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| format!("写入识别服务配置审计失败: {error}"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| format!("提交识别服务配置失败: {error}"))?;
-
-    sqlx::query_as(
-        r#"SELECT id, company_id, provider_name, provider_type, endpoint, model,
-                  credential_env, timeout_seconds, max_file_bytes, is_enabled,
-                  created_by, updated_by, created_at, updated_at
-           FROM ai_provider_configs
-           WHERE company_id = ? AND provider_name = ?"#,
-    )
-    .bind(input.company_id.trim())
-    .bind(input.provider_name.trim())
-    .fetch_one(db.pool())
-    .await
-    .map_err(|error| format!("读取识别服务配置失败: {error}"))
+    super::automation_records::provider(db.pool(), input, &actor).await
 }
 
 #[tauri::command]
@@ -812,6 +1043,22 @@ pub async fn run_ai_recognition_job(
     let job = get_automation_job_by_id(&input.id, &db).await?;
     if job.company_id != input.company_id {
         return Err("自动化任务不属于当前账套".to_string());
+    }
+    super::automation_records::equal(
+        &job,
+        input
+            .expected_job
+            .as_ref()
+            .ok_or("缺少已复核的任务原始快照")?,
+    )?;
+    {
+        let mut connection = db.pool().acquire().await.map_err(|e| e.to_string())?;
+        super::automation_records::open_period(
+            &mut connection,
+            &job.company_id,
+            job.period.as_deref(),
+        )
+        .await?;
     }
     if !matches!(job.status.as_str(), "queued" | "failed") {
         return Err("只有待执行或执行失败的识别任务可以重新提交".to_string());
@@ -835,6 +1082,14 @@ pub async fn run_ai_recognition_job(
     .await
     .map_err(|error| format!("读取识别服务配置失败: {error}"))?
     .ok_or_else(|| "未找到当前账套已启用的识别服务配置".to_string())?;
+
+    super::automation_records::equal(
+        &config,
+        input
+            .expected_config
+            .as_ref()
+            .ok_or("缺少已选择的服务原始快照")?,
+    )?;
 
     let endpoint = validate_ai_provider_endpoint(&config.endpoint)?;
     let resolved_address = validate_ai_provider_destination(&endpoint).await?;
@@ -888,6 +1143,24 @@ pub async fn run_ai_recognition_job(
         .begin()
         .await
         .map_err(|error| format!("创建识别执行事务失败: {error}"))?;
+    let actual =
+        super::automation_records::current_job(&mut transaction, &job.id, &job.company_id).await?;
+    super::automation_records::equal(&actual, &job)?;
+    super::automation_records::open_period(
+        &mut transaction,
+        &job.company_id,
+        job.period.as_deref(),
+    )
+    .await?;
+    let actual_config: AiProviderConfig = sqlx::query_as(
+        "SELECT * FROM ai_provider_configs WHERE id=? AND company_id=? AND is_enabled=1",
+    )
+    .bind(&config.id)
+    .bind(&job.company_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|e| e.to_string())?;
+    super::automation_records::equal(&actual_config, &config)?;
     sqlx::query(
         r#"INSERT INTO ai_provider_runs (
                 id, job_id, company_id, provider_config_id, provider_name, model,
@@ -1323,43 +1596,6 @@ async fn ensure_tax_declaration_status_update_allowed(
     }
 
     Ok(())
-}
-
-async fn get_adapter_authorization_by_key(
-    company_id: &str,
-    adapter_type: &str,
-    adapter_code: &str,
-    db: &Database,
-) -> Result<AdapterAuthorization, String> {
-    sqlx::query_as(
-        r#"
-        SELECT
-            a.id,
-            a.company_id,
-            c.name AS company_name,
-            a.adapter_type,
-            a.adapter_code,
-            a.region,
-            a.auth_status,
-            a.account_mask,
-            a.login_identity,
-            a.capability_scope,
-            a.last_checked_at,
-            a.expires_at,
-            a.risk_message,
-            a.created_at,
-            a.updated_at
-        FROM adapter_authorizations a
-        LEFT JOIN companies c ON c.id = a.company_id
-        WHERE a.company_id = ? AND a.adapter_type = ? AND a.adapter_code = ?
-        "#,
-    )
-    .bind(company_id)
-    .bind(adapter_type)
-    .bind(adapter_code)
-    .fetch_one(db.pool())
-    .await
-    .map_err(|e| format!("Database error: {}", e))
 }
 
 async fn get_adapter_authorization_by_id(
@@ -2382,46 +2618,7 @@ pub async fn create_automation_job(
     db: State<'_, Database>,
 ) -> Result<AutomationJob, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
-    require_non_empty(&input.company_id, "company_id")?;
-    require_non_empty(&input.job_type, "job_type")?;
-    require_non_empty(&input.source_module, "source_module")?;
-
-    let id = uuid::Uuid::new_v4().to_string();
-    let status = default_string(input.status, "queued");
-    let risk_level = default_string(input.risk_level, "normal");
-
-    sqlx::query(
-        r#"
-        INSERT INTO automation_jobs (
-            id, company_id, period, job_type, source_module, source_id, source_file,
-            suggestion_no, debit_subject, credit_subject, suggestion_amount,
-            status, confidence, result_summary, risk_level, reviewer, created_by
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        "#,
-    )
-    .bind(&id)
-    .bind(&input.company_id)
-    .bind(&input.period)
-    .bind(&input.job_type)
-    .bind(&input.source_module)
-    .bind(&input.source_id)
-    .bind(&input.source_file)
-    .bind(&input.suggestion_no)
-    .bind(&input.debit_subject)
-    .bind(&input.credit_subject)
-    .bind(input.suggestion_amount)
-    .bind(&status)
-    .bind(input.confidence)
-    .bind(&input.result_summary)
-    .bind(&risk_level)
-    .bind(&input.reviewer)
-    .bind(&actor)
-    .execute(db.pool())
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
-
-    get_automation_job_by_id(&id, &db).await
+    super::automation_records::create(db.pool(), input, &actor).await
 }
 
 #[tauri::command]
@@ -2430,64 +2627,8 @@ pub async fn update_automation_job_status(
     auth_token: String,
     db: State<'_, Database>,
 ) -> Result<AutomationJob, String> {
-    require_non_empty(&input.id, "id")?;
-    require_non_empty(&input.company_id, "company_id")?;
-    require_non_empty(&input.status, "status")?;
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
-    let mut transaction = db
-        .pool()
-        .begin()
-        .await
-        .map_err(|e| format!("Transaction error: {}", e))?;
-
-    let result = sqlx::query(
-        r#"
-        UPDATE automation_jobs
-        SET
-            status = ?,
-            confidence = COALESCE(?, confidence),
-            result_summary = COALESCE(?, result_summary),
-            risk_level = COALESCE(?, risk_level),
-            reviewer = ?,
-            updated_at = datetime('now')
-        WHERE id = ? AND company_id = ?
-        "#,
-    )
-    .bind(&input.status)
-    .bind(input.confidence)
-    .bind(&input.result_summary)
-    .bind(&input.risk_level)
-    .bind(&actor)
-    .bind(&input.id)
-    .bind(&input.company_id)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
-    if result.rows_affected() != 1 {
-        return Err("自动化任务不存在或不属于当前账套".to_string());
-    }
-
-    sqlx::query(
-        r#"INSERT INTO operation_audit_logs
-           (id, company_id, module_name, action, object_ref, risk_level, result, detail, operator)
-           VALUES (?, ?, 'AI自动化', '复核自动化任务', ?, ?, 'success', ?, ?)"#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(&input.company_id)
-    .bind(&input.id)
-    .bind(input.risk_level.as_deref().unwrap_or("normal"))
-    .bind(format!("任务状态更新为 {}", input.status))
-    .bind(&actor)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| format!("Failed to write automation review audit log: {}", e))?;
-
-    transaction
-        .commit()
-        .await
-        .map_err(|e| format!("Commit error: {}", e))?;
-
-    get_automation_job_by_id(&input.id, &db).await
+    super::automation_records::review(db.pool(), input, &actor).await
 }
 
 #[tauri::command]
@@ -4979,106 +5120,7 @@ pub async fn upsert_adapter_authorization(
     db: State<'_, Database>,
 ) -> Result<AdapterAuthorization, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
-    require_non_empty(&input.company_id, "company_id")?;
-    require_non_empty(&input.adapter_type, "adapter_type")?;
-    require_non_empty(&input.adapter_code, "adapter_code")?;
-
-    let id = uuid::Uuid::new_v4().to_string();
-    let auth_status = default_string(input.auth_status, "pending");
-    if !matches!(
-        auth_status.as_str(),
-        "pending" | "configured" | "authorized" | "expired" | "disabled"
-    ) {
-        return Err("接口授权状态无效".to_string());
-    }
-    let mut transaction = db
-        .pool()
-        .begin()
-        .await
-        .map_err(|error| format!("创建接口授权事务失败: {error}"))?;
-    let existing_status: Option<String> = sqlx::query_scalar(
-        r#"SELECT auth_status FROM adapter_authorizations
-           WHERE company_id = ? AND adapter_type = ? AND adapter_code = ?"#,
-    )
-    .bind(&input.company_id)
-    .bind(&input.adapter_type)
-    .bind(&input.adapter_code)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|error| format!("读取接口授权状态失败: {error}"))?;
-    if auth_status == "authorized" && existing_status.as_deref() != Some("authorized") {
-        return Err("已授权状态只能由受控连接验证流程写入".to_string());
-    }
-    if existing_status.as_deref() == Some("authorized") && auth_status != "authorized" {
-        return Err("已验证授权不能通过元数据维护接口直接变更或撤销".to_string());
-    }
-
-    sqlx::query(
-        r#"
-        INSERT INTO adapter_authorizations (
-            id, company_id, adapter_type, adapter_code, region, auth_status, account_mask,
-            login_identity, capability_scope, last_checked_at, expires_at, risk_message
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(company_id, adapter_type, adapter_code) DO UPDATE SET
-            region = excluded.region,
-            auth_status = excluded.auth_status,
-            account_mask = excluded.account_mask,
-            login_identity = excluded.login_identity,
-            capability_scope = excluded.capability_scope,
-            last_checked_at = excluded.last_checked_at,
-            expires_at = excluded.expires_at,
-            risk_message = excluded.risk_message,
-            updated_at = datetime('now')
-        "#,
-    )
-    .bind(&id)
-    .bind(&input.company_id)
-    .bind(&input.adapter_type)
-    .bind(&input.adapter_code)
-    .bind(&input.region)
-    .bind(&auth_status)
-    .bind(&input.account_mask)
-    .bind(&input.login_identity)
-    .bind(&input.capability_scope)
-    .bind(&input.last_checked_at)
-    .bind(&input.expires_at)
-    .bind(&input.risk_message)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
-
-    sqlx::query(
-        r#"INSERT INTO operation_audit_logs
-           (id, company_id, module_name, action, object_ref, risk_level, result, detail, operator)
-           VALUES (?, ?, '接口授权', '维护接口授权元数据', ?, 'high', 'success', ?, ?)"#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(&input.company_id)
-    .bind(format!("{}:{}", input.adapter_type, input.adapter_code))
-    .bind(format!(
-        "状态 {} -> {}，能力范围={}，账号={}",
-        existing_status.as_deref().unwrap_or("未登记"),
-        auth_status,
-        input.capability_scope.as_deref().unwrap_or("未配置"),
-        input.account_mask.as_deref().unwrap_or("未配置")
-    ))
-    .bind(&actor)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| format!("写入接口授权审计失败: {error}"))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| format!("提交接口授权变更失败: {error}"))?;
-
-    get_adapter_authorization_by_key(
-        &input.company_id,
-        &input.adapter_type,
-        &input.adapter_code,
-        &db,
-    )
-    .await
+    super::adapter_metadata::save(db.pool(), input, &actor).await
 }
 
 #[cfg(test)]
@@ -5591,9 +5633,31 @@ pub async fn write_operation_audit_log(
 pub async fn get_operation_audit_logs(
     company_id: Option<String>,
     module_name: Option<String>,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<Vec<OperationAuditLog>, String> {
-    sqlx::query_as(
+    let user_id = super::auth::validate_session_token(&auth_token)?;
+    if company_id.as_deref().is_some_and(|id| id.trim().is_empty()) {
+        return Err("审计账套标识不能为空".into());
+    }
+    super::auth::authorize_user_command(
+        db.pool(),
+        &user_id,
+        "get_operation_audit_logs",
+        &serde_json::json!({"companyId":company_id}),
+    )
+    .await?;
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id=?")
+        .bind(&user_id)
+        .fetch_one(db.pool())
+        .await
+        .map_err(|e| e.to_string())?;
+    if company_id.is_none() {
+        if role != "admin" {
+            return Err("只有管理员可读取跨账套审计记录".into());
+        }
+    }
+    let rows: Vec<OperationAuditLog> = sqlx::query_as(
         r#"
         SELECT
             l.id,
@@ -5606,13 +5670,12 @@ pub async fn get_operation_audit_logs(
             l.result,
             l.detail,
             l.operator,
-            l.created_at
+            COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ',l.created_at),l.created_at) AS created_at
         FROM operation_audit_logs l
         LEFT JOIN companies c ON c.id = l.company_id
         WHERE (? IS NULL OR l.company_id = ?)
           AND (? IS NULL OR l.module_name = ?)
-        ORDER BY l.created_at DESC
-        LIMIT 200
+        ORDER BY l.created_at DESC, l.rowid DESC
         "#,
     )
     .bind(&company_id)
@@ -5621,5 +5684,34 @@ pub async fn get_operation_audit_logs(
     .bind(&module_name)
     .fetch_all(db.pool())
     .await
-    .map_err(|e| format!("Database error: {}", e))
+    .map_err(|e| format!("Database error: {}", e))?;
+    if role == "admin" {
+        return Ok(rows);
+    }
+    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
+    let mut permission = std::collections::HashMap::new();
+    let mut visible = Vec::new();
+    for row in rows {
+        if row.module_name == "附件中心" {
+            let (Some(company), Some(id)) = (&row.company_id, &row.object_ref) else {
+                continue;
+            };
+            let key = (company.clone(), id.clone());
+            let can = if let Some(can) = permission.get(&key) {
+                *can
+            } else {
+                let can =
+                    super::attachment_originals::audit_visible(&mut tx, &auth_token, company, id)
+                        .await?;
+                permission.insert(key, can);
+                can
+            };
+            if !can {
+                continue;
+            }
+        }
+        visible.push(row);
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(visible)
 }

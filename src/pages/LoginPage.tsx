@@ -1,4 +1,4 @@
-import { Lock, ShieldCheck, User } from "lucide-react";
+import { Eye, EyeOff, Lock, ShieldCheck, User } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "../components/ui/Button";
@@ -11,13 +11,15 @@ type AuthSetupStatus = {
 };
 
 const inputClassName =
-  "rounded border-slate-300 pl-10 text-sm dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:placeholder:text-neutral-500";
+  "rounded-md border-slate-300 pl-9 pr-9 text-sm dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100 dark:placeholder:text-slate-500";
 
 export function LoginPage() {
   const [username, setUsername] = useState("");
   const [realName, setRealName] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showPasswordConfirm, setShowPasswordConfirm] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [checkingSetup, setCheckingSetup] = useState(isTauri);
   const [error, setError] = useState("");
@@ -65,6 +67,14 @@ export function LoginPage() {
       setError("请输入管理员姓名");
       return;
     }
+    if (setupRequired && Array.from(username.trim()).length < 2) {
+      setError("管理员用户名至少需要 2 个字符");
+      return;
+    }
+    if (setupRequired && Array.from(password).length < 6) {
+      setError("密码至少需要 6 位");
+      return;
+    }
     if (setupRequired && password !== passwordConfirm) {
       setError("两次输入的密码不一致");
       return;
@@ -97,17 +107,17 @@ export function LoginPage() {
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-100 p-4 text-slate-900 dark:bg-black dark:text-neutral-100">
-      <section className="w-full max-w-sm border border-slate-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-950">
-        <header className="border-b border-slate-200 px-6 py-5 dark:border-neutral-800">
+    <main className="flex min-h-screen items-center justify-center bg-[#f4f7fa] p-4 text-slate-900 dark:bg-[#0b0f14] dark:text-slate-100">
+      <section className="w-full max-w-sm overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        <header className="border-b border-slate-200 bg-slate-50/70 px-6 py-5 dark:border-[#26303d] dark:bg-[#19212b]">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center bg-[#1f65a7] text-lg font-semibold text-white">
+            <div className="flex h-9 w-9 items-center justify-center rounded-md bg-[#145369] text-sm font-semibold text-white dark:bg-[#1e738e]">
               账
             </div>
             <div>
-              <h1 className="text-base font-semibold">AI 代理记账</h1>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400">
-                {setupRequired ? "首次启动安全初始化" : "桌面端身份验证"}
+              <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100">AI 代理记账</h1>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {setupRequired ? "首次启动管理员初始化" : "多账套财税桌面工作台"}
               </p>
             </div>
           </div>
@@ -116,7 +126,7 @@ export function LoginPage() {
         <form onSubmit={handleSubmit} className="space-y-4 p-6">
           {setupRequired && (
             <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-neutral-300">
+              <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
                 管理员姓名
               </span>
               <div className="relative">
@@ -133,7 +143,7 @@ export function LoginPage() {
           )}
 
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-neutral-300">
+            <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
               用户名
             </span>
             <div className="relative">
@@ -148,51 +158,73 @@ export function LoginPage() {
             </div>
           </label>
 
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-neutral-300">
+          <div className="block">
+            <label htmlFor="login-password" className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
               密码
-            </span>
+            </label>
             <div className="relative">
               <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <Input
-                type="password"
+                id="login-password"
+                type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 className={inputClassName}
-                autoComplete={
-                  setupRequired ? "new-password" : "current-password"
-                }
+                autoComplete={setupRequired ? "new-password" : "current-password"}
                 disabled={checkingSetup || isLoading}
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                disabled={checkingSetup || isLoading}
+                aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                aria-pressed={showPassword}
+                title={showPassword ? "隐藏密码" : "显示密码"}
+                className="absolute right-1 top-0.5 flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-400 dark:hover:text-white"
+              >
+                {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
             </div>
-          </label>
+          </div>
 
           {setupRequired && (
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-neutral-300">
+            <div className="block">
+              <label htmlFor="login-password-confirm" className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
                 确认密码
-              </span>
+              </label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                 <Input
-                  type="password"
+                  id="login-password-confirm"
+                  type={showPasswordConfirm ? "text" : "password"}
                   value={passwordConfirm}
                   onChange={(event) => setPasswordConfirm(event.target.value)}
                   className={inputClassName}
                   autoComplete="new-password"
                   disabled={checkingSetup || isLoading}
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordConfirm((visible) => !visible)}
+                  disabled={checkingSetup || isLoading}
+                  aria-label={showPasswordConfirm ? "隐藏确认密码" : "显示确认密码"}
+                  aria-pressed={showPasswordConfirm}
+                  title={showPasswordConfirm ? "隐藏确认密码" : "显示确认密码"}
+                  className="absolute right-1 top-0.5 flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-400 dark:hover:text-white"
+                >
+                  {showPasswordConfirm ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
               </div>
-              <p className="mt-1.5 text-xs leading-5 text-slate-500 dark:text-neutral-400">
-                至少 12 位，包含大小写字母、数字和符号，且不能包含用户名。
+              <p className="mt-1.5 text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+                至少 6 位，支持大小写字母、数字与符号。
               </p>
-            </label>
+            </div>
           )}
 
           {error && (
             <p
               role="alert"
-              className="border border-red-200 bg-red-50 px-3 py-2 text-xs leading-5 text-red-700 dark:border-red-950 dark:bg-red-950/30 dark:text-red-300"
+              className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300"
             >
               {error}
             </p>
@@ -203,13 +235,9 @@ export function LoginPage() {
             size="md"
             loading={isLoading}
             disabled={checkingSetup}
-            className="w-full rounded bg-[#1f65a7] text-sm dark:bg-blue-600"
+            className="w-full"
           >
-            {checkingSetup
-              ? "正在检查"
-              : setupRequired
-                ? "创建管理员并进入系统"
-                : "登录"}
+            {checkingSetup ? "正在检查" : setupRequired ? "创建管理员并进入系统" : "登录"}
           </Button>
         </form>
       </section>

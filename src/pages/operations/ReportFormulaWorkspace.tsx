@@ -1,1060 +1,151 @@
-import {
-  BookOpenCheck,
-  CheckCheck,
-  Copy,
-  FilePenLine,
-  FilePlus2,
-  FileSpreadsheet,
-  RefreshCw,
-  Search,
-  Trash2,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { useCompanyStore } from "../../stores/companyStore";
-import {
-  useReportTemplateStore,
-  type ReportItem,
-  type ReportTemplate,
-} from "../../stores/reportTemplateStore";
+import { BookOpenCheck, Copy, Eye, FilePlus2, Pencil, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { VoucherAccountCombobox } from '../../components/operations/VoucherAccountCombobox'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { assertReportItemCurrent, cloneReportFormulaPreview, formulaAccountSupported, readReportFormulaData, readReportFormulaNotes, reportFormulaTerms, reportItemDraft, reportItemInput, reportMeasures, saveReportFormulaPreview } from '../../lib/reportFormulaWorkflow'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { useCompanyStore } from '../../stores/companyStore'
+import type { ReportItem, ReportTemplate } from '../../stores/reportTemplateStore'
 
-type PreviewReportItem = ReportItem & { company_id: string };
-type FormulaDraft = {
-  templateId: string;
-  itemCode: string;
-  lineNumber: string;
-  itemName: string;
-  itemLevel: string;
-  sortOrder: string;
-  isTotal: boolean;
-  calculationSign: 1 | -1;
-  formula: string;
-};
-
-const storageKey = "accounting-preview-report-formulas-v1";
-const previewTemplates: ReportTemplate[] = [
-  {
-    id: "system-balance-sheet",
-    template_code: "BALANCE_SHEET",
-    template_name: "资产负债表",
-    report_type: "balance_sheet",
-    company_id: null,
-    accounting_system: "small_enterprise",
-    form_code: "会小企 01 表",
-    reporting_frequency: "月报、年报",
-    is_statutory: 1,
-    is_system: 1,
-    created_at: null,
-  },
-  {
-    id: "system-income-statement",
-    template_code: "INCOME_STATEMENT",
-    template_name: "利润表",
-    report_type: "income_statement",
-    company_id: null,
-    accounting_system: "small_enterprise",
-    form_code: "会小企 02 表",
-    reporting_frequency: "月报、年报",
-    is_statutory: 1,
-    is_system: 1,
-    created_at: null,
-  },
-  {
-    id: "system-cash-flow",
-    template_code: "CASH_FLOW",
-    template_name: "现金流量表",
-    report_type: "cash_flow",
-    company_id: null,
-    accounting_system: "small_enterprise",
-    form_code: "会小企 03 表",
-    reporting_frequency: "月报、年报",
-    is_statutory: 1,
-    is_system: 1,
-    created_at: null,
-  },
-];
-
-function isPreviewItem(value: unknown): value is PreviewReportItem {
-  const item = value as Partial<PreviewReportItem>;
-  return Boolean(
-    item &&
-    typeof item.id === "string" &&
-    typeof item.template_id === "string" &&
-    typeof item.item_code === "string" &&
-    typeof item.item_name === "string" &&
-    typeof item.company_id === "string" &&
-    Number.isInteger(item.item_level) &&
-    Number.isInteger(item.sort_order) &&
-    Number.isFinite(item.is_total) &&
-    Number.isFinite(item.is_enabled),
-  );
-}
-function loadPreviewItems(): PreviewReportItem[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(storageKey) || "null",
-    ) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isPreviewItem) : [];
-  } catch {
-    return [];
-  }
-}
-function savePreviewItems(items: PreviewReportItem[]) {
-  if (typeof window !== "undefined")
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(items));
-    } catch {
-      /* Preview remains usable for the current rendered state when storage is unavailable. */
-    }
-}
-function emptyDraft(templateId = ""): FormulaDraft {
-  return {
-    templateId,
-    itemCode: "",
-    lineNumber: "",
-    itemName: "",
-    itemLevel: "1",
-    sortOrder: "10",
-    isTotal: false,
-    calculationSign: 1,
-    formula: "",
-  };
-}
-function draftFromItem(item: ReportItem): FormulaDraft {
-  return {
-    templateId: item.template_id,
-    itemCode: item.item_code,
-    lineNumber: item.line_number || "",
-    itemName: item.item_name,
-    itemLevel: String(item.item_level),
-    sortOrder: String(item.sort_order),
-    isTotal: item.is_total === 1,
-    calculationSign: item.calculation_sign === -1 ? -1 : 1,
-    formula: item.formula || "",
-  };
-}
-function inputClass() {
-  return "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
-}
-function reportPath(template: ReportTemplate | undefined) {
-  if (template?.report_type === "income_statement")
-    return "/reports/income-statement";
-  if (template?.report_type === "cash_flow") return "/reports/cash-flow";
-  return "/reports/balance-sheet";
-}
+type Draft = ReturnType<typeof reportItemDraft>
+type Editor = { kind: 'edit' | 'delete' | 'clone'; item?: ReportItem }
+type FormulaNote = { id: string; action: string; operator: string; created_at: string; before: Partial<ReportItem & ReportTemplate> | null; after: Partial<ReportItem & ReportTemplate> | null }
+const field = 'mt-1 min-h-9 w-full min-w-0 border border-slate-300 bg-white px-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-600 dark:bg-neutral-950 dark:text-slate-100'
+const button = 'inline-flex min-h-8 items-center justify-center gap-1 border border-slate-300 px-2 text-xs disabled:opacity-40 dark:border-neutral-600'
+const iconButton = button + ' h-8 w-8 shrink-0 px-0'
+const border = 'border-slate-200 dark:border-[#2e3a4a]'
+const muted = 'text-slate-600 dark:text-slate-400'
+const systems = { enterprise: '企业会计准则', small_enterprise: '小企业会计准则', non_profit: '民间非营利组织会计制度', cooperative: '农民专业合作社会计制度' }
+const reportPaths = { balance_sheet: '/reports/balance-sheet', income_statement: '/reports/income-statement', cash_flow: '/reports/cash-flow', equity_change: '/reports/equity-change' }
+const order = (a: ReportItem, b: ReportItem) => a.sort_order - b.sort_order || a.item_code.localeCompare(b.item_code) || a.id.localeCompare(b.id)
 
 export function ReportFormulaWorkspace() {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const reportTemplates = useReportTemplateStore(
-    (state) => state.reportTemplates,
-  );
-  const reportItems = useReportTemplateStore((state) => state.reportItems);
-  const loading = useReportTemplateStore((state) => state.isLoading);
-  const storeError = useReportTemplateStore((state) => state.error);
-  const fetchWorkspace = useReportTemplateStore(
-    (state) => state.fetchReportTemplateWorkspace,
-  );
-  const createReportItem = useReportTemplateStore(
-    (state) => state.createReportItem,
-  );
-  const cloneReportTemplate = useReportTemplateStore(
-    (state) => state.cloneReportTemplate,
-  );
-  const updateReportItem = useReportTemplateStore(
-    (state) => state.updateReportItem,
-  );
-  const deleteReportItem = useReportTemplateStore(
-    (state) => state.deleteReportItem,
-  );
-  const [previewItems, setPreviewItems] = useState<PreviewReportItem[]>([]);
-  const [templateId, setTemplateId] = useState("");
-  const [keyword, setKeyword] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editorItem, setEditorItem] = useState<ReportItem | null | undefined>(
-    undefined,
-  );
-  const [draft, setDraft] = useState<FormulaDraft>(emptyDraft);
-  const [saving, setSaving] = useState(false);
-  const [cloning, setCloning] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  const refresh = useCallback(async () => {
-    if (!companyId) {
-      setPreviewItems([]);
-      return;
-    }
-    if (!isTauri) {
-      setPreviewItems(
-        loadPreviewItems().filter((item) => item.company_id === companyId),
-      );
-      return;
-    }
-    await fetchWorkspace(companyId);
-  }, [companyId, fetchWorkspace]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  const templates = isTauri ? reportTemplates : previewTemplates;
-  useEffect(() => {
-    if (!templateId && templates[0]) setTemplateId(templates[0].id);
-  }, [templateId, templates]);
-  const activeTemplate =
-    templates.find((template) => template.id === templateId) || templates[0];
-  const isSystemTemplate = activeTemplate?.is_system === 1;
-  const items = isTauri ? reportItems : previewItems;
-  const templateItems = useMemo(
-    () =>
-      items
-        .filter((item) => item.template_id === activeTemplate?.id)
-        .sort(
-          (left, right) =>
-            left.sort_order - right.sort_order ||
-            left.item_code.localeCompare(right.item_code, "zh-CN"),
-        ),
-    [activeTemplate?.id, items],
-  );
-  const filteredItems = useMemo(() => {
-    const term = keyword.trim().toLowerCase();
-    return templateItems.filter(
-      (item) =>
-        !term ||
-        [item.item_code, item.line_number || "", item.item_name, item.formula || ""]
-          .join(" ")
-          .toLowerCase()
-          .includes(term),
-    );
-  }, [keyword, templateItems]);
-  const formulaPage = useMemo(
-    () => paginateOperationalRows(filteredItems, page, pageSize),
-    [filteredItems, page, pageSize],
-  );
-  const exportHeaders = [
-    "报表模板",
-    "项目编码",
-    "行次",
-    "项目名称",
-    "项目层级",
-    "项目类型",
-    "汇总方向",
-    "取数公式",
-    "显示顺序",
-    "状态",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredItems.map((item) => [
-        activeTemplate?.template_name || "未选择",
-        item.item_code,
-        item.line_number || "-",
-        item.item_name,
-        String(item.item_level),
-        item.is_total === 1 ? "汇总" : "明细",
-        item.calculation_sign === -1 ? "减项" : "加项",
-        item.formula || "待补公式",
-        String(item.sort_order),
-        item.is_enabled === 1 ? "启用" : "停用",
-      ]),
-    [activeTemplate?.template_name, filteredItems],
-  );
-  const metrics = useMemo(
-    () => ({
-      total: templateItems.length,
-      formulas: templateItems.filter((item) => item.formula?.trim()).length,
-      totals: templateItems.filter((item) => item.is_total === 1).length,
-      review: templateItems.filter((item) => !item.formula?.trim()).length,
-    }),
-    [templateItems],
-  );
-  const openCreate = () => {
-    if (isSystemTemplate) {
-      setNotice("系统标准模板只读，请先复制为当前账套模板后再新增公式。");
-      return;
-    }
-    const nextOrder =
-      Math.max(0, ...templateItems.map((item) => item.sort_order)) + 10;
-    setEditorItem(null);
-    setDraft({
-      ...emptyDraft(activeTemplate?.id || ""),
-      sortOrder: String(nextOrder),
-    });
-    setSaving(false);
-  };
-  const openEdit = (item: ReportItem) => {
-    if (isSystemTemplate) {
-      setNotice("系统标准模板只读，请先复制为当前账套模板后再修改公式。");
-      return;
-    }
-    setEditorItem(item);
-    setDraft(draftFromItem(item));
-    setSaving(false);
-  };
-
-  const saveFormula = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !activeTemplate) {
-      setNotice("请先选择账套和报表模板。");
-      return;
-    }
-    if (isSystemTemplate) {
-      setNotice("系统标准模板只读，请先复制为当前账套模板后再保存公式。");
-      return;
-    }
-    const itemCode = draft.itemCode.trim();
-    const lineNumber = draft.lineNumber.trim();
-    const itemName = draft.itemName.trim();
-    const formula = draft.formula.trim();
-    const itemLevel = Number(draft.itemLevel);
-    const sortOrder = Number(draft.sortOrder);
-    if (
-      !itemCode ||
-      !lineNumber ||
-      !itemName ||
-      !formula ||
-      !Number.isInteger(itemLevel) ||
-      itemLevel < 1 ||
-      itemLevel > 9 ||
-      !Number.isInteger(sortOrder) ||
-      sortOrder < 0 ||
-      sortOrder > 9999
-    ) {
-      setNotice("请填写项目编码、行次、项目名称、取数公式，以及有效层级和排序。");
-      return;
-    }
-    if (
-      !editorItem &&
-      templateItems.some((item) => item.item_code === itemCode)
-    ) {
-      setNotice(`当前模板已存在项目编码“${itemCode}”。`);
-      return;
-    }
-    setSaving(true);
+  const navigate = useNavigate()
+  const companyId = useCompanyStore(state => state.selectedCompanyId) || ''
+  const company = useCompanyStore(state => state.companies.find(row => row.id === state.selectedCompanyId))
+  const accountingSystem = company?.accounting_system || ''
+  const scope = { companyId, accountingSystem }
+  const preview = { preview: !isTauri, storage: typeof window === 'undefined' ? undefined : window.localStorage }
+  const data = useScopedCollection(companyId + ':' + accountingSystem, async () => [await readReportFormulaData(scope, invoke, preview)], Boolean(companyId && accountingSystem))
+  const { templates = [], items = [], accounts = [] } = data.rows[0] || {}
+  const [templateId, setTemplateId] = useState(''), [keyword, setKeyword] = useState('')
+  const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(20)
+  const [view, setView] = useState<ReportItem | null>(null), [editor, setEditor] = useState<Editor | null>(null)
+  const [draft, setDraft] = useState<Draft>(() => reportItemDraft(null)), [ack, setAck] = useState(false)
+  const [busy, setBusy] = useState(false), [notice, setNotice] = useState(''), [formError, setFormError] = useState('')
+  const [measure, setMeasure] = useState(''), [operator, setOperator] = useState(1), [accountCode, setAccountCode] = useState('')
+  const [rulesOpen, setRulesOpen] = useState(false), [logView, setLogView] = useState<any>(null)
+  const activeTemplate: ReportTemplate | undefined = templates.find(row => row.id === templateId) || templates.find(row => row.company_id === companyId) || templates[0]
+  const isSystemTemplate = activeTemplate?.is_system === 1
+  const selection = useRef({ key: '' })
+  const selectionKey = companyId + ':' + accountingSystem + ':' + (activeTemplate?.id || '')
+  if (selection.current.key !== selectionKey) selection.current = { key: selectionKey }
+  useEffect(() => { setTemplateId(''); setKeyword(''); setPage(1); setEditor(null); setView(null); setRulesOpen(false); setLogView(null); setNotice(''); setBusy(false) }, [companyId, accountingSystem])
+  useEffect(() => { setEditor(null); setView(null); setLogView(null); setBusy(false); setPage(1) }, [activeTemplate?.id])
+  const currentItems = items.filter(row => row.template_id === activeTemplate?.id).sort(order)
+  const filtered = currentItems.filter(row => [row.item_code, row.line_number, row.item_name, row.formula].join(' ').toLocaleLowerCase().includes(keyword.trim().toLocaleLowerCase()))
+  const paged = paginateOperationalRows<ReportItem>(filtered, page, pageSize)
+  const custom = templates.find(row => row.company_id === companyId && row.report_type === activeTemplate?.report_type)
+  const logs = useScopedCollection<FormulaNote>(companyId + ':' + (activeTemplate?.id || ''), async () => await readReportFormulaNotes(scope, activeTemplate, invoke) as FormulaNote[], Boolean(rulesOpen && isTauri && activeTemplate))
+  const exportHeaders = ['模板名称', '会计准则', '模板属性', '项目编码', '行次', '项目名称', '层级', '排序', '上级项目ID', '汇总项目', '汇总方向', '取数方式', '科目公式', '状态']
+  const exportRows = filtered.map(row => [activeTemplate.template_name, systems[accountingSystem] || accountingSystem, isSystemTemplate ? '系统标准' : '账套自定义', row.item_code, row.line_number || '', row.item_name, row.item_level, row.sort_order, row.parent_id || '', row.is_total === 1 ? '是' : '否', row.calculation_sign === -1 ? '减项' : '加项', row.formula === null ? '无科目公式' : '科目公式', row.formula ?? '', row.is_enabled === 1 ? '启用' : '停用'])
+  const stamp = data.captureScope(), selectedStamp = selection.current
+  const active = () => data.isCurrent(stamp) && selection.current === selectedStamp
+  const openEditor = (kind: Editor['kind'], item?: ReportItem) => {
+    setEditor({ kind, item }); setFormError(''); setAck(false); setAccountCode(''); setMeasure(''); setOperator(1)
+    setDraft(item ? reportItemDraft(item) : { ...reportItemDraft(null), sortOrder: String(Math.max(0, ...currentItems.map(row => row.sort_order)) + 10), formulaMode: 'formula' })
+  }
+  const close = () => { setEditor(null); setFormError('') }
+  const addTerm = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const control = event.currentTarget.closest('form')?.querySelector<HTMLInputElement>('input[role="combobox"]')
+    if (!control?.reportValidity() || !accounts.some(row => row.code === accountCode && row.is_enabled === 1) || !formulaAccountSupported(accountCode)) return
+    const token = (measure ? measure + ':' : '') + accountCode
+    setDraft(current => ({ ...current, formula: current.formula.trim() + (current.formula.trim() ? operator === -1 ? '-' : '+' : operator === -1 ? '-' : '') + token }))
+  }
+  const persist = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!editor || !activeTemplate || !data.ready || busy || !ack) return
+    const capturedScope = data.captureScope(), capturedSelection = selection.current
+    const current = () => data.isCurrent(capturedScope) && selection.current === capturedSelection
+    const template = activeTemplate, original = editor.item, kind = editor.kind
+    setBusy(true); setFormError('')
     try {
-      if (!isTauri) {
-        const record: PreviewReportItem = editorItem
-          ? {
-              ...editorItem,
-              item_name: itemName,
-              formula,
-              line_number: lineNumber,
-              calculation_sign: draft.calculationSign,
-              sort_order: sortOrder,
-              is_total: draft.isTotal ? 1 : 0,
-              company_id: companyId,
-            }
-          : {
-              id: `preview-report-item-${crypto.randomUUID()}`,
-              company_id: companyId,
-              template_id: activeTemplate.id,
-              item_code: itemCode,
-              item_name: itemName,
-              parent_id: null,
-              item_level: itemLevel,
-              sort_order: sortOrder,
-              is_total: draft.isTotal ? 1 : 0,
-              formula,
-              line_number: lineNumber,
-              calculation_sign: draft.calculationSign,
-              is_enabled: 1,
-            };
-        const next = editorItem
-          ? loadPreviewItems().map((item) =>
-              item.id === record.id ? record : item,
-            )
-          : [...loadPreviewItems(), record];
-        savePreviewItems(next);
-        await refresh();
-      } else if (editorItem)
-        await updateReportItem({
-          id: editorItem.id,
-          companyId,
-          itemName,
-          formula,
-          lineNumber,
-          calculationSign: draft.calculationSign,
-          sortOrder,
-          isTotal: draft.isTotal ? 1 : 0,
-        });
-      else
-        await createReportItem({
-          companyId,
-          templateId: activeTemplate.id,
-          itemCode,
-          itemName,
-          itemLevel,
-          sortOrder,
-          isTotal: draft.isTotal ? 1 : 0,
-          formula,
-          lineNumber,
-          calculationSign: draft.calculationSign,
-        });
-      setEditorItem(undefined);
-      setNotice(
-        `公式“${itemName}”已${editorItem ? "更新" : "新增"}。变更仅影响后续取数，需重算并人工复核。`,
-      );
-    } catch (error) {
-      setNotice(`保存报表公式失败：${String(error)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-  const removeItem = async (item: ReportItem) => {
-    if (isSystemTemplate) {
-      setNotice("系统标准模板只读，请先复制为当前账套模板后再删除公式。");
-      return;
-    }
-    if (
-      !companyId ||
-      (typeof window !== "undefined" &&
-        !window.confirm(
-          `确认删除报表项目“${item.item_name}”吗？历史归档报表不会被改写。`,
-        ))
-    )
-      return;
-    try {
-      if (!isTauri) {
-        savePreviewItems(
-          loadPreviewItems().filter((current) => current.id !== item.id),
-        );
-        await refresh();
-      } else await deleteReportItem(item.id, companyId);
-      setNotice(`报表项目“${item.item_name}”已删除。请重新校验模板勾稽关系。`);
-    } catch (error) {
-      setNotice(`删除报表项目失败：${String(error)}`);
-    }
-  };
-
-  const cloneActiveTemplate = async () => {
-    if (!companyId || !activeTemplate) {
-      setNotice("请先选择账套和系统标准模板。");
-      return;
-    }
-    if (!isTauri) {
-      setNotice("浏览器预览不保存账套模板，请在桌面端复制后维护公式。");
-      return;
-    }
-    setCloning(true);
-    try {
-      const template = await cloneReportTemplate(activeTemplate.id, companyId);
-      setTemplateId(template.id);
-      setPage(1);
-      setNotice(
-        `已创建账套模板“${template.template_name}”。该模板仅供当前账套使用，不再具有法定报表模板身份。`,
-      );
-    } catch (error) {
-      setNotice(`复制账套模板失败：${String(error)}`);
-    } finally {
-      setCloning(false);
-    }
-  };
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-        data-operational-export-root
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">报表公式</h1>
-            </div>
-            <p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">
-              维护资产负债表、利润表和现金流量表的项目、行次、取数公式与勾稽口径。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title={`${activeTemplate?.template_name || "报表"}公式清单`}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate(reportPath(activeTemplate))}
-              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-            >
-              <BookOpenCheck className="h-3.5 w-3.5" />
-              查看报表
-            </button>
-            {isSystemTemplate && (
-              <button
-                type="button"
-                onClick={() => void cloneActiveTemplate()}
-                disabled={!companyId || cloning || !isTauri}
-                title={isTauri ? "复制后仅影响当前账套" : "请在桌面端复制账套模板"}
-                className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {cloning ? "正在复制" : "复制为账套模板"}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={openCreate}
-              disabled={!companyId || !activeTemplate || isSystemTemplate}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <FilePlus2 className="h-3.5 w-3.5" />
-              新增公式
-            </button>
-          </div>
-        </header>
-        {!companyId && (
-          <EmptyState message="请选择账套后查看或维护报表公式。" />
-        )}
-        {companyId && (
-          <>
-            <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-[minmax(0,1fr)_20rem]">
-              <div>
-                <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                  生效边界
-                </p>
-                <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                  公式变更只影响后续报表取数和待复核结果，不会自动覆盖历史已归档报表。保存后应重算目标报表并确认资产负债表、利润表或现金流量表的勾稽关系。
-                </p>
-              </div>
-              <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-                <span>报表模板</span>
-                <select
-                  aria-label="报表模板"
-                  value={activeTemplate?.id || ""}
-                  onChange={(event) => {
-                    setTemplateId(event.target.value);
-                    setPage(1);
-                  }}
-                  className={inputClass()}
-                >
-                  {templates.map((template) => (
-                    <option key={template.id} value={template.id}>
-                      {template.template_name}
-                      {template.is_system === 1
-                        ? "（系统标准）"
-                        : "（账套自定义）"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
-              <Metric
-                icon={FileSpreadsheet}
-                label="项目数量"
-                value={String(metrics.total)}
-              />
-              <Metric
-                icon={CheckCheck}
-                label="已有公式"
-                value={String(metrics.formulas)}
-                tone="text-emerald-600 dark:text-emerald-400"
-              />
-              <Metric
-                icon={BookOpenCheck}
-                label="汇总项目"
-                value={String(metrics.totals)}
-                tone="text-sky-700 dark:text-sky-300"
-              />
-              <Metric
-                icon={FilePenLine}
-                label="待补公式"
-                value={String(metrics.review)}
-                tone="text-amber-600 dark:text-amber-400"
-              />
-            </div>
-            <div className="flex flex-col gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                当前模板：{activeTemplate?.template_name || "未选择"} ·
-                {isSystemTemplate
-                  ? " 系统标准模板只读，复制后方可维护；复制件不再作为法定标准模板。"
-                  : " 当前为账套自定义模板，修改后需重算并复核勾稽关系。"}
-              </p>
-              <label className="relative block w-full lg:w-72">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-                <input
-                  value={keyword}
-                  onChange={(event) => {
-                    setKeyword(event.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="搜索项目编码、行次、项目或取数公式"
-                  className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-                />
-              </label>
-            </div>
-            {notice && <Notice value={notice} />}
-            {storeError && (
-              <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
-                读取报表公式失败：{storeError}
-              </div>
-            )}
-            {isTauri && loading ? (
-              <EmptyState message="正在读取报表模板和项目..." />
-            ) : (
-              <FormulaList
-                items={formulaPage.rows}
-                readOnly={isSystemTemplate}
-                onEdit={openEdit}
-                onDelete={(item) => void removeItem(item)}
-              />
-            )}
-            <OperationalPagination
-              page={formulaPage}
-              onPageChange={setPage}
-              onPageSizeChange={(nextPageSize) => {
-                setPageSize(nextPageSize);
-                setPage(1);
-              }}
-            />
-          </>
-        )}
-      </section>
-      {editorItem !== undefined && (
-        <FormulaEditor
-          templates={templates}
-          activeTemplate={activeTemplate}
-          draft={draft}
-          editing={Boolean(editorItem)}
-          saving={saving}
-          onChange={setDraft}
-          onClose={() => setEditorItem(undefined)}
-          onSubmit={saveFormula}
-        />
-      )}
-    </main>
-  );
+      const fresh = await readReportFormulaData(scope, invoke, preview)
+      if (!current()) return
+      const freshTemplate = fresh.templates.find(row => row.id === template.id)
+      assertReportItemCurrent(template, freshTemplate)
+      if (kind === 'clone') {
+        const sourceItems = fresh.items.filter(row => row.template_id === template.id)
+        if (JSON.stringify([...sourceItems].sort(order)) !== JSON.stringify([...currentItems].sort(order))) throw new Error('源报表项目已发生变化，请重新复核')
+        const copied = isTauri ? await invoke<ReportTemplate>('clone_report_template_for_company', { companyId, templateId: template.id, expectedTemplate: template, expectedItems: sourceItems }) : cloneReportFormulaPreview(window.localStorage, scope, template, sourceItems)
+        if (!copied?.id || copied.company_id !== companyId || copied.accounting_system !== accountingSystem || copied.report_type !== template.report_type || copied.is_system !== 0 || copied.is_statutory !== 0) throw new Error('账套模板复制回读不一致，请刷新核对')
+        if (!current()) return
+        setEditor(null); setBusy(false); setTemplateId(copied.id); setNotice('账套模板已就绪。'); await data.refresh(); return
+      }
+      if (original) assertReportItemCurrent(original, fresh.items.find(row => row.id === original.id))
+      if (kind === 'delete') {
+        if (isTauri) await invoke('delete_report_item', { companyId, id: original.id, expectedItem: original })
+        else saveReportFormulaPreview(window.localStorage, scope, template, null, original)
+      } else {
+        const input = reportItemInput(draft, freshTemplate, fresh.items, fresh.accounts, scope, original)
+        if (isTauri) {
+          const saved = original ? await invoke<ReportItem>('update_report_item', { companyId, input }) : await invoke<ReportItem>('create_report_item', { companyId, templateId: template.id, itemCode: input.item_code, itemName: input.item_name, itemLevel: input.item_level, parentId: input.parent_id, sortOrder: input.sort_order, isTotal: input.is_total, isEnabled: input.is_enabled, formula: input.formula, lineNumber: input.line_number, calculationSign: input.calculation_sign })
+          if (!saved?.id || saved.template_id !== template.id || original && saved.id !== original.id || saved.item_code !== input.item_code || saved.item_name !== input.item_name || saved.item_level !== input.item_level || saved.sort_order !== input.sort_order || saved.is_total !== input.is_total || saved.calculation_sign !== input.calculation_sign || (saved.line_number ?? '') !== input.line_number || (saved.formula ?? '') !== input.formula || (saved.parent_id ?? null) !== input.parent_id || saved.is_enabled !== input.is_enabled) throw new Error('项目保存回读不一致，请刷新核对')
+        } else {
+          const { expected_item, id, ...definition } = input
+          saveReportFormulaPreview(window.localStorage, scope, template, { ...original, ...definition, id: original?.id || crypto.randomUUID(), template_id: template.id, company_id: companyId, formula: input.formula || null, line_number: input.line_number || null }, original)
+        }
+      }
+      if (!current()) return
+      setEditor(null); setBusy(false); setNotice(kind === 'delete' ? '项目已删除。' : '项目已保存。')
+      await data.refresh()
+    } catch (failure) { if (current()) { setFormError(String(failure)); setBusy(false) } }
+  }
+  return <div className="min-h-full min-w-0 bg-white p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100" data-operational-export-root>
+    <header className={'flex flex-wrap items-center justify-between gap-3 border-b pb-3 ' + border}><div><h1 className="text-base font-semibold">报表公式</h1><p className={'mt-1 break-words text-xs ' + muted}>{company?.name || '未选择账套'} · {systems[accountingSystem] || '准则未配置'}</p></div><div className="flex min-w-0 flex-wrap gap-2">
+      <OperationalExportActions sourceResource="reports" title={(activeTemplate?.template_name || '报表') + '公式清单'} companyName={company?.name} exportHeaders={exportHeaders} exportRows={exportRows} disabled={!data.ready || !activeTemplate} onNotice={message => { if (active()) setNotice(message) }} />
+      <button className={iconButton} aria-label="刷新公式" title="刷新公式" disabled={data.loading || busy} onClick={() => void data.refresh()}><RefreshCw className="h-4 w-4" /></button>
+      <button className={button} disabled={!activeTemplate} onClick={() => navigate(reportPaths[activeTemplate.report_type])}><BookOpenCheck className="h-4 w-4" />查看报表</button>
+      <button className={button} disabled={!activeTemplate} onClick={() => setRulesOpen(true)}><Settings2 className="h-4 w-4" />规则与日志</button>
+      {isSystemTemplate && <button className={button} disabled={!data.ready || busy} onClick={() => custom ? setTemplateId(custom.id) : openEditor('clone')}><Copy className="h-4 w-4" />{custom ? '打开账套模板' : '复制为账套模板'}</button>}
+      <button className={button + ' border-blue-600 bg-blue-600 text-white'} disabled={!data.ready || !activeTemplate || isSystemTemplate || busy} onClick={() => openEditor('edit')}><FilePlus2 className="h-4 w-4" />新增项目</button>
+    </div></header>
+    <div className="grid min-w-0 gap-3 py-3 sm:grid-cols-2"><label className="min-w-0 text-xs">报表模板<select className={field} value={activeTemplate?.id || ''} onChange={event => { setTemplateId(event.target.value); setKeyword(''); setPage(1) }} disabled={!data.ready || busy}><option value="" disabled>未配置</option>{templates.map(template => <option key={template.id} value={template.id}>{template.template_name} · {template.is_system === 1 ? '系统标准' : '账套自定义'}</option>)}</select></label><label className="min-w-0 text-xs">项目、行次或公式<input className={field} aria-label="搜索报表项目" value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1) }} /></label></div>
+    {activeTemplate && <div className={'mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs ' + muted}><span>{isSystemTemplate ? '系统标准 · 只读' : '账套自定义 · 非法定标准模板'}</span><span>{currentItems.length} 行</span><span>{activeTemplate.form_code || '无标准表号'}</span><span>{isSystemTemplate && custom ? '当前取数优先使用账套模板' : '当前生效模板'}</span></div>}
+    {notice && <p role="status" className="mb-3 text-xs">{notice}</p>}
+    {data.error && <p role="alert" className="py-4 text-sm text-red-700 dark:text-red-300">{data.error}</p>}
+    {!companyId ? <p className="py-8 text-sm">请选择账套。</p> : data.loading ? <p role="status" className="py-8 text-sm">读取报表定义…</p> : data.ready && !activeTemplate ? <p className="py-8 text-sm">当前账套未配置可用的报表模板。</p> : data.ready && <>
+      <div className={'hidden border-y md:block ' + border}><table className="w-full table-fixed text-left text-xs"><colgroup><col className="w-[7%]" /><col className="w-[24%]" /><col className="w-[8%]" /><col className="w-[40%]" /><col className="w-[9%]" /><col className="w-[12%]" /></colgroup><thead className={'bg-slate-50 dark:bg-[#18202a] ' + muted}><tr>{['行次', '报表项目 / 编码', '层级 / 排序', '取数定义', '汇总', '操作'].map(label => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr></thead><tbody>{paged.rows.map(item => <tr key={item.id} className={'border-t align-top ' + border}><td className="break-words px-2 py-3 font-mono">{item.line_number || '—'}</td><td className="min-w-0 px-2 py-3"><p className="break-words font-medium" style={{ paddingLeft: Math.min(item.item_level - 1, 4) * 8 }}>{item.item_name}</p><p className={'mt-1 break-all font-mono ' + muted}>{item.item_code}{item.is_enabled === 0 ? ' · 停用' : ''}</p></td><td className="px-2 py-3 font-mono">{item.item_level} / {item.sort_order}</td><td className="break-all px-2 py-3 font-mono">{item.formula === null ? <span className={muted}>无科目公式</span> : item.formula || '空字符串定义'}</td><td className="px-2 py-3">{item.is_total === 1 ? '汇总' : item.calculation_sign === -1 ? '减项' : '加项'}</td><td className="px-2 py-3"><Actions item={item} readOnly={isSystemTemplate} onView={setView} onEdit={item => openEditor('edit', item)} onDelete={item => openEditor('delete', item)} /></td></tr>)}</tbody></table></div>
+      <div className={'border-y md:hidden ' + border}>{paged.rows.map(item => <article key={item.id} className={'min-w-0 border-b py-3 last:border-0 ' + border}><div className="flex items-start justify-between gap-2"><h2 className="min-w-0 break-words text-sm font-semibold">{item.item_name}</h2><Actions item={item} readOnly={isSystemTemplate} onView={setView} onEdit={item => openEditor('edit', item)} onDelete={item => openEditor('delete', item)} /></div><p className={'mt-2 break-words text-xs ' + muted}>{item.item_code} · 行次 {item.line_number || '—'} · 层级 {item.item_level} · 排序 {item.sort_order} · {item.is_total === 1 ? '汇总' : item.calculation_sign === -1 ? '减项' : '加项'}{item.is_enabled === 0 ? ' · 停用' : ''}</p><p className="mt-2 break-all font-mono text-xs">{item.formula ?? '无科目公式'}</p></article>)}</div>
+      {!paged.rows.length && <p className={'p-6 text-sm ' + muted}>{keyword ? '无匹配项目。' : '当前模板暂无项目。'}</p>}
+      <OperationalPagination page={paged} onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1) }} />
+    </>}
+    {view && <DocumentDialog title="报表项目定义" onClose={() => setView(null)}><ItemDefinition item={view} accounts={accounts} /></DocumentDialog>}
+    {editor && activeTemplate && <DocumentDialog title={editor.kind === 'edit' ? editor.item ? '编辑报表项目' : '新增报表项目' : editor.kind === 'clone' ? '复制为账套模板' : '删除报表项目'} busy={busy} onClose={close} width={editor.kind === 'edit' ? 'max-w-4xl' : 'max-w-2xl'}><form className="min-w-0 p-4" onSubmit={event => void persist(event)}><fieldset disabled={busy} className="min-w-0">
+      {editor.kind === 'edit' ? <><div className="grid min-w-0 grid-cols-2 gap-3"><label className="col-span-2 min-w-0 text-xs">项目名称<input required className={field} value={draft.itemName} onChange={event => setDraft(current => ({ ...current, itemName: event.target.value }))} /></label><label className="min-w-0 text-xs">项目编码<input required readOnly={Boolean(editor.item)} className={field} value={draft.itemCode} onChange={event => setDraft(current => ({ ...current, itemCode: event.target.value }))} /></label><label className="min-w-0 text-xs">行次<input className={field} value={draft.lineNumber} onChange={event => setDraft(current => ({ ...current, lineNumber: event.target.value }))} /></label>
+      {!editor.item && <label className="min-w-0 text-xs">上级项目<select className={field} value={draft.parentId} onChange={event => { const parent = currentItems.find(row => row.id === event.target.value); setDraft(current => ({ ...current, parentId: parent?.id || '', itemLevel: String(parent ? parent.item_level + 1 : 1) })) }}><option value="">无上级</option>{currentItems.filter(row => row.item_level < 9).map(row => <option key={row.id} value={row.id}>{row.item_code} · {row.item_name}</option>)}</select></label>}
+      <label className="min-w-0 text-xs">项目层级<input required readOnly={Boolean(editor.item || draft.parentId)} type="number" min="1" max="9" step="1" className={field} value={draft.itemLevel} onChange={event => setDraft(current => ({ ...current, itemLevel: event.target.value }))} /></label><label className="min-w-0 text-xs">排序<input required type="number" min="0" max="9999" step="1" className={field} value={draft.sortOrder} onChange={event => setDraft(current => ({ ...current, sortOrder: event.target.value }))} /></label>
+      <label className="min-w-0 text-xs">汇总方向<select className={field} value={draft.calculationSign} onChange={event => setDraft(current => ({ ...current, calculationSign: Number(event.target.value) }))}><option value={1}>加项</option><option value={-1}>减项</option></select></label><label className="flex min-h-9 items-center gap-2 text-xs"><input type="checkbox" checked={draft.isTotal} onChange={event => setDraft(current => ({ ...current, isTotal: event.target.checked }))} />汇总项目</label></div>
+      <label className="mt-3 flex min-h-9 items-center gap-2 text-xs"><input type="checkbox" checked={draft.isEnabled} onChange={event => setDraft(current => ({ ...current, isEnabled: event.target.checked }))} />启用项目</label>
+      <div className="mt-4 flex flex-wrap gap-0" role="group" aria-label="取数方式">{[['formula', '科目公式'], ['automatic', '无科目公式']].map(([value, label]) => <button type="button" key={value} aria-pressed={draft.formulaMode === value} className={button + (draft.formulaMode === value ? ' bg-blue-600 text-white' : '')} onClick={() => setDraft(current => ({ ...current, formulaMode: value }))}>{label}</button>)}</div>
+      {draft.formulaMode === 'formula' && <><label className="mt-3 block min-w-0 text-xs">取数公式<textarea required className={field + ' min-h-24 py-2 font-mono'} value={draft.formula} onChange={event => setDraft(current => ({ ...current, formula: event.target.value }))} /></label><div className="mt-3 grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-[4rem_minmax(0,1fr)_minmax(0,2fr)_2rem] sm:items-end"><label className="min-w-0 text-xs">运算<select className={field} value={operator} onChange={event => setOperator(Number(event.target.value))}><option value={1}>+</option><option value={-1}>−</option></select></label><label className="min-w-0 text-xs">取数类型<select className={field} value={measure} onChange={event => setMeasure(event.target.value)}>{reportMeasures.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><div className="min-w-0 text-xs">会计科目<VoucherAccountCombobox compact label="插入公式科目" options={accounts.filter(row => row.is_enabled === 1 && formulaAccountSupported(row.code))} value={accountCode} onChange={setAccountCode} /></div><button className={iconButton + ' min-h-9'} type="button" title="插入取数项" aria-label="插入取数项" disabled={!accountCode} onClick={addTerm}><Plus className="h-4 w-4" /></button></div></>}
+      </> : <p className="break-words text-sm">{editor.kind === 'clone' ? '复制“' + activeTemplate.template_name + '”后，当前账套重新取数将优先使用副本；副本不再具有法定标准模板身份。' : '删除“' + editor.item.item_name + '”？下级项目和实际映射引用会阻止删除。'}</p>}
+      <div className={'mt-4 border-t pt-3 text-xs ' + border}><p className={muted}>重新生成历史期间报表也会使用当前定义；不会自动覆盖历史已归档报表。</p><label className="mt-3 flex items-start gap-2"><input type="checkbox" className="mt-0.5 shrink-0" checked={ack} onChange={event => setAck(event.target.checked)} />已复核本次报表定义变更</label></div>
+    </fieldset>{formError && <p role="alert" className="mt-3 break-words text-sm text-red-700 dark:text-red-300">{formError}</p>}<footer className="mt-4 flex justify-end gap-2"><button className={button} type="button" disabled={busy} onClick={close}>取消</button><button className={button + ' border-blue-600 bg-blue-600 text-white'} disabled={busy || !ack || !data.ready} type="submit">{busy ? '处理中…' : editor.kind === 'edit' ? '保存项目' : editor.kind === 'clone' ? '确认复制' : '确认删除'}</button></footer></form></DocumentDialog>}
+    {rulesOpen && activeTemplate && <DocumentDialog title="报表规则与日志" onClose={() => { setRulesOpen(false); setLogView(null) }}><div className="min-w-0 p-4"><section className={'border-b pb-4 ' + border}><h2 className="text-sm font-semibold">当前取数口径</h2><p className={'mt-2 text-xs leading-6 ' + muted}>{activeTemplate.report_type === 'income_statement' ? '默认科目项按科目余额方向取净发生额；累计列使用年初至当前月发生额。无公式汇总行累计此前明细的加减结果。' : activeTemplate.report_type === 'balance_sheet' ? '默认科目项按余额方向取期末或期初净额；借贷方向余额项在期初列取期初同方向余额。无公式汇总行使用当前段落的同层级累计。' : '现金流及权益报表还读取实际映射和内置控制行；空科目公式不等于缺失待补，也不代表固定零。'} 父科目包含实际下级科目，取数项仅支持加减；不支持任意数学公式。</p></section><section className="pt-4"><h2 className="text-sm font-semibold">变更记录</h2>{!isTauri ? <p className={'mt-3 text-xs ' + muted}>当前为本机浏览器预览，无原生变更记录。</p> : logs.loading ? <p role="status" className="py-4 text-xs">读取记录…</p> : logs.error ? <p role="alert" className="py-4 text-xs text-red-700 dark:text-red-300">{logs.error}</p> : <><ol className="mt-2">{logs.rows.map(row => <li key={row.id} className={'flex min-w-0 flex-wrap items-center justify-between gap-2 border-b py-3 text-xs ' + border}><div className="min-w-0 break-words">{({ create: '新增项目', update: '修改项目', delete: '删除项目', clone: '复制模板' })[row.action]} · {row.after?.item_name || row.before?.item_name || row.after?.template_name || '原定义'}<p className={'mt-1 ' + muted}>{row.operator || '操作人未记录'} · {row.created_at || '时间未记录'}</p></div><button type="button" className={iconButton} aria-label="查看变更前后" title="查看变更前后" onClick={() => setLogView(row)}><Eye className="h-4 w-4" /></button></li>)}</ol>{!logs.rows.length && <p className={'py-4 text-xs ' + muted}>暂无变更记录。</p>}<p className={'mt-3 text-xs ' + muted}>最近50条记录</p></>}</section>{logView && <section className={'mt-4 border-t pt-4 ' + border}><h2 className="text-sm font-semibold">变更前后</h2><div className="mt-2 grid min-w-0 gap-4 md:grid-cols-2">{[['修改前', logView.before], ['修改后', logView.after]].map(([label, row]) => <div key={label} className="min-w-0"><h3 className="px-1 text-xs font-semibold">{label}</h3>{row?.item_code ? <ItemDefinition item={row} accounts={accounts} /> : row?.template_code ? <dl className="mt-3 space-y-2 text-xs"><div>{row.template_name}</div><div>{row.template_code}</div><div>{row.accounting_system}</div></dl> : <p className={'py-4 text-xs ' + muted}>无此定义</p>}</div>)}</div></section>}</div></DocumentDialog>}
+  </div>
 }
 
-function FormulaList({
-  items,
-  readOnly,
-  onEdit,
-  onDelete,
-}: {
-  items: ReportItem[];
-  readOnly: boolean;
-  onEdit: (item: ReportItem) => void;
-  onDelete: (item: ReportItem) => void;
-}) {
-  return (
-    <>
-      <div className="hidden lg:block">
-        <table className="w-full table-fixed text-left text-xs">
-          <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-            <tr>
-              <th className="w-[8%] px-3 py-3 font-medium">项目编码</th>
-              <th className="w-[7%] px-3 py-3 font-medium">行次</th>
-              <th className="w-[17%] px-3 py-3 font-medium">报表项目</th>
-              <th className="w-[6%] px-3 py-3 font-medium">层级</th>
-              <th className="w-[8%] px-3 py-3 font-medium">类型</th>
-              <th className="w-[8%] px-3 py-3 font-medium">方向</th>
-              <th className="w-[30%] px-3 py-3 font-medium">取数公式</th>
-              <th className="w-[7%] px-3 py-3 text-right font-medium">排序</th>
-              <th className="w-[9%] px-3 py-3 text-right font-medium">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {items.map((item) => (
-              <tr
-                key={item.id}
-                className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-              >
-                <td className="px-3 py-3 font-mono">{item.item_code}</td>
-                <td className="px-3 py-3 font-mono">{item.line_number || "-"}</td>
-                <td
-                  className="truncate px-3 py-3 font-medium"
-                  title={item.item_name}
-                >
-                  {item.item_name}
-                </td>
-                <td className="px-3 py-3">{item.item_level}</td>
-                <td className="px-3 py-3">
-                  <span className="border border-slate-300 px-1.5 py-0.5 text-[11px] dark:border-slate-700">
-                    {item.is_total === 1 ? "汇总" : "明细"}
-                  </span>
-                </td>
-                <td className="px-3 py-3">
-                  {item.calculation_sign === -1 ? "减项" : "加项"}
-                </td>
-                <td
-                  className="truncate px-3 py-3 font-mono text-slate-600 dark:text-slate-300"
-                  title={item.formula || undefined}
-                >
-                  {item.formula || "待补公式"}
-                </td>
-                <td className="px-3 py-3 text-right font-mono">
-                  {item.sort_order}
-                </td>
-                <td className="px-3 py-3">
-                  <div className="flex justify-end gap-1">
-                    <button
-                      type="button"
-                      aria-label="编辑公式"
-                      disabled={readOnly}
-                      title={readOnly ? "系统标准模板只读" : "编辑公式"}
-                      onClick={() => onEdit(item)}
-                      className="inline-flex h-7 w-7 items-center justify-center border border-slate-300 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                    >
-                      <FilePenLine className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="删除公式"
-                      disabled={readOnly}
-                      title={readOnly ? "系统标准模板只读" : "删除公式"}
-                      onClick={() => onDelete(item)}
-                      className="inline-flex h-7 w-7 items-center justify-center border border-rose-300 text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-2 p-3 lg:hidden">
-        {items.map((item) => (
-          <article
-            key={item.id}
-            className="border border-slate-200 p-3 dark:border-slate-800"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{item.item_name}</p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  编码 {item.item_code} · 行次 {item.line_number || "-"} · 层级 {item.item_level} · 排序{" "}
-                  {item.sort_order}
-                </p>
-              </div>
-              <span className="border border-slate-300 px-2 py-0.5 text-xs dark:border-slate-700">
-                {item.is_total === 1 ? "汇总" : "明细"}
-              </span>
-            </div>
-            <Info label="取数公式" value={item.formula || "待补公式"} />
-            <Info label="汇总方向" value={item.calculation_sign === -1 ? "减项" : "加项"} />
-            <div className="mt-3 flex justify-end gap-1.5">
-              <button
-                type="button"
-                disabled={readOnly}
-                title={readOnly ? "系统标准模板只读" : "编辑公式"}
-                onClick={() => onEdit(item)}
-                className="h-7 border border-slate-300 px-2 text-xs disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700"
-              >
-                编辑
-              </button>
-              <button
-                type="button"
-                disabled={readOnly}
-                title={readOnly ? "系统标准模板只读" : "删除公式"}
-                onClick={() => onDelete(item)}
-                className="h-7 border border-rose-300 px-2 text-xs text-rose-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-rose-900 dark:text-rose-300"
-              >
-                删除
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
-      {items.length === 0 && (
-        <EmptyState message="当前模板暂无公式项目。新增项目后需要重算并人工确认勾稽关系。" />
-      )}
-    </>
-  );
+function Actions({ item, readOnly, onView, onEdit, onDelete }: { item: ReportItem; readOnly: boolean; onView: (row: ReportItem) => void; onEdit: (row: ReportItem) => void; onDelete: (row: ReportItem) => void }) {
+  return <div className="flex shrink-0 flex-wrap gap-1"><button className={iconButton} title="查看项目" aria-label={'查看项目 ' + item.item_name} onClick={() => onView(item)}><Eye className="h-4 w-4" /></button><button className={iconButton} title="编辑项目" aria-label={'编辑项目 ' + item.item_name} disabled={readOnly} onClick={() => onEdit(item)}><Pencil className="h-4 w-4" /></button><button className={iconButton} title="删除项目" aria-label={'删除项目 ' + item.item_name} disabled={readOnly} onClick={() => onDelete(item)}><Trash2 className="h-4 w-4" /></button></div>
 }
-function FormulaEditor({
-  templates,
-  activeTemplate,
-  draft,
-  editing,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  templates: ReportTemplate[];
-  activeTemplate: ReportTemplate | undefined;
-  draft: FormulaDraft;
-  editing: boolean;
-  saving: boolean;
-  onChange: (
-    value: FormulaDraft | ((current: FormulaDraft) => FormulaDraft),
-  ) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const className = inputClass();
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-0 sm:items-center sm:justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={editing ? "编辑报表公式" : "新增报表公式"}
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-2xl"
-      >
-        <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <h2 className="text-base font-semibold">
-            {editing ? "编辑报表公式" : "新增报表公式"}
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            公式变更需要在目标报表重算后人工复核；不会自动覆盖历史已归档报表。
-          </p>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          {!editing && (
-            <Field label="报表模板">
-              <select
-                disabled
-                value={activeTemplate?.id || ""}
-                className={className}
-              >
-                {templates.map((template) => (
-                  <option key={template.id} value={template.id}>
-                    {template.template_name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          )}
-          <Field label="项目编码 *">
-            <input
-              required
-              disabled={editing}
-              value={draft.itemCode}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  itemCode: event.target.value,
-                }))
-              }
-              placeholder="如：BS001"
-              className={className}
-            />
-          </Field>
-          <Field label="行次 *">
-            <input
-              required
-              value={draft.lineNumber}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  lineNumber: event.target.value,
-                }))
-              }
-              placeholder="如：1"
-              className={className}
-            />
-          </Field>
-          <Field label="项目名称 *">
-            <input
-              required
-              value={draft.itemName}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  itemName: event.target.value,
-                }))
-              }
-              placeholder="如：货币资金"
-              className={className}
-            />
-          </Field>
-          <Field label="项目层级 *">
-            <input
-              required
-              disabled={editing}
-              type="number"
-              min="1"
-              max="9"
-              value={draft.itemLevel}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  itemLevel: event.target.value,
-                }))
-              }
-              className={className}
-            />
-          </Field>
-          <Field label="显示顺序 *">
-            <input
-              required
-              type="number"
-              min="0"
-              max="9999"
-              value={draft.sortOrder}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  sortOrder: event.target.value,
-                }))
-              }
-              className={className}
-            />
-          </Field>
-          <Field label="汇总方向">
-            <div className="grid h-8 grid-cols-2 border border-slate-300 dark:border-slate-700">
-              <button
-                type="button"
-                aria-pressed={draft.calculationSign === 1}
-                onClick={() =>
-                  onChange((current) => ({ ...current, calculationSign: 1 }))
-                }
-                className={draft.calculationSign === 1 ? "bg-[#1f65a7] text-white" : "text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"}
-              >
-                加项
-              </button>
-              <button
-                type="button"
-                aria-pressed={draft.calculationSign === -1}
-                onClick={() =>
-                  onChange((current) => ({ ...current, calculationSign: -1 }))
-                }
-                className={draft.calculationSign === -1 ? "bg-[#1f65a7] text-white" : "text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"}
-              >
-                减项
-              </button>
-            </div>
-          </Field>
-          <Field label="取数公式 *" className="sm:col-span-2">
-            <textarea
-              required
-              rows={4}
-              value={draft.formula}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  formula: event.target.value,
-                }))
-              }
-              placeholder="如：1001 + 1002 + 1012"
-              className="w-full resize-y border border-slate-300 bg-white px-2 py-1.5 font-mono text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </Field>
-          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={draft.isTotal}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  isTotal: event.target.checked,
-                }))
-              }
-            />
-            作为汇总项目
-          </label>
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {saving ? "正在保存" : editing ? "保存修改" : "保存公式"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
-}
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  icon: typeof FileSpreadsheet;
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-        <span>{label}</span>
-        <Icon className="h-4 w-4" />
-      </div>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Field({
-  label,
-  className = "",
-  children,
-}: {
-  label: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <label
-      className={`grid gap-1 text-xs text-slate-600 dark:text-slate-300 ${className}`}
-    >
-      <span>{label}</span>
-      {children}
-    </label>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="mt-3 min-w-0 text-xs">
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-0.5 break-words font-mono text-slate-800 dark:text-slate-100">
-        {value}
-      </p>
-    </div>
-  );
-}
-function Notice({ value }: { value: string }) {
-  return (
-    <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-      {value}
-    </div>
-  );
-}
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
+function ItemDefinition({ item, accounts }: { item: ReportItem; accounts: any[] }) {
+  let terms = [], error = ''
+  if (item.formula !== null) try { terms = reportFormulaTerms(item.formula) } catch (failure) { error = String(failure) }
+  return <div className="min-w-0 p-4"><dl className="grid min-w-0 grid-cols-2 gap-3 text-xs">{[['项目名称', item.item_name], ['项目编码', item.item_code], ['行次', item.line_number || '未登记'], ['层级 / 排序', item.item_level + ' / ' + item.sort_order], ['上级项目ID', item.parent_id || '无上级'], ['类型', item.is_total === 1 ? '汇总项目' : '明细项目'], ['汇总方向', item.calculation_sign === -1 ? '减项' : '加项'], ['状态', item.is_enabled === 1 ? '启用' : '停用']].map(([label, value]) => <div key={label} className="min-w-0"><dt className={muted}>{label}</dt><dd className="mt-1 break-words">{value}</dd></div>)}</dl><div className={'mt-4 border-t pt-3 ' + border}><h3 className="text-xs font-semibold">{item.formula === null ? '无科目公式' : '科目公式'}</h3>{item.formula !== null && <p className="mt-2 break-all font-mono text-xs">{item.formula || '空字符串定义'}</p>}{error && <p role="alert" className="mt-2 break-words text-xs text-red-700 dark:text-red-300">{error}</p>}<ol className="mt-2 space-y-2 text-xs">{terms.map((term, index) => <li key={index} className="break-words">{term.sign === -1 ? '减' : '加'} · {reportMeasures.find(([value]) => value === term.measure)?.[1]} · {term.accountCode} · {accounts.find(row => row.code === term.accountCode)?.name || '科目已不在当前档案'}</li>)}</ol></div></div>
 }

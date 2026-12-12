@@ -12,6 +12,7 @@ export interface SettlementRule {
   summary_template: string | null
   priority: number
   is_enabled: number
+  has_history?: number
 }
 
 export interface SettlementRuleInput {
@@ -27,6 +28,8 @@ export interface SettlementRuleInput {
 }
 
 export interface SettlementRulePreviewEntry {
+  auxiliaryItems?: {auxiliary_category_id:string;auxiliary_item_id:string}[]
+  auxiliaryLabel?: string
   accountCode: string
   accountName: string
   direction: 'debit' | 'credit'
@@ -99,6 +102,7 @@ export const useSettlementRuleStore = create<SettlementRuleState>((set) => ({
           voucher_word_id: input.voucherWordId,
           summary_template: input.summaryTemplate,
           priority: input.priority,
+          is_enabled: input.isEnabled === undefined ? 1 : input.isEnabled ? 1 : 0,
         },
       })
       set((state) => ({ rules: [...state.rules, rule].sort((left, right) => left.priority - right.priority || left.name.localeCompare(right.name)) }))

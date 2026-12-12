@@ -1,751 +1,98 @@
-import {
-  CalendarRange,
-  FilePenLine,
-  FileText,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  UsersRound,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import {
-  employeeApi,
-  specialDeductionApi,
-  type Employee,
-  type SpecialDeductionRecord,
-} from "../../lib/api";
-import {
-  loadBrowserPreviewOpenPeriod,
-  previewPeriodLabel,
-} from "../../lib/browserPreviewPeriod";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { useCompanyStore } from "../../stores/companyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { FilePenLine, Plus, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { EmployeePicker, PersonnelFeedback, PersonnelForm, PersonnelHeader, PersonnelSearch, PersonnelSummary, personnelButton, personnelCell, personnelInput, personnelMoney, personnelPath } from '../../components/operations/PersonnelWorkspaceParts'
+import { employeeApi, specialDeductionApi, type Employee, type SpecialDeductionRecord } from '../../lib/api'
+import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { deductionEndsThisMonth, sumPersonnelMoney, validateDeductions, validateEmployees } from '../../lib/personnelWorkflow.js'
+import { isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { useCompanyStore } from '../../stores/companyStore'
+import { usePeriodStore } from '../../stores/periodStore'
 
-type DeductionScope = "all" | "active" | "ending";
-type DeductionDraft = {
-  employeeId: string;
-  deductionType: string;
-  startMonth: string;
-  endMonth: string;
-  monthlyAmount: string;
-  source: string;
-};
-
-const emptyDraft: DeductionDraft = {
-  employeeId: "",
-  deductionType: "子女教育",
-  startMonth: "",
-  endMonth: "",
-  monthlyAmount: "",
-  source: "手工登记",
-};
-const scopes: Array<{ id: DeductionScope; label: string }> = [
-  { id: "all", label: "扣除清单" },
-  { id: "active", label: "本期有效" },
-  { id: "ending", label: "即将到期" },
-];
-const deductionTypes = [
-  "子女教育",
-  "继续教育",
-  "大病医疗",
-  "住房贷款利息",
-  "住房租金",
-  "赡养老人",
-  "婴幼儿照护",
-];
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-  }).format(value);
-}
-function recordStatus(record: SpecialDeductionRecord) {
-  return record.status || "待确认";
-}
-function statusClass(status: string) {
-  return status === "已通过"
-    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300"
-    : status === "异常"
-      ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300"
-      : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300";
-}
-
+type DeductionDraft = { employeeId: string; deductionType: string; startMonth: string; endMonth: string; monthlyAmount: string; source: string }
+const deductionTypes = ['子女教育', '继续教育', '大病医疗', '住房贷款利息', '住房租金', '赡养老人', '婴幼儿照护']
 export function SpecialDeductionWorkspace() {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const periods = usePeriodStore((state) => state.periods);
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
-  const currentPeriod = periods.find((period) => period.id === currentPeriodId);
-  const browserPreviewPeriod = isTauri
-    ? undefined
-    : loadBrowserPreviewOpenPeriod(selectedCompanyId);
-  const period =
-    previewPeriodLabel(currentPeriod) ||
-    previewPeriodLabel(browserPreviewPeriod);
-  const [records, setRecords] = useState<SpecialDeductionRecord[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [scope, setScope] = useState<DeductionScope>("all");
-  const [keyword, setKeyword] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editingRecord, setEditingRecord] =
-    useState<SpecialDeductionRecord | null>(null);
-  const [showEditor, setShowEditor] = useState(false);
-  const [draft, setDraft] = useState<DeductionDraft>(emptyDraft);
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  useEffect(() => {
-    if (companyId) void fetchPeriods(companyId);
-  }, [companyId, fetchPeriods]);
-  const refresh = useCallback(async () => {
-    if (!companyId || !period) {
-      setRecords([]);
-      setEmployees([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const [deductionResult, employeeResult] = await Promise.all([
-      specialDeductionApi.getSpecialDeductionRecords({ companyId, period }),
-      employeeApi.getEmployees(companyId),
-    ]);
-    if (deductionResult.success) setRecords(deductionResult.data || []);
-    if (employeeResult.success) setEmployees(employeeResult.data || []);
-    const errors = [
-      !deductionResult.success && deductionResult.error,
-      !employeeResult.success && employeeResult.error,
-    ].filter(Boolean);
-    setNotice(
-      errors.length ? `读取专项附加扣除失败：${errors.join("；")}` : null,
-    );
-    setLoading(false);
-  }, [companyId, period]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const activeEmployees = useMemo(
-    () => employees.filter((employee) => employee.employmentStatus === "在职"),
-    [employees],
-  );
-  const metrics = useMemo(
-    () => ({
-      total: records.reduce((sum, record) => sum + record.monthlyAmount, 0),
-      people: new Set(records.map((record) => record.employeeId)).size,
-      ending: records.filter(
-        (record) =>
-          record.endMonth &&
-          period &&
-          record.endMonth >= period &&
-          record.endMonth <= `${period.slice(0, 5)}12`,
-      ).length,
-    }),
-    [period, records],
-  );
-  const filteredRecords = useMemo(() => {
-    const normalizedKeyword = keyword.trim().toLowerCase();
-    return records.filter((record) => {
-      const active = !record.endMonth || !period || record.endMonth >= period;
-      const ending = Boolean(
-        record.endMonth &&
-        period &&
-        record.endMonth >= period &&
-        record.endMonth <= `${period.slice(0, 5)}12`,
-      );
-      const inScope =
-        scope === "all" ||
-        (scope === "active" && active) ||
-        (scope === "ending" && ending);
-      return (
-        inScope &&
-        (!normalizedKeyword ||
-          [record.employeeName, record.deductionType, record.source]
-            .join(" ")
-            .toLowerCase()
-            .includes(normalizedKeyword))
-      );
-    });
-  }, [keyword, period, records, scope]);
-  const deductionPage = useMemo(
-    () => paginateOperationalRows(filteredRecords, page, pageSize),
-    [filteredRecords, page, pageSize],
-  );
-  const exportHeaders = [
-    "人员",
-    "扣除类型",
-    "开始月份",
-    "结束月份",
-    "月扣除额",
-    "证明来源",
-    "状态",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRecords.map((record) => [
-        record.employeeName,
-        record.deductionType,
-        record.startMonth,
-        record.endMonth || "长期有效",
-        formatCurrency(record.monthlyAmount),
-        record.source || "待补证明",
-        recordStatus(record),
-      ]),
-    [filteredRecords],
-  );
-  const openCreate = (employeeId = "") => {
-    setEditingRecord(null);
-    setDraft({ ...emptyDraft, employeeId, startMonth: period || "" });
-    setShowEditor(true);
-  };
-  const openEdit = (record: SpecialDeductionRecord) => {
-    setEditingRecord(record);
-    setDraft({
-      employeeId: record.employeeId,
-      deductionType: record.deductionType,
-      startMonth: record.startMonth,
-      endMonth: record.endMonth || "",
-      monthlyAmount: String(record.monthlyAmount),
-      source: record.source,
-    });
-    setShowEditor(true);
-  };
+  const [params] = useSearchParams(); const targetId = params.get('employeeId') || ''
+  const selectedCompanyId = useCompanyStore(state => state.selectedCompanyId)
+  const company = useCompanyStore(state => state.companies.find(row => row.id === state.selectedCompanyId))
+  const companyId = selectedCompanyId || (isTauri ? null : 'browser-preview-company')
+  const { periods, currentPeriodId, fetchPeriods } = usePeriodStore()
+  const currentPeriod = periods.find(row => row.id === currentPeriodId && row.company_id === companyId)
+  const period = previewPeriodLabel(currentPeriod) || (!isTauri ? previewPeriodLabel(loadBrowserPreviewOpenPeriod(selectedCompanyId)) : undefined)
+  useEffect(() => { if (companyId && !periods.some(row => row.company_id === companyId)) void fetchPeriods(companyId) }, [companyId, fetchPeriods, periods])
+  const queryScope = JSON.stringify([companyId, period, targetId])
+  const { rows, ready, loading, error, refresh, captureScope, isCurrent } = useScopedCollection<{ employees: Employee[]; records: SpecialDeductionRecord[] }>(queryScope, async () => {
+    const employeeResponse = await employeeApi.getEmployees(companyId!)
+    if (!employeeResponse.success) throw new Error(employeeResponse.error || '读取人员失败')
+    const employees = validateEmployees(employeeResponse.data, companyId)
+    const response = await specialDeductionApi.getSpecialDeductionRecords({ companyId: companyId!, period: period! })
+    if (!response.success) throw new Error(response.error || '读取扣除记录失败')
+    return [{ employees, records: validateDeductions(response.data, { companyId, period, employees }) }]
+  }, Boolean(companyId && period))
+  const employees = rows[0]?.employees || []; const records = rows[0]?.records || []
+  const person = (id: string) => employees.find(row => row.id === id)!
+  const [keyword, setKeyword] = useState(''); const [type, setType] = useState('all'); const [ending, setEnding] = useState(false)
+  const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(20)
+  const [viewing, setViewing] = useState<SpecialDeductionRecord | null>(null); const [editing, setEditing] = useState<SpecialDeductionRecord | null | undefined>(undefined)
+  const [draft, setDraft] = useState<DeductionDraft>({ employeeId: '', deductionType: '子女教育', startMonth: '', endMonth: '', monthlyAmount: '', source: '' }); const [editorScope, setEditorScope] = useState('')
+  const [saving, setSaving] = useState(false); const [notice, setNotice] = useState<string | null>(null)
+  useEffect(() => { setViewing(null); setEditing(undefined); setSaving(false); setNotice(null); setKeyword(''); setPage(1) }, [queryScope])
+  const filtered = useMemo(() => records.filter(row => (!targetId || row.employeeId === targetId) && (type === 'all' || row.deductionType === type) && (!ending || deductionEndsThisMonth(row, period)) && [row.employeeName, person(row.employeeId).employeeCode, person(row.employeeId).department, row.source, row.deductionType].join(' ').toLowerCase().includes(keyword.trim().toLowerCase())), [employees, records, targetId, type, ending, keyword, period])
+  const pagination = paginateOperationalRows(filtered, page, pageSize)
+  const exportHeaders = ['人员编码', '姓名', '扣除项目', '开始月份', '结束月份', '本期登记金额', '资料来源备注', '登记状态']
+  const exportRows = filtered.map(row => [person(row.employeeId).employeeCode, row.employeeName, row.deductionType, row.startMonth, row.endMonth || '未登记结束月', row.monthlyAmount, row.source, row.status])
+  const openEdit = (row: SpecialDeductionRecord | null) => {
+    if (!ready || saving) return
+    setEditorScope(queryScope); setEditing(row); setNotice(null)
+    setDraft(row ? { employeeId: row.employeeId, deductionType: row.deductionType, startMonth: row.startMonth, endMonth: row.endMonth || '', monthlyAmount: String(row.monthlyAmount), source: row.source } : { employeeId: targetId, deductionType: '子女教育', startMonth: period || '', endMonth: '', monthlyAmount: '', source: '手工登记' })
+  }
   const saveRecord = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !period) {
-      setNotice("请先在顶部选择账期，再维护专项附加扣除。");
-      return;
-    }
-    const monthlyAmount = Number(draft.monthlyAmount);
-    if (
-      !draft.employeeId ||
-      !draft.deductionType ||
-      !draft.startMonth ||
-      !Number.isFinite(monthlyAmount) ||
-      monthlyAmount < 0 ||
-      (draft.endMonth && draft.endMonth < draft.startMonth)
-    ) {
-      setNotice(
-        "请选择人员，填写有效的扣除类型、期间与月扣除额。结束月份不能早于开始月份。",
-      );
-      return;
-    }
-    setSaving(true);
-    const result = editingRecord
-      ? await specialDeductionApi.updateSpecialDeductionRecord({
-          id: editingRecord.id,
-          companyId,
-          deductionType: draft.deductionType,
-          startMonth: draft.startMonth,
-          endMonth: draft.endMonth || undefined,
-          monthlyAmount,
-          source: draft.source || undefined,
-        })
-      : await specialDeductionApi.createSpecialDeductionRecord({
-          companyId,
-          employeeId: draft.employeeId,
-          deductionType: draft.deductionType,
-          startMonth: draft.startMonth,
-          endMonth: draft.endMonth || undefined,
-          monthlyAmount,
-          source: draft.source || undefined,
-        });
-    setSaving(false);
-    if (!result.success) {
-      setNotice(
-        `${editingRecord ? "更新" : "新增"}专项附加扣除失败：${result.error || "未知错误"}`,
-      );
-      return;
-    }
-    setShowEditor(false);
-    setNotice(
-      editingRecord
-        ? "专项附加扣除已更新。"
-        : "专项附加扣除已新增，可用于个税取数复核。",
-    );
-    await refresh();
-  };
-  const actions = (record: SpecialDeductionRecord) => (
-    <div className="flex flex-wrap justify-end gap-2">
-      <button
-        type="button"
-        onClick={() => navigate("/payroll")}
-        className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-      >
-        <FileText className="h-3.5 w-3.5" />
-        个税取数
-      </button>
-      <button
-        type="button"
-        onClick={() => openEdit(record)}
-        className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-      >
-        <FilePenLine className="h-3.5 w-3.5" />
-        编辑
-      </button>
-    </div>
-  );
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <CalendarRange className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">专项附加扣除资料核验</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              维护扣除类型、有效期间、证明来源和月度金额，为个人所得税取数提供可追溯依据。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="专项附加扣除清单"
-              companyName={selectedCompany?.name}
-              periodLabel={period}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreate()}
-              disabled={!companyId || !period}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新增扣除资料
-            </button>
-          </div>
-        </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-          <Metric label="本期月度扣除" value={formatCurrency(metrics.total)} />
-          <Metric
-            label="覆盖人员"
-            value={`${metrics.people} 人`}
-            tone="text-emerald-600 dark:text-emerald-400"
-          />
-          <Metric
-            label="即将到期"
-            value={`${metrics.ending} 条`}
-            tone="text-amber-600 dark:text-amber-400"
-          />
-          <Metric label="当前账期" value={period || "未选择"} />
-        </div>
-        <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="flex flex-wrap gap-1">
-            {scopes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setScope(item.id);
-                  setPage(1);
-                }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <label className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value);
-                setPage(1);
-              }}
-              placeholder="搜索人员、扣除类型或来源"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-        </div>
-        {notice && (
-          <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-            {notice}
-          </div>
-        )}
-        {!companyId && (
-          <Placeholder message="请选择账套后查看或维护专项附加扣除。" />
-        )}
-        {companyId && !period && (
-          <Placeholder message="请选择账期后读取本期扣除资料。" />
-        )}
-        {companyId && period && loading && (
-          <Placeholder message="正在读取专项附加扣除资料..." />
-        )}
-        {companyId && period && !loading && (
-          <>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">人员</th>
-                    <th className="px-4 py-3 font-medium">扣除类型</th>
-                    <th className="px-4 py-3 font-medium">有效期间</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      月扣除额
-                    </th>
-                    <th className="px-4 py-3 font-medium">证明来源</th>
-                    <th className="px-4 py-3 font-medium">状态</th>
-                    <th className="px-4 py-3 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {deductionPage.rows.map((record) => (
-                    <tr
-                      key={record.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="px-4 py-3 font-medium">
-                        {record.employeeName}
-                      </td>
-                      <td className="px-4 py-3">{record.deductionType}</td>
-                      <td className="px-4 py-3">
-                        {record.startMonth} 至 {record.endMonth || "长期有效"}
-                      </td>
-                      <td className="px-4 py-3 text-right font-medium tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {formatCurrency(record.monthlyAmount)}
-                      </td>
-                      <td className="px-4 py-3">
-                        {record.source || "待补证明"}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(recordStatus(record))}`}
-                        >
-                          {recordStatus(record)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">{actions(record)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {deductionPage.rows.map((record) => (
-                <article
-                  key={record.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-medium">
-                        {record.employeeName}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {record.deductionType}
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(recordStatus(record))}`}
-                    >
-                      {recordStatus(record)}
-                    </span>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <Info
-                      label="月扣除额"
-                      value={formatCurrency(record.monthlyAmount)}
-                    />
-                    <Info label="来源" value={record.source || "待补"} />
-                    <Info label="开始月份" value={record.startMonth} />
-                    <Info
-                      label="结束月份"
-                      value={record.endMonth || "长期有效"}
-                    />
-                  </div>
-                  <div className="mt-3">{actions(record)}</div>
-                </article>
-              ))}
-            </div>
-            {filteredRecords.length === 0 && (
-              <Placeholder message="当前筛选没有专项附加扣除资料。" />
-            )}
-            <OperationalPagination
-              page={deductionPage}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-          </>
-        )}
-      </section>
-      <section className="mt-3 grid gap-3 lg:grid-cols-2">
-        <QuickLink
-          icon={<UsersRound className="h-4 w-4" />}
-          title="人员档案"
-          description="补齐证件和任职资料，确保专项扣除人员信息可追溯。"
-          onClick={() => navigate("/employees")}
-        />
-        <QuickLink
-          icon={<ShieldCheck className="h-4 w-4" />}
-          title="薪酬与个税"
-          description="将有效扣除资料纳入个人所得税取数和工资表复核。"
-          onClick={() => navigate("/payroll")}
-        />
-      </section>
-      {showEditor && (
-        <SpecialDeductionEditor
-          activeEmployees={activeEmployees}
-          draft={draft}
-          editing={Boolean(editingRecord)}
-          saving={saving}
-          onChange={setDraft}
-          onClose={() => setShowEditor(false)}
-          onSubmit={saveRecord}
-        />
-      )}
-    </main>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-      <p className={`mt-1 text-lg font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-0.5 truncate text-slate-800 dark:text-slate-200">
-        {value}
-      </p>
-    </div>
-  );
-}
-function Placeholder({ message }: { message: string }) {
-  return (
-    <div className="p-7 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function QuickLink({
-  icon,
-  title,
-  description,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="border border-slate-200 bg-white p-3 text-left hover:border-[#1f65a7] dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-500"
-    >
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <span className="text-[#1f65a7] dark:text-sky-400">{icon}</span>
-        {title}
-      </div>
-      <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
-        {description}
-      </p>
-    </button>
-  );
-}
-function SpecialDeductionEditor({
-  activeEmployees,
-  draft,
-  editing,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  activeEmployees: Employee[];
-  draft: DeductionDraft;
-  editing: boolean;
-  saving: boolean;
-  onChange: (draft: DeductionDraft) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="专项附加扣除编辑"
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full max-w-lg border border-slate-300 bg-white shadow-xl dark:border-slate-700 dark:bg-[#111827]"
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {editing ? "编辑专项附加扣除" : "新增专项附加扣除"}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              请留存合法证明材料，实际个税申报需经人工复核。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-          >
-            取消
-          </button>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
-            <span>人员 *</span>
-            <select
-              required
-              value={draft.employeeId}
-              disabled={editing}
-              onChange={(event) =>
-                onChange({ ...draft, employeeId: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] disabled:opacity-60 dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            >
-              <option value="">选择在职人员</option>
-              {activeEmployees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.name} · {employee.employeeCode}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-            <span>扣除类型 *</span>
-            <select
-              value={draft.deductionType}
-              onChange={(event) =>
-                onChange({ ...draft, deductionType: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            >
-              {deductionTypes.map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-            <span>月扣除额 *</span>
-            <input
-              required
-              type="number"
-              min="0"
-              step="0.01"
-              value={draft.monthlyAmount}
-              onChange={(event) =>
-                onChange({ ...draft, monthlyAmount: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-            <span>开始月份 *</span>
-            <input
-              required
-              type="month"
-              value={draft.startMonth}
-              onChange={(event) =>
-                onChange({ ...draft, startMonth: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-            <span>结束月份</span>
-            <input
-              type="month"
-              value={draft.endMonth}
-              onChange={(event) =>
-                onChange({ ...draft, endMonth: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
-            <span>证明来源</span>
-            <input
-              value={draft.source}
-              onChange={(event) =>
-                onChange({ ...draft, source: event.target.value })
-              }
-              placeholder="例如：纳税人确认、证明材料编号"
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving || activeEmployees.length === 0}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:opacity-60"
-          >
-            {saving ? "保存中..." : editing ? "保存修改" : "保存扣除资料"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
+    event.preventDefault()
+    if (!ready || !companyId || !period || saving || editing === undefined || editorScope !== queryScope) return
+    const employeeId = editing?.employeeId || draft.employeeId
+    const monthlyAmount = draft.monthlyAmount.trim() === '' ? NaN : Number(draft.monthlyAmount)
+    try {
+      // Validate the proposed window from its own first month, not only today's list scope.
+      validateDeductions([{ id: 'draft', companyId, employeeId, employeeName: person(employeeId)?.name, deductionType: draft.deductionType, startMonth: draft.startMonth, endMonth: draft.endMonth || null, monthlyAmount }], { companyId, period: draft.startMonth, employees })
+      if (!editing && person(employeeId).employmentStatus !== '在职') throw new Error('新增资料请选择本账套在职人员')
+    } catch (failure) { setNotice(String(failure)); return }
+    const input = { companyId, deductionType: draft.deductionType, startMonth: draft.startMonth, endMonth: draft.endMonth || undefined, monthlyAmount, source: draft.source.trim() || undefined }
+    const expected = captureScope(); setSaving(true)
+    const response = editing ? await specialDeductionApi.updateSpecialDeductionRecord({ ...input, id: editing.id }) : await specialDeductionApi.createSpecialDeductionRecord({ ...input, employeeId })
+    if (!isCurrent(expected)) return
+    setSaving(false)
+    if (!response.success) { setNotice(`保存扣除资料失败：${response.error}`); return }
+    setEditing(undefined); setNotice('扣除资料已保存，仅显示当前月份内的登记记录。'); await refresh()
+  }
+  const identity = (row: SpecialDeductionRecord) => <><button type="button" aria-label={'查看扣除 ' + person(row.employeeId).employeeCode + ' ' + row.deductionType + ' ' + row.employeeName} onClick={() => setViewing(row)} className="break-words text-left font-medium text-blue-700 dark:text-blue-300">{row.employeeName}</button><p className="mt-1 text-slate-600 dark:text-slate-400">{person(row.employeeId).employeeCode} · {person(row.employeeId).department || '未分配'}</p></>
+  const action = (row: SpecialDeductionRecord) => <button type="button" title="编辑专项扣除资料" aria-label={'编辑扣除 ' + person(row.employeeId).employeeCode + ' ' + row.deductionType} disabled={!ready || saving} onClick={() => openEdit(row)} className={personnelButton + ' w-8 px-0'}><FilePenLine className="h-3.5 w-3.5" /></button>
+  return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
+      <PersonnelHeader title="专项附加扣除" context={[company?.name, period, '本期有效登记'].filter(Boolean).join(' · ')} actions={<><OperationalExportActions sourceResource="payroll" title="专项附加扣除清单" companyName={company?.name} periodLabel={period} exportHeaders={exportHeaders} exportRows={exportRows} disabled={!ready} onNotice={setNotice} /><button type="button" onClick={() => void refresh()} disabled={saving} className={personnelButton}><RefreshCw className="h-3.5 w-3.5" />刷新</button><button type="button" disabled={!ready || saving || !employees.some(row => row.employmentStatus === '在职')} onClick={() => openEdit(null)} className={personnelButton + ' bg-[#145369] text-white'}><Plus className="h-3.5 w-3.5" />新增扣除资料</button></>} />
+      <PersonnelSummary ready={ready} items={[["筛选登记额", personnelMoney(sumPersonnelMoney(filtered.map(row => row.monthlyAmount)))], ["涉及人员", new Set(filtered.map(row => row.employeeId)).size], ["本月结束", records.filter(row => deductionEndsThisMonth(row, period)).length], ["登记条数", filtered.length]]} />
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 text-xs dark:border-[#26303d]"><PersonnelSearch value={keyword} onChange={value => { setKeyword(value); setPage(1) }} /><select aria-label="扣除项目筛选" value={type} onChange={event => { setType(event.target.value); setPage(1) }} className={personnelInput + ' max-w-40'}><option value="all">全部项目</option>{[...new Set([...deductionTypes, ...records.map(row => row.deductionType)])].map(value => <option key={value}>{value}</option>)}</select><label className="flex items-center gap-1"><input type="checkbox" checked={ending} onChange={event => { setEnding(event.target.checked); setPage(1) }} />本月结束</label>{targetId && <Link to="/special-deductions" className="underline">清除人员筛选</Link>}<span>单位：元</span></div>
+      <PersonnelFeedback error={error} notice={editing === undefined ? notice : null} ready={ready} loading={loading} emptyScope={!companyId || !period} />
+      {ready && <div className="@container min-w-0">
+        <table aria-label="专项扣除有效期台账" className="hidden w-full table-fixed text-left text-xs @[52rem]:table"><colgroup>{[21, 17, 24, 13, 18, 7].map((width, index) => <col key={index} style={{ width: width + '%' }} />)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['人员', '扣除项目', '有效月份', '本期登记额', '来源 / 登记状态', '操作'].map(label => <th key={label} scope="col" className={personnelCell + (label === '本期登记额' ? ' text-right' : '')}>{label}</th>)}</tr></thead><tbody>{pagination.rows.map(row => <tr key={row.id}><th scope="row" className={personnelCell + ' text-left font-normal'}>{identity(row)}</th><td className={personnelCell}>{row.deductionType}</td><td className={personnelCell}><p>{row.startMonth} 至 {row.endMonth || '未登记结束月'}</p>{deductionEndsThisMonth(row, period) && <p className="mt-1 text-amber-800 dark:text-amber-300">本月结束</p>}</td><td className={personnelCell + ' break-all text-right tabular-nums'}>{personnelMoney(row.monthlyAmount)}</td><td className={personnelCell}>{row.source || '未登记来源'}<p className="mt-1 text-slate-600 dark:text-slate-400">{row.status}</p></td><td className={personnelCell}>{action(row)}</td></tr>)}</tbody><tfoot className="bg-slate-50 font-semibold dark:bg-[#18202a]"><tr><th colSpan={3} className={personnelCell}>筛选登记额合计</th><td className={personnelCell + ' break-all text-right tabular-nums'}>{personnelMoney(sumPersonnelMoney(filtered.map(row => row.monthlyAmount)))}</td><td colSpan={2} className={personnelCell}>{filtered.length} 条</td></tr></tfoot></table>
+        <div className="divide-y divide-slate-200 @[52rem]:hidden dark:divide-[#26303d]">{pagination.rows.map(row => <article key={row.id} className="min-w-0 p-3 text-xs"><h2 className="text-sm font-normal">{identity(row)}</h2><div className="mt-3 flex items-start justify-between gap-3"><p className="font-medium">{row.deductionType}</p><p className="break-all font-semibold tabular-nums">{personnelMoney(row.monthlyAmount)}</p></div><p className="mt-2">{row.startMonth} 至 {row.endMonth || '未登记结束月'}{deductionEndsThisMonth(row, period) ? ' · 本月结束' : ''}</p><p className="mt-2 break-words text-slate-600 dark:text-slate-400">{row.source || '未登记来源'}</p><div className="mt-3 flex items-center justify-between gap-2"><span>{row.status}</span>{action(row)}</div></article>)}</div>
+        {!filtered.length && <p className="p-6 text-center text-sm">当前月份及筛选条件没有登记记录。</p>}
+        <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} />
+      </div>}
+      <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className="mt-2 leading-6 text-slate-600 dark:text-slate-400">本页只显示起止月份覆盖当前账期的登记资料；“本月结束”仅指结束月等于所选月份。未登记结束月不代表永久符合扣除条件。本地金额、来源备注和登记状态不代表税务机关已核验、申报或实际扣除。资料修改不改写已生成的工资凭证。</p></details>
+    </section>
+    {viewing && viewing.companyId === companyId && ready && <DocumentDialog title="专项扣除详情" onClose={() => setViewing(null)} width="max-w-2xl"><div className="p-4"><h2 className="font-semibold">{viewing.employeeName} · {person(viewing.employeeId).employeeCode}</h2><dl className="mt-5 grid gap-4 text-sm sm:grid-cols-2">{[['扣除项目', viewing.deductionType], ['每月登记金额', personnelMoney(viewing.monthlyAmount)], ['开始月份', viewing.startMonth], ['结束月份', viewing.endMonth || '未登记结束月'], ['资料来源备注', viewing.source || '未登记'], ['登记状态', viewing.status], ['任职状态', person(viewing.employeeId).employmentStatus]].map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt><dd className="mt-1 break-words">{value}</dd></div>)}</dl><Link to={personnelPath('/payroll', viewing.employeeId)} className={personnelButton + ' mt-5'}>查看该人员薪酬</Link></div></DocumentDialog>}
+    {editing !== undefined && editorScope === queryScope && <PersonnelForm title={editing ? '编辑专项附加扣除' : '新增专项附加扣除'} label="专项附加扣除编辑" draft={draft} saving={saving} notice={notice} onClose={() => setEditing(undefined)} onSubmit={saveRecord} submitLabel={editing ? '保存修改' : '保存扣除资料'}>
+      <EmployeePicker employees={editing ? employees.filter(row => row.id === editing.employeeId) : employees.filter(row => row.employmentStatus === '在职')} value={draft.employeeId} disabled={Boolean(editing)} onChange={employeeId => setDraft({ ...draft, employeeId })} />
+      <label className="grid min-w-0 gap-1">扣除项目<select value={draft.deductionType} onChange={event => setDraft({ ...draft, deductionType: event.target.value })} className={personnelInput}>{[...new Set([...deductionTypes, draft.deductionType])].map(value => <option key={value}>{value}</option>)}</select></label>
+      <label className="grid min-w-0 gap-1">每月登记金额<input required type="number" min="0" max="99999999999.99" step="0.01" value={draft.monthlyAmount} onChange={event => setDraft({ ...draft, monthlyAmount: event.target.value })} className={personnelInput} /></label>
+      <label className="grid min-w-0 gap-1">开始月份<input required type="month" value={draft.startMonth} onChange={event => setDraft({ ...draft, startMonth: event.target.value })} className={personnelInput} /></label>
+      <label className="grid min-w-0 gap-1">结束月份<input type="month" min={draft.startMonth || undefined} value={draft.endMonth} onChange={event => setDraft({ ...draft, endMonth: event.target.value })} className={personnelInput} /></label>
+      <label className="grid min-w-0 gap-1 sm:col-span-2">资料来源备注<input aria-label="资料来源备注" value={draft.source} onChange={event => setDraft({ ...draft, source: event.target.value })} className={personnelInput} /></label>
+    </PersonnelForm>}
+  </main>
 }

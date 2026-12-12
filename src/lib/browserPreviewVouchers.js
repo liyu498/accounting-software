@@ -1,3 +1,5 @@
+import { validateForeignCurrencyEntry } from './foreignCurrencyAmount.js'
+
 function text(value, fallback = '') {
   const normalized = value === undefined || value === null ? '' : String(value).trim()
   return normalized || fallback
@@ -21,12 +23,16 @@ function totals(entries) {
   )
 }
 
-function validateEntries(entries) {
+function validateEntries(entries, allowLegacyCurrency = false) {
   if (!Array.isArray(entries) || entries.length < 2) throw new Error('凭证至少需要两条分录')
-  if (entries.some((entry) => !text(entry.account_code) || !text(entry.account_name) || Number(entry.amount) <= 0)) {
+  if (entries.some((entry) => !text(entry.account_code) || !text(entry.account_name) || !['debit', 'credit'].includes(entry.direction) || !Number.isFinite(Number(entry.amount)) || Number(entry.amount) === 0)) {
     throw new Error('凭证分录不完整')
   }
+  for (const entry of entries) {
+    if (!allowLegacyCurrency) validateForeignCurrencyEntry(entry)
+  }
   const result = totals(entries)
+  if (!Number.isFinite(result.debit) || !Number.isFinite(result.credit)) throw new Error('凭证合计超出有效金额范围')
   if (Math.abs(result.debit - result.credit) >= 0.005) throw new Error('借贷金额不平衡')
   return result
 }
@@ -60,18 +66,34 @@ function buildEntries(voucherId, entries, now) {
     unit: text(entry.unit) || null,
     currency_id: text(entry.currency_id) || null,
     exchange_rate: optionalNumber(entry.exchange_rate),
+    original_amount: optionalNumber(entry.original_amount),
     created_at: now.toISOString(),
   }))
 }
 
 export function createBrowserPreviewVoucher({ input, vouchers, now = new Date() }) {
+  return buildBrowserPreviewVoucher({ input, vouchers, now })
+}
+
+export function copyBrowserPreviewVoucher({ id, companyId, createdBy, vouchers, now = new Date() }) {
+  const source = vouchers.find(row => row.id === id && row.company_id === companyId)
+  if (!source) throw new Error('凭证不存在或不属于当前账套')
+  return buildBrowserPreviewVoucher({ input: {
+    company_id: source.company_id, period_id: source.period_id, voucher_word_id: source.voucher_word_id,
+    voucher_date: source.voucher_date, summary: `复制：${source.summary || source.voucher_number}`,
+    reference_number: source.reference_number, attachment_count: source.attachment_count,
+    created_by: createdBy, entries: source.entries,
+  }, vouchers, now }, true)
+}
+
+function buildBrowserPreviewVoucher({ input, vouchers, now = new Date() }, allowLegacyCurrency = false) {
   const companyId = text(input.company_id)
   const periodId = text(input.period_id)
   const voucherWordId = text(input.voucher_word_id)
   const voucherDate = text(input.voucher_date)
   if (!companyId || !periodId || !voucherWordId || !voucherDate) throw new Error('凭证账套、账期、凭证字和日期不能为空')
 
-  const entryTotals = validateEntries(input.entries)
+  const entryTotals = validateEntries(input.entries, allowLegacyCurrency)
   const sequence = Math.max(
     0,
     ...vouchers
@@ -117,8 +139,9 @@ export function updateBrowserPreviewVoucher({ input, companyId, vouchers, now = 
   const existing = vouchers.find((voucher) => voucher.id === input.id && voucher.company_id === companyId)
   if (!existing) throw new Error('凭证不存在或不属于当前账套')
   if (existing.status !== 'draft') throw new Error('只有草稿凭证可以修改')
-  const entries = input.entries ? buildEntries(existing.id, input.entries, now) : existing.entries
-  const entryTotals = validateEntries(entries)
+  const sourceEntries = input.entries ?? existing.entries
+  const entryTotals = validateEntries(sourceEntries)
+  const entries = input.entries ? buildEntries(existing.id, sourceEntries, now) : existing.entries
   const voucher = {
     ...existing,
     voucher_date: text(input.voucher_date, existing.voucher_date),
@@ -138,6 +161,7 @@ export function updateBrowserPreviewVoucher({ input, companyId, vouchers, now = 
 export function setBrowserPreviewVoucherStatus({ id, companyId, status, operator, vouchers, now = new Date() }) {
   const existing = vouchers.find((voucher) => voucher.id === id && voucher.company_id === companyId)
   if (!existing) throw new Error('凭证不存在或不属于当前账套')
+  if (status === 'approved') validateEntries(existing.entries)
   const timestamp = now.toISOString()
   const voucher = {
     ...existing,
@@ -161,7 +185,7 @@ export function reverseBrowserPreviewVoucher({ id, companyId, reversedBy, vouche
 
   const operator = text(reversedBy, 'admin')
   const timestamp = now.toISOString()
-  const reversalDraft = createBrowserPreviewVoucher({
+  const reversalDraft = buildBrowserPreviewVoucher({
     input: {
       company_id: existing.company_id,
       period_id: existing.period_id,
@@ -173,12 +197,13 @@ export function reverseBrowserPreviewVoucher({ id, companyId, reversedBy, vouche
       created_by: operator,
       entries: existing.entries.map((entry) => ({
         ...entry,
-        direction: entry.direction === 'credit' ? 'debit' : 'credit',
+        amount: -entry.amount,
+        original_amount: entry.original_amount == null ? null : -entry.original_amount,
       })),
     },
     vouchers,
     now,
-  })
+  }, true)
   const reversal = {
     ...reversalDraft,
     status: 'approved',

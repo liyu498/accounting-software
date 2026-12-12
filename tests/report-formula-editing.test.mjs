@@ -5,7 +5,7 @@ import test from 'node:test'
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 
 test('report formula editing persists statutory line numbers and calculation signs', () => {
-  const commands = read('src-tauri/src/commands/periods.rs')
+  const commands = read('src-tauri/src/commands/periods.rs') + read('src-tauri/src/commands/report_formula_settings.rs')
   const store = read('src/stores/reportTemplateStore.ts')
   const workspace = read('src/pages/operations/ReportFormulaWorkspace.tsx')
 
@@ -17,8 +17,9 @@ test('report formula editing persists statutory line numbers and calculation sig
   assert.match(store, /calculationSign: number/)
   assert.match(store, /line_number: input\.lineNumber/)
   assert.match(store, /calculation_sign: input\.calculationSign/)
-  assert.match(workspace, /lineNumber: string/)
-  assert.match(workspace, /calculationSign: 1 \| -1/)
-  assert.match(workspace, /Field label="汇总方向"/)
-  assert.match(workspace, /aria-pressed=\{draft\.calculationSign === -1\}/)
+  assert.match(workspace, /reportItemDraft/)
+  assert.match(workspace, /reportItemInput/)
+  assert.match(workspace, /value=\{draft\.lineNumber\}/)
+  assert.match(workspace, /value=\{draft\.calculationSign\}/)
+  assert.match(workspace, /汇总方向/)
 })

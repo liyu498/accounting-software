@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
+import { useRef } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { LoginPage } from './pages/LoginPage'
 import { Dashboard } from './pages/Dashboard'
@@ -16,7 +17,10 @@ interface ProtectedRouteProps {
 }
 
 function ProtectedRoute({ children }: ProtectedRouteProps) {
-  const { isAuthenticated } = useAuthStore()
+  const { isAuthenticated, isInitialized, user } = useAuthStore()
+  if (!isInitialized) {
+    if (!(isAuthenticated && user)) return <SessionLoading />
+  }
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />
@@ -31,13 +35,20 @@ interface AuthRouteProps {
 }
 
 function AuthRoute({ children }: AuthRouteProps) {
-  const { isAuthenticated } = useAuthStore()
+  const { isAuthenticated, isInitialized, user } = useAuthStore()
+  if (!isInitialized) {
+    if (!(isAuthenticated && user)) return <SessionLoading />
+  }
 
   if (isAuthenticated) {
     return <Navigate to="/" replace />
   }
 
   return <>{children}</>
+}
+
+function SessionLoading() {
+  return <div className="min-h-screen bg-[#f4f7fa] p-6 text-sm text-slate-700 dark:bg-[#0b0f14] dark:text-slate-200" role="status">正在验证本地会话…</div>
 }
 
 // App layout with sidebar (for company pages)
@@ -190,6 +201,17 @@ const AgencyModulePage = lazy(() =>
 const agencyPage = (kind: AgencyModuleKind) => <AgencyModulePage kind={kind} />
 
 function App() {
+  const authBootstrappedRef = useRef(false)
+  useEffect(() => {
+    if (authBootstrappedRef.current) return
+    authBootstrappedRef.current = true
+    const state = useAuthStore.getState()
+    if (state.isAuthenticated && state.user && !state.isInitialized) {
+      useAuthStore.setState({ isInitialized: true })
+      return
+    }
+    void state.checkAuth()
+  }, [])
   return (
     <ToastProvider>
       <BrowserRouter>
@@ -302,6 +324,8 @@ function App() {
 
               {/* Finance - 财务 */}
               <Route path="/vouchers" element={<VoucherWorkspace />} />
+              <Route path="/vouchers/new" element={<ProtectedRoute><VoucherCreateWorkspace /></ProtectedRoute>} />
+              <Route path="/vouchers/edit/:id" element={<ProtectedRoute><VoucherEditWorkspace /></ProtectedRoute>} />
               <Route path="/vouchers/detail/:id" element={<VoucherDetailWorkspace />} />
               <Route path="/bank/reconciliation" element={<BankReconciliationWorkspace />} />
               <Route path="/settlement/receivable" element={<ReceivableSettlementWorkspace />} />
@@ -386,10 +410,6 @@ function App() {
               <Route path="/settings/audit-log" element={<AuditLogWorkspace />} />
               <Route path="/settings/backup-restore" element={<BackupRestoreWorkspace />} />
             </Route>
-
-            {/* Voucher edit routes use the redesigned operating surface. */}
-            <Route path="/vouchers/new" element={<ProtectedRoute><VoucherCreateWorkspace /></ProtectedRoute>} />
-            <Route path="/vouchers/edit/:id" element={<ProtectedRoute><VoucherEditWorkspace /></ProtectedRoute>} />
 
             {/* Catch all - redirect to home */}
             <Route path="*" element={<Navigate to="/" replace />} />

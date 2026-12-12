@@ -1,9 +1,10 @@
 use crate::commands::auth::authenticated_actor;
-use crate::commands::period_guard::ensure_period_label_open;
+use crate::commands::period_guard::ensure_period_label_open_on_connection;
 use crate::db::{
     CostCarryoverRecord, CreateInventoryMovementInput, Database, InventoryMovement,
     InventoryStockBalance, UpdateInventoryMovementInput,
 };
+use sqlx::SqliteConnection;
 use tauri::State;
 
 const EPSILON: f64 = 0.000_001;
@@ -86,7 +87,7 @@ fn calculate_inventory_confirmation(
 }
 
 async fn inventory_item_for_movement(
-    db: &Database,
+    connection: &mut SqliteConnection,
     company_id: &str,
     inventory_item_id: &str,
 ) -> Result<(String, String, String, String, String, String), String> {
@@ -95,14 +96,14 @@ async fn inventory_item_for_movement(
     )
     .bind(inventory_item_id)
     .bind(company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(connection)
     .await
     .map_err(|error| format!("查询存货档案失败: {error}"))?
     .ok_or_else(|| "未找到当前账套的存货档案".to_string())
 }
 
 async fn inventory_warehouse_for_movement(
-    db: &Database,
+    connection: &mut SqliteConnection,
     company_id: &str,
     warehouse_id: &str,
 ) -> Result<String, String> {
@@ -111,7 +112,7 @@ async fn inventory_warehouse_for_movement(
     )
     .bind(warehouse_id)
     .bind(company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(connection)
     .await
     .map_err(|error| format!("查询仓库档案失败: {error}"))?
     .ok_or_else(|| "未找到当前账套的仓库档案".to_string())?;
@@ -157,6 +158,48 @@ fn validate_movement_input(
     Ok(direction)
 }
 
+fn validate_date(date: &str, period: &str) -> Result<(), String> {
+    let parsed =
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| "出入库日期无效")?;
+    if parsed.format("%Y-%m-%d").to_string() != date
+        || parsed.format("%Y-%m").to_string() != period
+        || period.starts_with("0000")
+    {
+        return Err("出入库日期须为所属账期的有效日期".into());
+    }
+    Ok(())
+}
+
+fn movement_amount(value: f64) -> Result<f64, String> {
+    let cents = value * 100.0;
+    if !value.is_finite()
+        || value < 0.0
+        || value >= 100_000_000_000.0
+        || (value != 0.0 && cents.round() == 0.0)
+        || (cents - cents.round()).abs() > f64::EPSILON * cents.abs().max(1.0) * 8.0
+    {
+        return Err("出入库金额须有限、非负、最多两位小数且小于一千亿元".into());
+    }
+    Ok(cents.round() / 100.0)
+}
+
+pub(super) fn validate_stored_movement(row: &InventoryMovement) -> Result<(), String> {
+    validate_date(&row.movement_date, &row.period)?;
+    movement_amount(row.amount)?;
+    if row.direction.as_deref() == Some("inbound") && row.amount <= 0.0 {
+        return Err("入库来源金额必须大于零".into());
+    }
+    if !row.quantity.is_finite()
+        || row.quantity <= 0.0
+        || !row.unit_cost.is_finite()
+        || row.unit_cost < 0.0
+        || row.direction.as_deref() != Some(movement_direction(&row.movement_type)?)
+    {
+        return Err("库存来源数量、成本或方向无效，请先核对原始记录".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn get_inventory_movements(
     company_id: String,
@@ -177,12 +220,38 @@ pub async fn get_inventory_stock_balances(
     through_period: String,
     db: State<'_, Database>,
 ) -> Result<Vec<InventoryStockBalance>, String> {
+    let mut transaction = db.pool().begin().await.map_err(|error| error.to_string())?;
+    let rows = stock_balances_on_connection(&company_id, &through_period, &mut transaction).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(rows)
+}
+
+async fn stock_balances_on_connection(
+    company_id: &str,
+    through_period: &str,
+    connection: &mut SqliteConnection,
+) -> Result<Vec<InventoryStockBalance>, String> {
+    validate_date(&format!("{through_period}-01"), through_period)?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_periods WHERE company_id=? AND printf('%04d-%02d',period_year,period_month)=?")
+        .bind(company_id).bind(through_period).fetch_one(&mut *connection).await.map_err(|error| error.to_string())?;
+    if exists != 1 {
+        return Err("库存查询账期不存在或不属于当前账套".into());
+    }
+    let sources: Vec<InventoryMovement> = sqlx::query_as("SELECT * FROM inventory_movements WHERE company_id=? AND period<=? AND status IN ('已核验','已生成凭证')")
+        .bind(company_id).bind(through_period).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    for row in sources {
+        validate_stored_movement(&row)?;
+    }
     sqlx::query_as(
         r#"SELECT
+            m.company_id, ? AS through_period, m.warehouse_id,
             i.id AS inventory_item_id,
             i.item_code,
             i.item_name,
-            m.warehouse,
+            COALESCE(w.warehouse_name, m.warehouse) AS warehouse,
             i.unit,
             SUM(CASE WHEN m.direction = 'inbound' THEN m.quantity ELSE -m.quantity END) AS quantity,
             ROUND(SUM(CASE WHEN m.direction = 'inbound' THEN m.amount ELSE -m.amount END), 2) AS amount,
@@ -197,16 +266,19 @@ pub async fn get_inventory_stock_balances(
             i.safety_stock
         FROM inventory_movements m
         JOIN inventory_items i ON i.id = m.inventory_item_id AND i.company_id = m.company_id
+        LEFT JOIN inventory_warehouses w ON w.id = m.warehouse_id AND w.company_id = m.company_id
         WHERE m.company_id = ?
           AND m.period <= ?
           AND m.status IN ('已核验', '已生成凭证')
           AND m.direction IN ('inbound', 'outbound')
-        GROUP BY i.id, i.item_code, i.item_name, m.warehouse, i.unit, i.safety_stock
+        GROUP BY i.id, i.item_code, i.item_name, m.warehouse_id,
+                 CASE WHEN m.warehouse_id IS NULL THEN m.warehouse ELSE '' END, i.unit, i.safety_stock
         ORDER BY i.item_code, m.warehouse"#,
     )
+    .bind(through_period)
     .bind(company_id)
     .bind(through_period)
-    .fetch_all(db.pool())
+    .fetch_all(connection)
     .await
     .map_err(|error| format!("查询库存余额失败: {error}"))
 }
@@ -216,45 +288,7 @@ pub async fn create_inventory_movement(
     input: CreateInventoryMovementInput,
     db: State<'_, Database>,
 ) -> Result<InventoryMovement, String> {
-    if input.company_id.trim().is_empty() || input.period.trim().is_empty() {
-        return Err("账套和账期不能为空".into());
-    }
-    let direction = validate_movement_input(
-        &input.movement_date,
-        &input.bill_no,
-        &input.movement_type,
-        &input.inventory_item_id,
-        &input.warehouse_id,
-        input.quantity,
-        input.amount,
-    )?;
-    let (inventory_name, unit, valuation_method, _, _, item_status) =
-        inventory_item_for_movement(&db, &input.company_id, &input.inventory_item_id).await?;
-    let warehouse =
-        inventory_warehouse_for_movement(&db, &input.company_id, &input.warehouse_id).await?;
-    if item_status != "启用" {
-        return Err("停用的存货档案不能登记出入库单".into());
-    }
-    if valuation_method != "移动加权" {
-        return Err("当前仅支持移动加权计价，请先修正存货档案".into());
-    }
-    ensure_period_label_open(db.pool(), &input.company_id, &input.period, "新增出入库单").await?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let amount = if direction == "inbound" {
-        round_money(input.amount)
-    } else {
-        0.0
-    };
-    sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, warehouse_id, counterparty, unit, quantity, amount, inventory_item_id, direction, unit_cost, source_document, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '待确认')")
-        .bind(&id).bind(&input.company_id).bind(input.period.trim()).bind(input.movement_date.trim()).bind(input.bill_no.trim()).bind(input.movement_type.trim()).bind(inventory_name).bind(warehouse).bind(input.warehouse_id.trim())
-        .bind(input.counterparty.as_deref().map(str::trim).filter(|value| !value.is_empty())).bind(unit).bind(input.quantity).bind(amount).bind(input.inventory_item_id.trim()).bind(direction).bind(input.source_document.as_deref().map(str::trim).filter(|value| !value.is_empty()))
-        .execute(db.pool()).await.map_err(|error| format!("新增出入库单失败: {error}"))?;
-    sqlx::query_as("SELECT * FROM inventory_movements WHERE id = ? AND company_id = ?")
-        .bind(id)
-        .bind(&input.company_id)
-        .fetch_one(db.pool())
-        .await
-        .map_err(|error| format!("查询新增出入库单失败: {error}"))
+    save_movement_record(input, None, db.inner()).await
 }
 
 #[tauri::command]
@@ -262,9 +296,32 @@ pub async fn update_inventory_movement(
     input: UpdateInventoryMovementInput,
     db: State<'_, Database>,
 ) -> Result<InventoryMovement, String> {
-    if input.id.trim().is_empty() {
-        return Err("出入库单标识不能为空".into());
-    }
+    let id = input.id;
+    save_movement_record(
+        CreateInventoryMovementInput {
+            company_id: input.company_id,
+            period: String::new(),
+            movement_date: input.movement_date,
+            bill_no: input.bill_no,
+            movement_type: input.movement_type,
+            inventory_item_id: input.inventory_item_id,
+            warehouse_id: input.warehouse_id,
+            counterparty: input.counterparty,
+            quantity: input.quantity,
+            amount: input.amount,
+            source_document: input.source_document,
+        },
+        Some(id),
+        db.inner(),
+    )
+    .await
+}
+
+async fn save_movement_record(
+    input: CreateInventoryMovementInput,
+    id: Option<String>,
+    db: &Database,
+) -> Result<InventoryMovement, String> {
     let direction = validate_movement_input(
         &input.movement_date,
         &input.bill_no,
@@ -274,40 +331,89 @@ pub async fn update_inventory_movement(
         input.quantity,
         input.amount,
     )?;
-    let (inventory_name, unit, valuation_method, _, _, item_status) =
-        inventory_item_for_movement(&db, &input.company_id, &input.inventory_item_id).await?;
-    let warehouse =
-        inventory_warehouse_for_movement(&db, &input.company_id, &input.warehouse_id).await?;
-    if item_status != "启用" || valuation_method != "移动加权" {
+    if !matches!(
+        input.movement_type.as_str(),
+        "采购入库" | "销售出库" | "其他入库" | "其他出库"
+    ) {
+        return Err("请选择支持的出入库业务类型".into());
+    }
+    movement_amount(input.amount)?;
+    if direction == "outbound" && input.amount != 0.0 {
+        return Err("出库金额由核验计价，不能手工指定".into());
+    }
+    let mut transaction = db.pool().begin().await.map_err(|error| error.to_string())?;
+    let period = if let Some(id) = &id {
+        let (period, status): (String, String) = sqlx::query_as(
+            "SELECT period,status FROM inventory_movements WHERE id=? AND company_id=?",
+        )
+        .bind(id)
+        .bind(&input.company_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("未找到当前账套的出入库单")?;
+        if status != "待确认" {
+            return Err("已核验或已生成凭证的单据不可修改".into());
+        }
+        period
+    } else {
+        input.period.trim().to_string()
+    };
+    validate_date(&input.movement_date, &period)?;
+    ensure_period_label_open_on_connection(
+        &mut transaction,
+        &input.company_id,
+        &period,
+        "保存出入库单",
+    )
+    .await?;
+    let (name, unit, method, _, _, status) = inventory_item_for_movement(
+        &mut transaction,
+        &input.company_id,
+        &input.inventory_item_id,
+    )
+    .await?;
+    if status != "启用" || method != "移动加权" {
         return Err("只能选择启用且采用移动加权计价的存货档案".into());
     }
-    let period: String = sqlx::query_scalar(
-        "SELECT period FROM inventory_movements WHERE id = ? AND company_id = ?",
-    )
-    .bind(&input.id)
-    .bind(&input.company_id)
-    .fetch_optional(db.pool())
-    .await
-    .map_err(|error| format!("查询出入库单账期失败: {error}"))?
-    .ok_or_else(|| "未找到当前账套的出入库单".to_string())?;
-    ensure_period_label_open(db.pool(), &input.company_id, &period, "修改出入库单").await?;
-    let amount = if direction == "inbound" {
-        round_money(input.amount)
+    let warehouse =
+        inventory_warehouse_for_movement(&mut transaction, &input.company_id, &input.warehouse_id)
+            .await?;
+    let editing = id.is_some();
+    let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let counterparty = input
+        .counterparty
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let source = input
+        .source_document
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if editing {
+        let affected = sqlx::query("UPDATE inventory_movements SET movement_date=?,bill_no=?,movement_type=?,inventory_name=?,unit=?,inventory_item_id=?,warehouse=?,warehouse_id=?,counterparty=?,quantity=?,amount=?,direction=?,unit_cost=0,confirmed_at=NULL,source_document=?,updated_at=datetime('now') WHERE id=? AND company_id=? AND status='待确认'")
+            .bind(&input.movement_date).bind(input.bill_no.trim()).bind(&input.movement_type).bind(&name).bind(&unit).bind(&input.inventory_item_id).bind(&warehouse).bind(&input.warehouse_id).bind(counterparty).bind(input.quantity).bind(input.amount).bind(direction).bind(source).bind(&id).bind(&input.company_id)
+            .execute(&mut *transaction).await.map_err(|error| format!("更新出入库单失败: {error}"))?;
+        if affected.rows_affected() != 1 {
+            return Err("出入库单已变更，请刷新重试".into());
+        }
     } else {
-        0.0
-    };
-    let affected = sqlx::query("UPDATE inventory_movements SET movement_date = ?, bill_no = ?, movement_type = ?, inventory_name = ?, inventory_item_id = ?, direction = ?, warehouse = ?, warehouse_id = ?, counterparty = ?, unit = ?, quantity = ?, amount = ?, unit_cost = 0, source_document = ?, updated_at = datetime('now') WHERE id = ? AND company_id = ? AND status = '待确认'")
-        .bind(input.movement_date.trim()).bind(input.bill_no.trim()).bind(input.movement_type.trim()).bind(inventory_name).bind(input.inventory_item_id.trim()).bind(direction).bind(warehouse).bind(input.warehouse_id.trim()).bind(input.counterparty.as_deref().map(str::trim).filter(|value| !value.is_empty())).bind(unit).bind(input.quantity).bind(amount).bind(input.source_document.as_deref().map(str::trim).filter(|value| !value.is_empty())).bind(&input.id).bind(&input.company_id)
-        .execute(db.pool()).await.map_err(|error| format!("更新出入库单失败: {error}"))?;
-    if affected.rows_affected() == 0 {
-        return Err("未找到可编辑的出入库单，已核验或已生成凭证的单据不可修改".into());
+        sqlx::query("INSERT INTO inventory_movements (id,company_id,period,movement_date,bill_no,movement_type,inventory_name,unit,inventory_item_id,warehouse,warehouse_id,counterparty,quantity,amount,direction,unit_cost,source_document,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,'待确认')")
+            .bind(&id).bind(&input.company_id).bind(&period).bind(&input.movement_date).bind(input.bill_no.trim()).bind(&input.movement_type).bind(&name).bind(&unit).bind(&input.inventory_item_id).bind(&warehouse).bind(&input.warehouse_id).bind(counterparty).bind(input.quantity).bind(input.amount).bind(direction).bind(source)
+            .execute(&mut *transaction).await.map_err(|error| format!("新增出入库单失败: {error}"))?;
     }
-    sqlx::query_as("SELECT * FROM inventory_movements WHERE id = ? AND company_id = ?")
-        .bind(&input.id)
+    let row = sqlx::query_as("SELECT * FROM inventory_movements WHERE id=? AND company_id=?")
+        .bind(&id)
         .bind(&input.company_id)
-        .fetch_one(db.pool())
+        .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| format!("查询更新出入库单失败: {error}"))
+        .map_err(|error| format!("读取出入库单失败: {error}"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(row)
 }
 
 #[tauri::command]
@@ -327,11 +433,12 @@ async fn confirm_inventory_movement_for_company(
     actor: &str,
     db: &Database,
 ) -> Result<InventoryMovement, String> {
+    let mut transaction = db.pool().begin().await.map_err(|error| error.to_string())?;
     let movement: InventoryMovement =
         sqlx::query_as("SELECT * FROM inventory_movements WHERE id = ? AND company_id = ?")
             .bind(&id)
             .bind(&company_id)
-            .fetch_optional(db.pool())
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(|error| format!("查询出入库单失败: {error}"))?
             .ok_or_else(|| "未找到当前账套的出入库单".to_string())?;
@@ -341,13 +448,14 @@ async fn confirm_inventory_movement_for_company(
     if movement.status != "待确认" {
         return Err("当前出入库单状态不允许核验".into());
     }
+    validate_stored_movement(&movement)?;
     let inventory_item_id = movement
         .inventory_item_id
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "旧出入库单未关联存货档案，请先编辑补齐后再核验".to_string())?;
     let (_, _, valuation_method, _, _, item_status) =
-        inventory_item_for_movement(db, &company_id, inventory_item_id).await?;
+        inventory_item_for_movement(&mut transaction, &company_id, inventory_item_id).await?;
     if item_status != "启用" || valuation_method != "移动加权" {
         return Err("只能核验启用且采用移动加权计价的存货".into());
     }
@@ -355,9 +463,24 @@ async fn confirm_inventory_movement_for_company(
         .direction
         .as_deref()
         .ok_or_else(|| "出入库方向缺失，请先编辑单据".to_string())?;
-    ensure_period_label_open(db.pool(), &company_id, &movement.period, "核验出入库单").await?;
-
-    let mut transaction = db.pool().begin().await.map_err(|error| error.to_string())?;
+    validate_date(&movement.movement_date, &movement.period)?;
+    movement_amount(movement.amount)?;
+    if movement_direction(&movement.movement_type)? != direction {
+        return Err("出入库类型与方向不一致，请编辑修正".into());
+    }
+    let warehouse_id = movement
+        .warehouse_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or("旧出入库单未关联仓库，请先编辑补齐后再核验")?;
+    inventory_warehouse_for_movement(&mut transaction, &company_id, warehouse_id).await?;
+    ensure_period_label_open_on_connection(
+        &mut transaction,
+        &company_id,
+        &movement.period,
+        "核验出入库单",
+    )
+    .await?;
     let locked = sqlx::query("UPDATE inventory_movements SET status = '核验中' WHERE id = ? AND company_id = ? AND status = '待确认'")
         .bind(&id)
         .bind(&company_id)
@@ -369,7 +492,7 @@ async fn confirm_inventory_movement_for_company(
     }
     let later_confirmed: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM inventory_movements
-           WHERE company_id = ? AND inventory_item_id = ? AND warehouse = ?
+           WHERE company_id = ? AND inventory_item_id = ? AND warehouse_id = ?
              AND status IN ('已核验', '已生成凭证')
              AND (
                  movement_date > ? OR
@@ -380,7 +503,7 @@ async fn confirm_inventory_movement_for_company(
     )
     .bind(&company_id)
     .bind(inventory_item_id)
-    .bind(&movement.warehouse)
+    .bind(warehouse_id)
     .bind(&movement.movement_date)
     .bind(&movement.movement_date)
     .bind(&movement.created_at)
@@ -394,12 +517,17 @@ async fn confirm_inventory_movement_for_company(
             "存在日期更晚的已核验出入库单，请按业务日期顺序核验，避免改写后续移动加权成本".into(),
         );
     }
+    let prior: Vec<InventoryMovement> = sqlx::query_as("SELECT * FROM inventory_movements WHERE company_id=? AND inventory_item_id=? AND warehouse_id=? AND status IN ('已核验','已生成凭证')")
+        .bind(&company_id).bind(inventory_item_id).bind(warehouse_id).fetch_all(&mut *transaction).await.map_err(|error| error.to_string())?;
+    for source in prior {
+        validate_stored_movement(&source)?;
+    }
     let (balance_quantity, balance_amount): (f64, f64) = sqlx::query_as(
         r#"SELECT
             CAST(COALESCE(SUM(CASE WHEN direction = 'inbound' THEN quantity ELSE -quantity END), 0) AS REAL),
             CAST(COALESCE(SUM(CASE WHEN direction = 'inbound' THEN amount ELSE -amount END), 0) AS REAL)
            FROM inventory_movements
-           WHERE company_id = ? AND inventory_item_id = ? AND warehouse = ?
+           WHERE company_id = ? AND inventory_item_id = ? AND warehouse_id = ?
              AND status IN ('已核验', '已生成凭证')
              AND (
                  movement_date < ? OR
@@ -410,7 +538,7 @@ async fn confirm_inventory_movement_for_company(
     )
     .bind(&company_id)
     .bind(inventory_item_id)
-    .bind(&movement.warehouse)
+    .bind(warehouse_id)
     .bind(&movement.movement_date)
     .bind(&movement.movement_date)
     .bind(&movement.created_at)
@@ -426,6 +554,13 @@ async fn confirm_inventory_movement_for_company(
         balance_quantity,
         balance_amount,
     )?;
+    if !valuation.unit_cost.is_finite()
+        || !valuation.ending_quantity.is_finite()
+        || !valuation.ending_amount.is_finite()
+    {
+        return Err("库存计价超出计算范围".into());
+    }
+    movement_amount(valuation.amount)?;
     sqlx::query("UPDATE inventory_movements SET amount = ?, unit_cost = ?, status = '已核验', confirmed_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND company_id = ? AND status = '核验中'")
         .bind(valuation.amount)
         .bind(valuation.unit_cost)
@@ -443,16 +578,18 @@ async fn confirm_inventory_movement_for_company(
         .execute(&mut *transaction)
         .await
         .map_err(|error| format!("写入库存核验审计日志失败: {error}"))?;
+    let record =
+        sqlx::query_as("SELECT * FROM inventory_movements WHERE id = ? AND company_id = ?")
+            .bind(id)
+            .bind(company_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| format!("查询已核验出入库单失败: {error}"))?;
     transaction
         .commit()
         .await
         .map_err(|error| error.to_string())?;
-    sqlx::query_as("SELECT * FROM inventory_movements WHERE id = ? AND company_id = ?")
-        .bind(id)
-        .bind(company_id)
-        .fetch_one(db.pool())
-        .await
-        .map_err(|error| format!("查询已核验出入库单失败: {error}"))
+    Ok(record)
 }
 
 #[tauri::command]
@@ -473,16 +610,21 @@ async fn create_cost_carryover_from_inventory_movement_for_company(
     actor: &str,
     db: &Database,
 ) -> Result<CostCarryoverRecord, String> {
+    let mut transaction = db.pool().begin().await.map_err(|error| error.to_string())?;
     let movement: InventoryMovement =
         sqlx::query_as("SELECT * FROM inventory_movements WHERE id = ? AND company_id = ?")
             .bind(&id)
             .bind(&company_id)
-            .fetch_optional(db.pool())
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(|error| format!("查询出库单失败: {error}"))?
             .ok_or_else(|| "未找到当前账套的出库单".to_string())?;
+    validate_stored_movement(&movement)?;
     if movement.direction.as_deref() != Some("outbound") {
         return Err("只有出库单可以生成成本结转".into());
+    }
+    if !matches!(movement.movement_type.as_str(), "销售出库" | "其他出库") {
+        return Err("盘亏等专用库存调整不能重复生成成本结转".into());
     }
     if movement.status != "已核验" && movement.status != "已生成凭证" {
         return Err("出库单尚未核验，不能生成成本结转".into());
@@ -490,13 +632,22 @@ async fn create_cost_carryover_from_inventory_movement_for_company(
     if movement.amount <= 0.0 {
         return Err("出库计价金额无效，不能生成成本结转".into());
     }
+    movement_amount(movement.amount)?;
+    validate_date(&movement.movement_date, &movement.period)?;
+    ensure_period_label_open_on_connection(
+        &mut transaction,
+        &company_id,
+        &movement.period,
+        "生成成本结转",
+    )
+    .await?;
     if let Some(existing) = sqlx::query_as(
         "SELECT * FROM cost_carryover_records WHERE company_id = ? AND period = ? AND source_bill_no = ? ORDER BY created_at DESC LIMIT 1",
     )
     .bind(&company_id)
     .bind(&movement.period)
     .bind(&movement.bill_no)
-    .fetch_optional(db.pool())
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| format!("检查成本结转记录失败: {error}"))?
     {
@@ -507,8 +658,7 @@ async fn create_cost_carryover_from_inventory_movement_for_company(
         .as_deref()
         .ok_or_else(|| "出库单未关联存货档案".to_string())?;
     let (_, _, valuation_method, inventory_subject, cost_subject, _) =
-        inventory_item_for_movement(db, &company_id, inventory_item_id).await?;
-    ensure_period_label_open(db.pool(), &company_id, &movement.period, "生成成本结转").await?;
+        inventory_item_for_movement(&mut transaction, &company_id, inventory_item_id).await?;
     let carryover_id = uuid::Uuid::new_v4().to_string();
     let batch_no = format!(
         "CB-{}-{}",
@@ -519,20 +669,6 @@ async fn create_cost_carryover_from_inventory_movement_for_company(
         .source_document
         .as_deref()
         .unwrap_or(&movement.bill_no);
-    let mut transaction = db.pool().begin().await.map_err(|error| error.to_string())?;
-    if let Some(existing) = sqlx::query_as(
-        "SELECT * FROM cost_carryover_records WHERE company_id = ? AND period = ? AND source_bill_no = ? ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(&company_id)
-    .bind(&movement.period)
-    .bind(&movement.bill_no)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|error| format!("锁定成本结转来源失败: {error}"))?
-    {
-        transaction.rollback().await.map_err(|error| error.to_string())?;
-        return Ok(existing);
-    }
     sqlx::query("INSERT INTO cost_carryover_records (id, company_id, period, batch_no, carryover_date, valuation_method, source_bill_no, inventory_name, debit_subject, credit_subject, cost_amount, difference_amount, voucher_no, status, source_document) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, '待确认', ?)")
         .bind(&carryover_id)
         .bind(&company_id)
@@ -574,16 +710,11 @@ async fn create_cost_carryover_from_inventory_movement_for_company(
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_data_dir() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "accounting-inventory-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
+            "accounting-inventory-test-{}",
+            uuid::Uuid::new_v4()
         ))
     }
 
@@ -626,6 +757,206 @@ mod tests {
         assert!(error.contains("期初库存确认流程"));
     }
 
+    async fn identity_fixture() -> (Database, PathBuf) {
+        let path = test_data_dir();
+        let db = Database::new(path.clone()).await.unwrap();
+        for sql in [
+            "INSERT INTO companies (id,code,name) VALUES ('c','C','仓库隔离测试')",
+            "INSERT INTO accounting_periods (id,company_id,period_year,period_month,start_date,end_date,status) VALUES ('p','c',2026,5,'2026-05-01','2026-05-31','open')",
+            "INSERT INTO inventory_items (id,company_id,item_code,item_name,unit,valuation_method,inventory_subject,cost_subject,status) VALUES ('i','c','I','商品','件','移动加权','INV','COGS','启用')",
+            "INSERT INTO inventory_warehouses (id,company_id,warehouse_code,warehouse_name) VALUES ('w1','c','W1','改名后的仓库'),('w2','c','W2','主仓')",
+            "INSERT INTO inventory_movements (id,company_id,period,movement_date,bill_no,movement_type,inventory_name,warehouse,warehouse_id,unit,quantity,amount,inventory_item_id,direction,status,created_at) VALUES ('in1','c','2026-05','2026-05-01','IN1','采购入库','商品','主仓','w1','件',10,100,'i','inbound','已核验','2026-05-01'),('in2','c','2026-05','2026-05-01','IN2','采购入库','商品','主仓','w2','件',10,1000,'i','inbound','已核验','2026-05-01'),('out1','c','2026-05','2026-05-02','OUT1','销售出库','商品','主仓','w1','件',5,0,'i','outbound','待确认','2026-05-02')",
+        ] { sqlx::query(sql).execute(db.pool()).await.unwrap(); }
+        (db, path)
+    }
+
+    #[tokio::test]
+    async fn warehouse_identity_prevents_reused_name_from_mixing_valuation() {
+        let (db, path) = identity_fixture().await;
+        let row =
+            confirm_inventory_movement_for_company("out1".into(), "c".into(), "实际会计", &db)
+                .await
+                .unwrap();
+        assert_eq!(
+            row.amount, 50.0,
+            "old warehouse costs must not include the new owner of its name"
+        );
+        assert_eq!(row.unit_cost, 10.0);
+        let mut connection = db.pool().acquire().await.unwrap();
+        let balances = stock_balances_on_connection("c", "2026-05", &mut connection)
+            .await
+            .unwrap();
+        assert_eq!(balances.len(), 2);
+        let old_warehouse = balances
+            .iter()
+            .find(|row| row.warehouse_id.as_deref() == Some("w1"))
+            .unwrap();
+        assert_eq!((old_warehouse.quantity, old_warehouse.amount), (5.0, 50.0));
+        assert_eq!(old_warehouse.warehouse, "改名后的仓库");
+        assert_eq!(old_warehouse.company_id, "c");
+        assert_eq!(old_warehouse.through_period, "2026-05");
+        drop(connection);
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove warehouse fixture");
+    }
+
+    #[tokio::test]
+    async fn confirmation_requires_explicit_warehouse_and_real_period_date() {
+        let (db, path) = identity_fixture().await;
+        sqlx::query("UPDATE inventory_movements SET warehouse_id=NULL WHERE id='out1'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(
+            confirm_inventory_movement_for_company("out1".into(), "c".into(), "实际会计", &db)
+                .await
+                .is_err(),
+            "missing warehouse must not use a matching name"
+        );
+        sqlx::query("UPDATE inventory_movements SET warehouse_id='w1',movement_date='2026-04-31' WHERE id='out1'").execute(db.pool()).await.unwrap();
+        assert!(
+            confirm_inventory_movement_for_company("out1".into(), "c".into(), "实际会计", &db)
+                .await
+                .is_err(),
+            "invalid or foreign month must not post stock"
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove warehouse fixture");
+    }
+
+    #[tokio::test]
+    async fn confirmation_failed_response_readback_rolls_back_stock_and_audit() {
+        let (db, path) = identity_fixture().await;
+        sqlx::query("CREATE TRIGGER corrupt_confirmed_response AFTER UPDATE OF status ON inventory_movements WHEN NEW.id='out1' AND NEW.status='已核验' BEGIN UPDATE inventory_movements SET unit_cost='invalid' WHERE id=NEW.id; END").execute(db.pool()).await.unwrap();
+        assert!(
+            confirm_inventory_movement_for_company("out1".into(), "c".into(), "实际会计", &db)
+                .await
+                .is_err()
+        );
+        let row: (String, String) =
+            sqlx::query_as("SELECT status,inventory_name FROM inventory_movements WHERE id='out1'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(row, ("待确认".into(), "商品".into()));
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM operation_audit_logs WHERE action='核验出入库单'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove warehouse fixture");
+    }
+
+    #[tokio::test]
+    async fn confirmation_rejects_damaged_prior_stock_instead_of_treating_it_as_zero() {
+        let (db, path) = identity_fixture().await;
+        sqlx::query("UPDATE inventory_movements SET quantity=-10 WHERE id='in1'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE inventory_movements SET movement_type='采购入库',direction='inbound',quantity=20,amount=200 WHERE id='out1'").execute(db.pool()).await.unwrap();
+        assert!(
+            confirm_inventory_movement_for_company("out1".into(), "c".into(), "实际会计", &db)
+                .await
+                .is_err(),
+            "damaged prior quantities must block confirmation"
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove warehouse fixture");
+    }
+
+    fn new_input() -> CreateInventoryMovementInput {
+        CreateInventoryMovementInput {
+            company_id: "c".into(),
+            period: "2026-05".into(),
+            movement_date: "2026-05-10".into(),
+            bill_no: "NEW".into(),
+            movement_type: "采购入库".into(),
+            inventory_item_id: "i".into(),
+            warehouse_id: "w1".into(),
+            counterparty: Some("原往来方".into()),
+            quantity: 2.5,
+            amount: 0.29,
+            source_document: Some("人工来源".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn carryover_rechecks_damaged_confirmed_source_before_creating_cost() {
+        let (db, path) = identity_fixture().await;
+        sqlx::query("UPDATE inventory_movements SET status='已核验',amount=50,unit_cost=10,quantity=0 WHERE id='out1'").execute(db.pool()).await.unwrap();
+        assert!(create_cost_carryover_from_inventory_movement_for_company(
+            "out1".into(),
+            "c".into(),
+            "实际会计",
+            &db
+        )
+        .await
+        .is_err());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cost_carryover_records")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove warehouse fixture");
+    }
+
+    #[tokio::test]
+    async fn movement_registration_validates_money_calendar_and_rollback_on_failed_readback() {
+        let (db, path) = identity_fixture().await;
+        for bad in ["2026-04-31", "2026-06-01"] {
+            let mut input = new_input();
+            input.movement_date = bad.into();
+            assert!(save_movement_record(input, None, &db).await.is_err());
+        }
+        let mut input = new_input();
+        input.amount = 1.001;
+        assert!(save_movement_record(input, None, &db).await.is_err());
+        let row = save_movement_record(new_input(), None, &db).await.unwrap();
+        assert_eq!(row.amount, 0.29);
+        assert_eq!(row.warehouse_id.as_deref(), Some("w1"));
+        sqlx::query("CREATE TRIGGER corrupt_movement_update AFTER UPDATE ON inventory_movements WHEN NEW.bill_no='NEW' BEGIN UPDATE inventory_movements SET unit_cost='invalid' WHERE id=NEW.id; END").execute(db.pool()).await.unwrap();
+        let mut input = new_input();
+        input.quantity = 99.0;
+        assert!(save_movement_record(input, Some(row.id.clone()), &db)
+            .await
+            .is_err());
+        let quantity: f64 =
+            sqlx::query_scalar("SELECT quantity FROM inventory_movements WHERE id=?")
+                .bind(&row.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(quantity, 2.5);
+        sqlx::query("DROP TRIGGER corrupt_movement_update")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER corrupt_movement_insert AFTER INSERT ON inventory_movements WHEN NEW.bill_no='NEW2' BEGIN UPDATE inventory_movements SET unit_cost='invalid' WHERE id=NEW.id; END").execute(db.pool()).await.unwrap();
+        let mut input = new_input();
+        input.bill_no = "NEW2".into();
+        assert!(save_movement_record(input, None, &db).await.is_err());
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM inventory_movements WHERE bill_no='NEW2'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("UPDATE accounting_periods SET status='closed' WHERE id='p'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(save_movement_record(new_input(), Some(row.id), &db)
+            .await
+            .is_err());
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove warehouse fixture");
+    }
+
     #[tokio::test]
     async fn confirmation_persists_weighted_cost_and_rejects_negative_stock() {
         let data_dir = test_data_dir();
@@ -646,7 +977,8 @@ mod tests {
             .execute(db.pool())
             .await
             .expect("insert item");
-        sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, unit, quantity, amount, inventory_item_id, direction, unit_cost, status, created_at) VALUES ('movement-in', 'company-1', '2026-05', '2026-05-01', 'RK001', '采购入库', '测试商品', '主仓', '件', 10, 123.45, 'item-1', 'inbound', 0, '待确认', '2026-05-01 09:00:00')")
+        sqlx::query("INSERT INTO inventory_warehouses (id,company_id,warehouse_code,warehouse_name) VALUES ('warehouse-1','company-1','WH1','主仓')").execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, warehouse_id, unit, quantity, amount, inventory_item_id, direction, unit_cost, status, created_at) VALUES ('movement-in', 'company-1', '2026-05', '2026-05-01', 'RK001', '采购入库', '测试商品', '主仓', 'warehouse-1', '件', 10, 123.45, 'item-1', 'inbound', 0, '待确认', '2026-05-01 09:00:00')")
             .execute(db.pool())
             .await
             .expect("insert inbound");
@@ -661,7 +993,7 @@ mod tests {
         assert_eq!(inbound.status, "已核验");
         assert_eq!(inbound.unit_cost, 12.345);
 
-        sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, unit, quantity, amount, inventory_item_id, direction, unit_cost, status, created_at) VALUES ('movement-out', 'company-1', '2026-05', '2026-05-02', 'CK001', '销售出库', '测试商品', '主仓', '件', 4, 0, 'item-1', 'outbound', 0, '待确认', '2026-05-02 09:00:00')")
+        sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, warehouse_id, unit, quantity, amount, inventory_item_id, direction, unit_cost, status, created_at) VALUES ('movement-out', 'company-1', '2026-05', '2026-05-02', 'CK001', '销售出库', '测试商品', '主仓', 'warehouse-1', '件', 4, 0, 'item-1', 'outbound', 0, '待确认', '2026-05-02 09:00:00')")
             .execute(db.pool())
             .await
             .expect("insert outbound");
@@ -697,6 +1029,14 @@ mod tests {
         .await
         .expect("reuse existing source-backed cost carryover");
         assert_eq!(repeated.id, carryover.id);
+        let voucher_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vouchers")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            voucher_count, 0,
+            "inventory confirmation and cost draft must not post a financial voucher"
+        );
         let carryover_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM cost_carryover_records WHERE company_id = 'company-1' AND source_bill_no = 'CK001'",
         )
@@ -717,7 +1057,7 @@ mod tests {
             .iter()
             .any(|(action, operator)| action == "生成成本结转" && operator == "测试会计"));
 
-        sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, unit, quantity, amount, inventory_item_id, direction, unit_cost, status, created_at) VALUES ('movement-overdraw', 'company-1', '2026-05', '2026-05-03', 'CK002', '销售出库', '测试商品', '主仓', '件', 7, 0, 'item-1', 'outbound', 0, '待确认', '2026-05-03 09:00:00')")
+        sqlx::query("INSERT INTO inventory_movements (id, company_id, period, movement_date, bill_no, movement_type, inventory_name, warehouse, warehouse_id, unit, quantity, amount, inventory_item_id, direction, unit_cost, status, created_at) VALUES ('movement-overdraw', 'company-1', '2026-05', '2026-05-03', 'CK002', '销售出库', '测试商品', '主仓', 'warehouse-1', '件', 7, 0, 'item-1', 'outbound', 0, '待确认', '2026-05-03 09:00:00')")
             .execute(db.pool())
             .await
             .expect("insert overdraw");

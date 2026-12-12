@@ -79,7 +79,7 @@ test("inventory persistence and UI expose an auditable valuation chain", () => {
     "src/pages/operations/InventoryMovementWorkspace.tsx",
   );
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /audited_inventory_valuation/);
   assert.match(database, /inventory_item_id/);
   assert.match(database, /valuation_method/);
@@ -99,5 +99,5 @@ test("inventory persistence and UI expose an auditable valuation chain", () => {
   assert.doesNotMatch(api, /createCostCarryoverRecord/);
   assert.match(movementWorkspace, /inventoryItemApi\.getInventoryItems/);
   assert.match(movementWorkspace, /inventoryItemId/);
-  assert.match(movementWorkspace, /核验\s*<\/button>/);
+  assert.match(movementWorkspace, /inventoryMovementApi\.confirmInventoryMovement/);
 });

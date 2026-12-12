@@ -145,3 +145,18 @@ test("inventory BOM graph rejects indirect component cycles", () => {
     /不能形成循环引用/,
   );
 });
+
+test('inventory BOM cycles include all enabled versions of every other parent', () => {
+  assert.throws(() => validateInventoryBomGraph([
+    { id: 'a1', parentItemId: 'A', status: '启用', lines: [{ componentItemId: 'B' }] },
+    { id: 'a2', parentItemId: 'A', status: '启用', lines: [{ componentItemId: 'C' }] },
+    { id: 'd1', parentItemId: 'D', status: '启用', lines: [{ componentItemId: 'A' }] },
+  ], { id: 'b1', parentItemId: 'B', status: '启用', lines: [{ componentItemId: 'D' }] }), /循环引用/)
+})
+
+test('inventory BOM dates must be real calendar dates and disabled sheets may retain disabled items', () => {
+  const draft = { bomCode: 'B', bomName: '结构', version: '1', parentItemId: 'finished', effectiveDate: '2026-02-30', expirationDate: '', status: '启用', lines: [{ componentItemId: 'component-a', quantity: '1', lossRate: '0' }] }
+  assert.throws(() => normalizeInventoryBomDraft(draft, items), /日期/)
+  const result = normalizeInventoryBomDraft({ ...draft, effectiveDate: '2026-02-28', status: '停用' }, items.map(row => ({ ...row, status: '停用' })))
+  assert.equal(result.status, '停用')
+})

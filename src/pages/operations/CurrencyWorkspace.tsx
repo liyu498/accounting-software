@@ -1,840 +1,122 @@
-import {
-  Calculator,
-  CheckCheck,
-  CircleDollarSign,
-  FilePlus2,
-  Pencil,
-  RefreshCw,
-  Search,
-  Trash2,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { useCompanyStore } from "../../stores/companyStore";
-import {
-  useCurrencyStore,
-  type Currency,
-  type ExchangeAdjustmentItem,
-} from "../../stores/currencyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { Calculator, Eye, FilePenLine, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { documentButton as button, documentInput as input, documentCell as baseCell } from '../../components/operations/DocumentWorkspaceParts'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { closingRateInput, currencySettingsInput, persistClosingRatePreview, persistCurrencyDefinitionPreview, readClosingRates, readCurrencySettings, validateClosingReceipt, validateCurrencyReceipt } from '../../lib/currencySettingsWorkflow.js'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { useAuthStore } from '../../stores/authStore'
+import { useCompanyStore } from '../../stores/companyStore'
+import type { Currency } from '../../stores/currencyStore'
+import { usePeriodStore } from '../../stores/periodStore'
+import { CurrencyValuationWorkspace } from './CurrencyValuationWorkspace'
+import { CurrencyAttributionWorkspace } from './CurrencyAttributionWorkspace'
+import { CurrencyRevaluationWorkspace } from './CurrencyRevaluationWorkspace'
 
-type CurrencyDraft = {
-  code: string;
-  name: string;
-  exchangeRate: string;
-  isBase: boolean;
-};
-const storageKey = "accounting-preview-currencies-v1";
+type References = { voucher_entries:number; template_entries:number; closing_rates:number; opening_allocations:number; external_rows:number }
+type Usage = { currency_id:string; references:References|null; error:string|null }
+type Bundle = { currencies:Currency[]; usage:Usage[] }
+type Rate = { id:string; company_id:string; period_id:string; currency_id:string; exchange_rate:number; rate_date:string; source:string; version:number; created_at:string; updated_at:string; updated_by:string }
+type Draft = { code:string; name:string; rate:string; isBase:boolean; currencyId:string; rateDate:string; source:string }
+type Editor = { kind:'currency'|'rate'; currency:Currency|null; original:Currency|Rate|null; draft:Draft; changed:boolean }
+type Selection = { kind:'currency'|'rate'; currency:Currency; rate?:Rate }
+type Log = { id:string; company_id:string; module_name:string; action:string; object_ref:string; operator:string; created_at:string; detail:string|null }
+const empty:Bundle={currencies:[],usage:[]}, cell=baseCell+' [overflow-wrap:anywhere]', muted='text-slate-600 dark:text-slate-400', border='border-slate-200 dark:border-[#26303d]'
+const icon=button+' w-8 px-0', formatRate=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits:8,useGrouping:false})
+const total=(usage?:Usage)=>usage?.references?Object.values(usage.references).reduce((a,b)=>a+b,0):null
+const time=(value:string)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value||'未记录':date.toLocaleString('zh-CN',{hour12:false})}
 
-function isCurrency(value: unknown): value is Currency {
-  const item = value as Partial<Currency>;
-  return Boolean(
-    item &&
-    typeof item.id === "string" &&
-    typeof item.company_id === "string" &&
-    typeof item.code === "string" &&
-    typeof item.name === "string" &&
-    Number.isFinite(item.exchange_rate) &&
-    (item.is_base === 0 || item.is_base === 1),
-  );
-}
-function loadPreviewCurrencies(): Currency[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(storageKey) || "null",
-    ) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isCurrency) : [];
-  } catch {
-    return [];
+function CurrencyCatalogWorkspace() {
+  const [params,setParams]=useSearchParams(), closing=params.get('view')==='closing'
+  const companyId=useCompanyStore(state=>state.selectedCompanyId), company=useCompanyStore(state=>state.companies.find(row=>row.id===state.selectedCompanyId))
+  const periodId=usePeriodStore(state=>state.currentPeriodId), period=usePeriodStore(state=>state.periods.find(row=>row.id===state.currentPeriodId&&row.company_id===companyId))
+  const actor=useAuthStore(state=>state.user?.realName||state.user?.username||'本机预览')
+  const scope=(companyId||'')+'\0'+(periodId||'')+'\0'+closing, options={storage:isTauri?undefined:localStorage}
+  const state=useScopedCollection<Bundle>(scope,async()=>[await readCurrencySettings(companyId,invoke,options)],Boolean(companyId)), bundle=state.rows[0]||empty
+  const quotes=useScopedCollection<Rate>(scope,()=>readClosingRates(companyId,period,invoke,{...options,currencies:bundle.currencies}),closing&&state.ready&&Boolean(period))
+  const [keyword,setKeyword]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(1),[size,setSize]=useState(20)
+  const [editor,setEditor]=useState<Editor|null>(null),[view,setView]=useState<Selection|null>(null),[removing,setRemoving]=useState<Selection|null>(null),[ack,setAck]=useState(false)
+  const [saving,setSaving]=useState(false),[uncertain,setUncertain]=useState(false),[formError,setFormError]=useState(''),[notice,setNotice]=useState<string|null>(null),[rules,setRules]=useState(false),[calculating,setCalculating]=useState(false)
+  const logs=useScopedCollection<Log>(scope+'\0rules',async()=>{
+    if(!isTauri)return []
+    const rows=await invoke<Log[]>('get_operation_audit_logs',{companyId,moduleName:'币种汇率',limit:100})
+    if(!Array.isArray(rows)||rows.some(row=>row.company_id!==companyId||row.module_name!=='币种汇率'))throw new Error('日志不属于当前账套或模块')
+    return rows
+  },rules&&Boolean(companyId))
+  useEffect(()=>{setEditor(null);setView(null);setRemoving(null);setSaving(false);setUncertain(false);setRules(false);setFormError('');setNotice(null);setKeyword('');setFilter('all');setPage(1);setCalculating(false)},[scope])
+  const usage=(currency:Currency)=>bundle.usage.find(row=>row.currency_id===currency.id)
+  const quote=(currency:Currency)=>quotes.rows.find(row=>row.currency_id===currency.id)
+  const ready=state.ready&&(!closing||quotes.ready), writable=ready&&!saving&&!uncertain&&Boolean(company)&&company?.is_active!==0&&!company?.is_deleted&&(!closing||period?.status==='open')
+  const term=keyword.trim().toLowerCase()
+  const filtered=bundle.currencies.filter(row=>(!closing||row.is_base===0)&&(!term||[row.code,row.name,quote(row)?.source].join(' ').toLowerCase().includes(term))&&(filter==='all'||(closing?(filter==='registered'?Boolean(quote(row)):!quote(row)):(filter==='base'?row.is_base===1:row.is_base===0))))
+  const paged=paginateOperationalRows(filtered,page,size)
+  const headers=closing?['币种编码','币种名称','适用期末','期末汇率','汇率来源日期','汇率来源','版本','登记人','更新时间']:['币种编码','币种名称','核算类型','默认交易汇率','引用核对']
+  const exportRows = filtered.map(row=>{const rate=quote(row);return closing?[row.code,row.name,period?.end_date||'',rate?.exchange_rate??'',rate?.rate_date||'',rate?.source||'',rate?.version??'',rate?.updated_by||'',rate?.updated_at||'']:[row.code,row.name,row.is_base===1?'本位币':'外币',row.exchange_rate,total(usage(row))??'待核对']})
+  const refresh=async()=>{const stamp=state.captureScope();setEditor(null);setRemoving(null);setView(null);setFormError('');await state.refresh();if(state.isCurrent(stamp)){if(closing)await quotes.refresh();setUncertain(false)}}
+  const openCurrency=(row:Currency|null)=>{if(!writable)return;setFormError('');setEditor({kind:'currency',currency:row,original:row?structuredClone(row):null,changed:false,draft:{code:row?.code||(bundle.currencies.length?'':'CNY'),name:row?.name||(bundle.currencies.length?'':'人民币'),rate:String(row?.exchange_rate??1),isBase:row?row.is_base===1:!bundle.currencies.length,currencyId:'',rateDate:'',source:''}})}
+  const openRate=(row:Currency)=>{if(!writable)return;const original=quote(row);setFormError('');setEditor({kind:'rate',currency:structuredClone(row),original:original?structuredClone(original):null,changed:false,draft:{code:'',name:'',isBase:false,currencyId:row.id,rate:original?String(original.exchange_rate):'',rateDate:original?.rate_date||period?.end_date||'',source:original?.source||''}})}
+  const change=(key:keyof Draft,value:string|boolean)=>setEditor(current=>current?{...current,changed:true,draft:{...current.draft,[key]:value}}:current)
+  const closeEditor=()=>{if(!saving&&(!editor?.changed||window.confirm('放弃尚未保存的修改？')))setEditor(null)}
+  const beginRemove=(row:Selection)=>{if(!writable)return;setRemoving(structuredClone(row));setAck(false);setFormError('')}
+  const apply=async(event?:FormEvent)=>{
+    event?.preventDefault();if(!writable||!companyId||!editor&&!removing||removing&&!ack)return
+    const stamp=state.captureScope();setSaving(true);setFormError('')
+    try {
+      if(editor?.kind==='currency') {
+        const original=editor.original as Currency|null, input=currencySettingsInput(editor.draft,companyId,bundle.currencies,original)
+        const saved=isTauri?await invoke<Currency>(original?'update_currency':'create_currency',{input:{...input,...(original?{id:original.id}:{})}}):persistCurrencyDefinitionPreview(localStorage,input,original)
+        validateCurrencyReceipt({...input,...(original?{id:original.id}:{})},saved)
+      } else if(editor?.kind==='rate') {
+        const original=editor.original as Rate|null, input=closingRateInput(editor.draft,companyId,period,bundle.currencies,original)
+        const saved=isTauri?await invoke<Rate>('save_currency_closing_rate',{input}):persistClosingRatePreview(localStorage,input,original,{period,actor})
+        validateClosingReceipt(input,saved,original)
+      } else if(removing?.kind==='currency') {
+        if(isTauri)await invoke('delete_currency',{id:removing.currency.id,companyId,expectedCurrency:removing.currency})
+        else persistCurrencyDefinitionPreview(localStorage,removing.currency,removing.currency,{remove:true})
+      } else if(removing?.rate) {
+        if(isTauri)await invoke('delete_currency_closing_rate',{companyId,expectedRate:removing.rate,expectedCurrency:removing.currency,expectedBaseCurrency:bundle.currencies.find(row=>row.is_base===1)})
+        else {const input=closingRateInput({currencyId:removing.currency.id,rate:String(removing.rate.exchange_rate),rateDate:removing.rate.rate_date,source:removing.rate.source},companyId,period,bundle.currencies,removing.rate);persistClosingRatePreview(localStorage,input,removing.rate,{period,actor,remove:true})}
+      }
+      if(!state.isCurrent(stamp))return
+      setEditor(null);setRemoving(null);setNotice(removing?'已删除。':'已保存。');await state.refresh();if(closing&&state.isCurrent(stamp))await quotes.refresh()
+    } catch(error) {if(state.isCurrent(stamp)){setFormError(String(error));if((error as Error).name==='CurrencyReceiptError')setUncertain(true)}}
+    finally {if(state.isCurrent(stamp))setSaving(false)}
   }
-}
-function savePreviewCurrencies(records: Currency[]) {
-  if (typeof window !== "undefined")
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(records));
-    } catch {
-      /* Storage failure does not block the active browser preview. */
-    }
-}
-function inputClass() {
-  return "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
-}
-function rate(value: number) {
-  return new Intl.NumberFormat("zh-CN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 8,
-  }).format(value);
-}
-
-export function CurrencyWorkspace() {
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const currencies = useCurrencyStore((state) => state.currencies);
-  const isLoading = useCurrencyStore((state) => state.isLoading);
-  const error = useCurrencyStore((state) => state.error);
-  const fetchCurrencies = useCurrencyStore((state) => state.fetchCurrencies);
-  const createCurrency = useCurrencyStore((state) => state.createCurrency);
-  const updateCurrency = useCurrencyStore((state) => state.updateCurrency);
-  const deleteCurrency = useCurrencyStore((state) => state.deleteCurrency);
-  const calculateExchangeAdjustment = useCurrencyStore(
-    (state) => state.calculateExchangeAdjustment,
-  );
-  const [previewRecords, setPreviewRecords] = useState<Currency[]>([]);
-  const [keyword, setKeyword] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editorOpen, setEditorOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<CurrencyDraft>({
-    code: "",
-    name: "",
-    exchangeRate: "1",
-    isBase: false,
-  });
-  const [saving, setSaving] = useState(false);
-  const [adjustments, setAdjustments] = useState<
-    ExchangeAdjustmentItem[] | null
-  >(null);
-  const [calculating, setCalculating] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  const refresh = useCallback(async () => {
-    if (!companyId) {
-      setPreviewRecords([]);
-      return;
-    }
-    if (isTauri) {
-      await fetchCurrencies(companyId);
-      return;
-    }
-    setPreviewRecords(
-      loadPreviewCurrencies()
-        .filter((item) => item.company_id === companyId)
-        .sort(
-          (left, right) =>
-            right.is_base - left.is_base || left.code.localeCompare(right.code),
-        ),
-    );
-  }, [companyId, fetchCurrencies]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const records = isTauri ? currencies : previewRecords;
-  const term = keyword.trim().toLowerCase();
-  const filteredRecords = useMemo(
-    () =>
-      records.filter(
-        (item) =>
-          !term ||
-          [item.code, item.name, item.is_base === 1 ? "本位币" : "外币"]
-            .join(" ")
-            .toLowerCase()
-            .includes(term),
-      ),
-    [records, term],
-  );
-  const currencyPage = useMemo(
-    () => paginateOperationalRows(filteredRecords, page, pageSize),
-    [filteredRecords, page, pageSize],
-  );
-  const exportHeaders = [
-    "币别编码",
-    "币别名称",
-    "币别类型",
-    "记账汇率",
-    "期末调汇",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRecords.map((item) => [
-        item.code,
-        item.name,
-        item.is_base === 1 ? "本位币" : "外币",
-        rate(item.exchange_rate),
-        item.is_base === 1 ? "不参与" : "需按账期复核",
-      ]),
-    [filteredRecords],
-  );
-  const baseCurrency = records.find((item) => item.is_base === 1) || null;
-  const foreignCurrencies = records.filter((item) => item.is_base !== 1);
-
-  const closeEditor = () => {
-    setEditorOpen(false);
-    setEditingId(null);
-    setSaving(false);
-  };
-  const openEditor = (currency?: Currency) => {
-    setEditingId(currency?.id || null);
-    setDraft(
-      currency
-        ? {
-            code: currency.code,
-            name: currency.name,
-            exchangeRate: String(currency.exchange_rate),
-            isBase: currency.is_base === 1,
-          }
-        : {
-            code: "",
-            name: "",
-            exchangeRate: "1",
-            isBase: records.length === 0,
-          },
-    );
-    setEditorOpen(true);
-  };
-
-  const saveCurrency = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId) return;
-    const code = draft.code.trim().toUpperCase();
-    const name = draft.name.trim();
-    const exchangeRate = draft.isBase ? 1 : Number(draft.exchangeRate);
-    if (!/^[A-Z]{3,12}$/.test(code)) {
-      setNotice("币别编码应为 3 至 12 位大写字母。");
-      return;
-    }
-    if (!name) {
-      setNotice("币别名称不能为空。");
-      return;
-    }
-    if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
-      setNotice("记账汇率必须大于 0。");
-      return;
-    }
-    if (records.some((item) => item.id !== editingId && item.code === code)) {
-      setNotice(`币别编码 ${code} 已存在。`);
-      return;
-    }
-    setSaving(true);
-    try {
-      if (!isTauri) {
-        const currency: Currency = {
-          id: editingId || `preview-currency-${crypto.randomUUID()}`,
-          company_id: companyId,
-          code,
-          name,
-          exchange_rate: exchangeRate,
-          is_base: draft.isBase ? 1 : 0,
-        };
-        const all = loadPreviewCurrencies();
-        const next = all.map((item) =>
-          item.company_id === companyId && draft.isBase
-            ? { ...item, is_base: 0 }
-            : item,
-        );
-        savePreviewCurrencies(
-          editingId
-            ? next.map((item) => (item.id === editingId ? currency : item))
-            : [...next, currency],
-        );
-        await refresh();
-      } else if (editingId)
-        await updateCurrency({
-          id: editingId,
-          company_id: companyId,
-          code,
-          name,
-          exchange_rate: exchangeRate,
-          is_base: draft.isBase ? 1 : 0,
-        });
-      else
-        await createCurrency({
-          company_id: companyId,
-          code,
-          name,
-          exchange_rate: exchangeRate,
-          is_base: draft.isBase ? 1 : 0,
-        });
-      setAdjustments(null);
-      setNotice(
-        draft.isBase
-          ? `${code} 已设为本位币，其他币别已改为外币核算。`
-          : `币别 ${code} 已保存，期末调汇前请复核汇率来源。`,
-      );
-      closeEditor();
-    } catch (saveError) {
-      setNotice(`保存币别失败：${String(saveError)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const removeCurrency = async (currency: Currency) => {
-    if (currency.is_base === 1) {
-      setNotice("本位币不能删除；请先设置其他币别为本位币并完成汇兑复核。");
-      return;
-    }
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `确认删除币别 ${currency.code} 吗？历史外币分录不会随之修改。`,
-      )
-    )
-      return;
-    try {
-      if (!isTauri) {
-        savePreviewCurrencies(
-          loadPreviewCurrencies().filter((item) => item.id !== currency.id),
-        );
-        await refresh();
-      } else await deleteCurrency(currency.id, companyId || "");
-      setAdjustments(null);
-      setNotice(`币别 ${currency.code} 已删除。`);
-    } catch (removeError) {
-      setNotice(`删除币别失败：${String(removeError)}`);
-    }
-  };
-
-  const calculate = async () => {
-    if (!companyId || !currentPeriodId) {
-      setNotice("请先在顶部选择开放账期，再执行期末调汇计算。");
-      return;
-    }
-    if (!isTauri) {
-      setNotice(
-        "浏览器预览只维护币别和汇率配置，不伪造期末调汇分录或计算结果。",
-      );
-      return;
-    }
-    setCalculating(true);
-    try {
-      const result = await calculateExchangeAdjustment(
-        companyId,
-        currentPeriodId,
-      );
-      setAdjustments(result);
-      setNotice(
-        result.length
-          ? `已计算 ${result.length} 条汇兑调整候选，生成凭证前仍需人工复核。`
-          : "当前账期没有需要调整的外币余额。",
-      );
-    } catch (calculateError) {
-      setNotice(`计算期末调汇失败：${String(calculateError)}`);
-    } finally {
-      setCalculating(false);
-    }
-  };
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-        data-operational-export-root
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <CircleDollarSign className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">币别管理</h1>
-            </div>
-            <p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">
-              维护当前账套的本位币、外币记账汇率和期末调汇入口。汇率来源、调整分录和过账均需人工复核。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="币别清单"
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => void calculate()}
-              disabled={!companyId || calculating}
-              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-            >
-              <Calculator className="h-3.5 w-3.5" />
-              {calculating ? "正在计算" : "期末调汇"}
-            </button>
-            <button
-              type="button"
-              onClick={() => openEditor()}
-              disabled={!companyId}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <FilePlus2 className="h-3.5 w-3.5" />
-              新增币别
-            </button>
-          </div>
-        </header>
-        {!companyId && <EmptyState message="请选择账套后查看或维护币别。" />}
-        {companyId && (
-          <>
-            <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
-              <Metric
-                icon={CheckCheck}
-                label="本位币"
-                value={baseCurrency ? baseCurrency.code : "未设置"}
-                tone="text-emerald-600 dark:text-emerald-400"
-              />
-              <Metric
-                icon={CircleDollarSign}
-                label="外币"
-                value={`${foreignCurrencies.length} 种`}
-              />
-              <Metric
-                icon={Calculator}
-                label="本期调汇"
-                value={
-                  adjustments === null ? "未计算" : `${adjustments.length} 条`
-                }
-                tone="text-sky-700 dark:text-sky-300"
-              />
-            </div>
-            <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-[minmax(0,1fr)_18rem]">
-              <p className="self-center text-xs text-slate-500 dark:text-slate-400">
-                本位币固定按 1.00000000 计价；更换本位币会影响后续外币折算口径。
-              </p>
-              <label className="relative block">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-                <input
-                  value={keyword}
-                  onChange={(event) => {
-                    setKeyword(event.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="搜索币别编码、名称或状态"
-                  className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-                />
-              </label>
-            </div>
-            {notice && <Notice value={notice} />}
-            {error && (
-              <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
-                读取币别失败：{error}
-              </div>
-            )}
-            {isTauri && isLoading ? (
-              <EmptyState message="正在读取币别配置..." />
-            ) : (
-              <CurrencyList
-                items={currencyPage.rows}
-                onEdit={openEditor}
-                onDelete={removeCurrency}
-              />
-            )}
-            <OperationalPagination
-              page={currencyPage}
-              onPageChange={setPage}
-              onPageSizeChange={(nextPageSize) => {
-                setPageSize(nextPageSize);
-                setPage(1);
-              }}
-            />
-            {adjustments !== null && <AdjustmentList items={adjustments} />}
-          </>
-        )}
-      </section>
-      {editorOpen && (
-        <CurrencyEditor
-          draft={draft}
-          saving={saving}
-          editing={Boolean(editingId)}
-          onChange={setDraft}
-          onClose={closeEditor}
-          onSubmit={saveCurrency}
-        />
-      )}
-    </main>
-  );
+  const calculate=async()=>{if(!isTauri||!companyId||!periodId||!ready)return;const stamp=state.captureScope();setCalculating(true);try{await invoke('calculate_exchange_adjustment',{companyId,periodId});if(state.isCurrent(stamp))setNotice('核对完成。')}catch(error){if(state.isCurrent(stamp))setNotice(String(error))}finally{if(state.isCurrent(stamp))setCalculating(false)}}
+  const actions=(currency:Currency)=>{const rate=quote(currency),checked=usage(currency),identityLocked=currency.is_base===1||!checked?.references||Boolean(total(checked));return <div className="flex flex-wrap justify-end gap-1"><button type="button" className={icon} title="查看原定义" aria-label={(closing?'查看期末汇率 ':'查看币种 ')+currency.code} onClick={()=>setView({kind:closing?'rate':'currency',currency,rate})}><Eye className="h-4 w-4"/></button><button type="button" className={icon} title={closing?(rate?'修改期末汇率':'登记期末汇率'):'编辑币种'} aria-label={(closing?(rate?'修改期末汇率 ':'登记期末汇率 '):'编辑币种 ')+currency.code} disabled={!writable} onClick={()=>closing?openRate(currency):openCurrency(currency)}><FilePenLine className="h-4 w-4"/></button><button type="button" className={icon} title={closing?'删除期末汇率':currency.is_base===1?'本位币不能删除':'删除币种'} aria-label={(closing?'删除期末汇率 ':'删除币种 ')+currency.code} disabled={!writable||(closing?!rate:identityLocked)} onClick={()=>beginRemove({kind:closing?'rate':'currency',currency,rate})}><Trash2 className="h-4 w-4"/></button></div>}
+  const selectedUsage=view?usage(view.currency):undefined
+  const detail:[string,string][] = !view?[]:view.kind==='currency'?[['币种编码',view.currency.code],['币种名称',view.currency.name],['核算类型',view.currency.is_base===1?'本位币':'外币'],['默认交易汇率',formatRate(view.currency.exchange_rate)],['币种标识',view.currency.id],...(selectedUsage?.references?Object.entries(selectedUsage.references).map(([key,value])=>[({voucher_entries:'凭证及调整归属引用',template_entries:'模板分录引用',closing_rates:'期末汇率登记',opening_allocations:'外币期初引用',external_rows:'外部采集记录'} as Record<string,string>)[key],String(value)] as [string,string]):[['引用核对',selectedUsage?.error||'未读取'] as [string,string]])]:[['币种',view.currency.code+' · '+view.currency.name],['适用期末',period?.end_date||'未选择账期'],['登记状态',view.rate?'已登记':'未登记'],...(view.rate?[['期末汇率',formatRate(view.rate.exchange_rate)],['汇率来源日期',view.rate.rate_date],['汇率来源',view.rate.source],['版本',String(view.rate.version)],['登记人',view.rate.updated_by],['更新时间',time(view.rate.updated_at)],['汇率标识',view.rate.id]] as [string,string][]:[])]
+  return <section className="min-h-full min-w-0 bg-white p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100" data-operational-export-root>
+    <header className={'flex flex-wrap items-start justify-between gap-3 border-b pb-3 '+border}><div className="min-w-0"><h1 className="text-base font-semibold">币种与汇率</h1><p className={'mt-1 break-words text-xs '+muted}>{company?.name||'未选择账套'}{closing&&period?' · '+period.end_date+' · '+(period.status==='open'?'开放账期':'已结账'):''}</p></div><div className="flex min-w-0 flex-wrap gap-2"><OperationalExportActions sourceResource="bank" title={closing?'期末汇率台账':'币种目录'} companyName={company?.name} periodLabel={closing?period?.end_date:undefined} exportHeaders={headers} exportRows={exportRows} exportColumnFormats={{'默认交易汇率':'0.########','期末汇率':'0.########','版本':'0','引用核对':'0'}} disabled={!ready} onNotice={setNotice}/><button type="button" className={icon} title="刷新" aria-label="刷新币种与汇率" disabled={saving} onClick={()=>void refresh()}><RefreshCw className="h-4 w-4"/></button><button type="button" className={button} onClick={()=>setRules(true)}><SlidersHorizontal className="h-4 w-4"/>规则与日志</button>{!closing&&<button type="button" className={button+' bg-blue-700 text-white'} disabled={!writable} onClick={()=>openCurrency(null)}><Plus className="h-4 w-4"/>新增币种</button>}{closing&&isTauri&&<button type="button" className={button} disabled={!ready||calculating} onClick={()=>void calculate()}><Calculator className="h-4 w-4"/>调汇核对</button>}</div></header>
+    <nav aria-label="币种汇率视图" className={'flex flex-wrap gap-1 border-b py-3 '+border}>{[['catalog','币种目录'],['closing','期末汇率']].map(([key,label])=><button type="button" key={key} aria-pressed={closing===(key==='closing')} className={button+(closing===(key==='closing')?' border-blue-600 bg-blue-50 text-blue-800 dark:bg-[#1e2936] dark:text-blue-300':'')} onClick={()=>setParams(key==='closing'?{view:'closing'}:{})}>{label}</button>)}<Link className={button} to="/settings/currencies?view=monetary">项目口径</Link><Link className={button} to="/settings/currencies?view=valuation">累计余额</Link><Link className={button} to="/settings/currencies?view=attributions">调整归属</Link><Link className={button} to="/settings/currencies?view=revaluation">期末调汇</Link></nav>
+    {notice&&<p role="status" className={'border-b py-3 text-xs [overflow-wrap:anywhere] '+border}>{notice}</p>}
+    {!companyId&&<p className="py-6 text-sm">请选择账套。</p>}
+    {state.error&&<p role="alert" className="py-3 text-sm text-red-700 dark:text-red-300">{state.error}</p>}
+    {closing&&!period&&<p role="alert" className="py-3 text-sm">请选择当前账套的账期。</p>}
+    {closing&&quotes.error&&<p role="alert" className="py-3 text-sm text-red-700 dark:text-red-300">{quotes.error}</p>}
+    {(state.loading||closing&&quotes.loading)&&<p role="status" className={'py-6 text-sm '+muted}>读取币种与汇率…</p>}
+    {ready&&<><div className={'flex min-w-0 flex-wrap items-end gap-3 border-b py-3 '+border}><label className="relative min-w-0 flex-1"><span className="sr-only">搜索币种</span><Search className="pointer-events-none absolute left-2 top-2.5 h-4 w-4 text-slate-500"/><input type="search" aria-label="搜索币种" className={input+' pl-8'} value={keyword} onChange={event=>{setKeyword(event.target.value);setPage(1)}} placeholder="币种编码 / 名称"/></label><label className="grid min-w-0 max-w-full gap-1 text-xs">{closing?'登记状态':'核算类型'}<select className={input} value={filter} onChange={event=>{setFilter(event.target.value);setPage(1)}}><option value="all">全部</option>{closing?<><option value="pending">未登记</option><option value="registered">已登记</option></>:<><option value="base">本位币</option><option value="foreign">外币</option></>}</select></label></div>
+      <div className="hidden min-w-0 lg:block"><table className="w-full table-fixed text-left text-xs"><colgroup><col className="w-[12%]"/><col className="w-[22%]"/><col className="w-[13%]"/><col className="w-[17%]"/><col className="w-[22%]"/><col className="w-[14%]"/></colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{(closing?['币种编码','币种名称','期末汇率','来源日期 / 版本','汇率来源','操作']:['币种编码','币种名称','核算类型','默认交易汇率','引用核对','操作']).map(label=><th key={label} className={cell+' font-semibold'}>{label}</th>)}</tr></thead><tbody>{paged.rows.map(row=>{const rate=quote(row),count=total(usage(row));return <tr key={row.id}><td className={cell+' font-mono'}>{row.code}</td><td className={cell}>{row.name}</td>{closing?<><td className={cell+' font-mono'}>{rate?formatRate(rate.exchange_rate):'未登记'}</td><td className={cell}>{rate?<>{rate.rate_date}<span className={'mt-1 block '+muted}>版本 {rate.version}</span></>:'—'}</td><td className={cell}>{rate?.source||'—'}</td></>:<><td className={cell}>{row.is_base===1?'本位币':'外币'}</td><td className={cell+' font-mono'}>{formatRate(row.exchange_rate)}</td><td className={cell}>{count===null?<span title={usage(row)?.error||''}>待核对</span>:count+' 处引用'}</td></>}<td className={cell}>{actions(row)}</td></tr>})}</tbody></table></div>
+      <div className={'divide-y lg:hidden '+border}>{paged.rows.map(row=>{const rate=quote(row),count=total(usage(row));return <article key={row.id} className="min-w-0 py-3"><div className="flex min-w-0 items-start justify-between gap-2"><div className="min-w-0"><p className="break-all font-mono text-sm">{row.code}</p><p className="mt-1 break-words text-sm">{row.name}</p></div>{actions(row)}</div><dl className="mt-3 grid min-w-0 grid-cols-2 gap-3 text-xs">{(closing?[['期末汇率',rate?formatRate(rate.exchange_rate):'未登记'],['来源日期',rate?.rate_date||'—'],['来源',rate?.source||'—'],['版本',rate?String(rate.version):'—']]:[['核算类型',row.is_base===1?'本位币':'外币'],['默认交易汇率',formatRate(row.exchange_rate)],['引用核对',count===null?'待核对':count+' 处引用']]).map(([label,value])=><div key={label} className="min-w-0"><dt className={muted}>{label}</dt><dd className="mt-1 [overflow-wrap:anywhere]">{value}</dd></div>)}</dl></article>})}</div>
+      {!filtered.length&&<p className={'py-6 text-sm '+muted}>{keyword?'无匹配币种。':closing?'暂无外币币种。':'暂无币种定义。'}</p>}
+      <OperationalPagination page={paged} onPageChange={setPage} onPageSizeChange={value=>{setSize(value);setPage(1)}}/>
+    </>}
+    {view&&state.ready&&<DocumentDialog title={view.kind==='currency'?'币种原定义':'期末汇率原定义'} onClose={()=>setView(null)} width="max-w-3xl"><dl className="grid min-w-0 gap-4 p-4 text-sm sm:grid-cols-2">{detail.map(([label,value])=><div key={label} className="min-w-0"><dt className={'text-xs '+muted}>{label}</dt><dd className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{value}</dd></div>)}</dl></DocumentDialog>}
+    {(editor||removing)&&<DocumentDialog title={removing?(removing.kind==='currency'?'删除币种':'删除期末汇率'):editor?.kind==='currency'?(editor.original?'编辑币种':'新增币种'):(editor?.original?'修改期末汇率':'登记期末汇率')} onClose={removing?()=>{if(!saving)setRemoving(null)}:closeEditor} busy={saving} width="max-w-2xl"><form className="p-4" onSubmit={event=>void apply(event)}>
+      {removing?<><p className="break-words text-sm">{removing.currency.code} · {removing.currency.name}{removing.rate?' · '+period?.end_date+' · '+formatRate(removing.rate.exchange_rate):''}</p><label className="mt-4 flex items-start gap-2 text-sm"><input type="checkbox" checked={ack} onChange={event=>setAck(event.target.checked)} className="mt-1"/>确认删除上述定义</label></>:editor?.kind==='currency'?<div className="grid min-w-0 gap-3 sm:grid-cols-2"><label className="min-w-0 text-xs">币种编码<input required aria-label="币种编码" className={input} value={editor.draft.code} disabled={Boolean(editor.currency&&(editor.currency.is_base===1||!usage(editor.currency)?.references||total(usage(editor.currency))))} onChange={event=>change('code',event.target.value)}/></label><label className="min-w-0 text-xs">币种名称<input required aria-label="币种名称" maxLength={200} className={input} value={editor.draft.name} onChange={event=>change('name',event.target.value)}/></label><label className="min-w-0 text-xs">默认交易汇率<input required aria-label="默认交易汇率" type="number" step="0.00000001" min="0" max="1000000" disabled={editor.draft.isBase} className={input} value={editor.draft.rate} onChange={event=>change('rate',event.target.value)}/></label><div className="text-xs"><p className={muted}>核算类型</p><p className="mt-2">{editor.draft.isBase?'本位币':'外币'}</p></div></div>:editor&&<div className="grid min-w-0 gap-3 sm:grid-cols-2"><div className="min-w-0 text-sm [overflow-wrap:anywhere]">{editor.currency?.code} · {editor.currency?.name}</div><div className="text-sm">适用期末 {period?.end_date}</div><label className="min-w-0 text-xs">期末汇率<input required aria-label="期末汇率" type="number" step="0.00000001" min="0" max="1000000" className={input} value={editor.draft.rate} onChange={event=>change('rate',event.target.value)}/></label><label className="min-w-0 text-xs">汇率来源日期<input required aria-label="汇率来源日期" type="date" min={period?.start_date} max={period?.end_date} className={input} value={editor.draft.rateDate} onChange={event=>change('rateDate',event.target.value)}/></label><label className="min-w-0 text-xs sm:col-span-2">汇率来源<textarea required aria-label="汇率来源" maxLength={200} className={input+' min-h-20 py-2'} value={editor.draft.source} onChange={event=>change('source',event.target.value)}/></label></div>}
+      {editor?.currency&&editor.kind==='currency'&&usage(editor.currency)?.error&&<p role="alert" className="mt-3 text-xs text-red-700 dark:text-red-300">引用核对失败：{usage(editor.currency)?.error}</p>}
+      {formError&&<p role="alert" className="mt-3 text-sm text-red-700 [overflow-wrap:anywhere] dark:text-red-300">{formError}</p>}
+      <div className="mt-5 flex flex-wrap justify-end gap-2">{uncertain&&<button type="button" className={button} onClick={()=>void refresh()}><RefreshCw className="h-4 w-4"/>核对实际资料</button>}<button type="button" className={button} disabled={saving} onClick={removing?()=>setRemoving(null):closeEditor}>取消</button><button type="submit" className={button+' bg-blue-700 text-white'} disabled={!writable||Boolean(removing&&!ack)}>{saving?'保存中':removing?'确认删除':'保存定义'}</button></div>
+    </form></DocumentDialog>}
+    {rules&&<DocumentDialog title="规则与日志" onClose={()=>setRules(false)} width="max-w-4xl"><div className="p-4"><h2 className="text-sm font-semibold">核算规则</h2><ul className={'mt-2 list-disc space-y-2 pl-5 text-xs '+muted}><li>本位币身份变更须经独立迁移；已有引用的币种不能直接改码或删除。</li><li>默认交易汇率不改写历史凭证。期末汇率独立按账期登记，须有本账期内来源日期和来源。</li><li>已结账期间的期末汇率只读；缺失原币、期初或货币性项目配置不能确认调汇。</li></ul><h2 className="mt-5 text-sm font-semibold">操作日志</h2>{logs.loading?<p className={'mt-3 text-xs '+muted}>读取日志…</p>:logs.error?<p role="alert" className="mt-3 text-xs text-red-700 dark:text-red-300">{logs.error}</p>:!logs.rows.length?<p className={'mt-3 text-xs '+muted}>暂无操作记录。</p>:<ol className={'mt-2 divide-y '+border}>{logs.rows.map(row=><li key={row.id} className="min-w-0 py-3 text-xs"><div className="flex flex-wrap justify-between gap-2"><strong>{row.action}</strong><span className={muted}>{row.operator||'未记录'} · {time(row.created_at)}</span></div><p className={'mt-1 break-all '+muted}>{row.object_ref}</p><details className="mt-2"><summary className="cursor-pointer">原定义与保存结果</summary><pre className="mt-2 max-w-full whitespace-pre-wrap break-all">{row.detail||'未记录'}</pre></details></li>)}</ol>}</div></DocumentDialog>}
+  </section>
 }
 
-function CurrencyList({
-  items,
-  onEdit,
-  onDelete,
-}: {
-  items: Currency[];
-  onEdit: (item: Currency) => void;
-  onDelete: (item: Currency) => void;
-}) {
-  return (
-    <>
-      <div className="hidden lg:block">
-        <table className="w-full table-fixed text-left text-xs">
-          <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-            <tr>
-              <th className="w-[18%] px-3 py-3 font-medium">币别编码</th>
-              <th className="w-[24%] px-3 py-3 font-medium">币别名称</th>
-              <th className="w-[20%] px-3 py-3 font-medium">记账汇率</th>
-              <th className="w-[18%] px-3 py-3 font-medium">核算角色</th>
-              <th className="w-[20%] px-3 py-3 text-right font-medium">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {items.map((item) => (
-              <tr
-                key={item.id}
-                className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-              >
-                <td className="px-3 py-3 font-mono font-medium">{item.code}</td>
-                <td className="truncate px-3 py-3" title={item.name}>
-                  {item.name}
-                </td>
-                <td className="px-3 py-3 font-mono tabular-nums">
-                  {rate(item.exchange_rate)}
-                </td>
-                <td className="px-3 py-3">
-                  <span
-                    className={`inline-flex border px-2 py-0.5 ${item.is_base === 1 ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300" : "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}
-                  >
-                    {item.is_base === 1 ? "本位币" : "外币"}
-                  </span>
-                </td>
-                <td className="px-3 py-3">
-                  <ActionButtons
-                    onEdit={() => onEdit(item)}
-                    onDelete={() => onDelete(item)}
-                    deleteDisabled={item.is_base === 1}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-2 p-3 lg:hidden">
-        {items.map((item) => (
-          <article
-            key={item.id}
-            className="border border-slate-200 p-3 dark:border-slate-800"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="font-mono text-sm font-medium">{item.code}</p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {item.name}
-                </p>
-              </div>
-              <span className="border border-slate-300 px-2 py-0.5 text-xs dark:border-slate-700">
-                {item.is_base === 1 ? "本位币" : "外币"}
-              </span>
-            </div>
-            <div className="mt-3 flex items-center justify-between gap-3">
-              <span className="font-mono text-sm tabular-nums">
-                {rate(item.exchange_rate)}
-              </span>
-              <ActionButtons
-                onEdit={() => onEdit(item)}
-                onDelete={() => onDelete(item)}
-                deleteDisabled={item.is_base === 1}
-              />
-            </div>
-          </article>
-        ))}
-      </div>
-      {items.length === 0 && (
-        <EmptyState message="尚未配置币别。请先登记一个本位币，再新增外币及记账汇率。" />
-      )}
-    </>
-  );
-}
-function AdjustmentList({ items }: { items: ExchangeAdjustmentItem[] }) {
-  return (
-    <section className="border-t border-slate-200 dark:border-slate-800">
-      <header className="flex items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-        <Calculator className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-        <h2 className="text-sm font-semibold">期末调汇候选</h2>
-        <span className="text-xs text-slate-500 dark:text-slate-400">
-          仅供复核，不会自动生成凭证。
-        </span>
-      </header>
-      <div className="hidden lg:block">
-        <table className="w-full table-fixed text-left text-xs">
-          <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-            <tr>
-              <th className="w-[13%] px-3 py-3 font-medium">币别</th>
-              <th className="w-[22%] px-3 py-3 font-medium">科目</th>
-              <th className="w-[16%] px-3 py-3 font-medium">原账面余额</th>
-              <th className="w-[16%] px-3 py-3 font-medium">调整后余额</th>
-              <th className="w-[16%] px-3 py-3 font-medium">差额</th>
-              <th className="w-[17%] px-3 py-3 font-medium">方向</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {items.map((item) => (
-              <tr key={`${item.currency_code}-${item.account_code}`}>
-                <td className="px-3 py-3">
-                  {item.currency_code} {item.currency_name}
-                </td>
-                <td
-                  className="truncate px-3 py-3"
-                  title={`${item.account_code} ${item.account_name}`}
-                >
-                  {item.account_code} {item.account_name}
-                </td>
-                <td className="px-3 py-3 font-mono tabular-nums">
-                  {rate(item.original_balance)}
-                </td>
-                <td className="px-3 py-3 font-mono tabular-nums">
-                  {rate(item.adjusted_balance)}
-                </td>
-                <td className="px-3 py-3 font-mono tabular-nums">
-                  {rate(item.difference)}
-                </td>
-                <td className="px-3 py-3">{item.direction}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-2 p-3 lg:hidden">
-        {items.map((item) => (
-          <article
-            key={`${item.currency_code}-${item.account_code}`}
-            className="border border-slate-200 p-3 dark:border-slate-800"
-          >
-            <p className="text-sm font-medium">
-              {item.currency_code} · {item.account_code} {item.account_name}
-            </p>
-            <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-              <Info label="原余额" value={rate(item.original_balance)} />
-              <Info label="调整后" value={rate(item.adjusted_balance)} />
-              <Info label="差额" value={rate(item.difference)} />
-              <Info label="方向" value={item.direction} />
-            </div>
-          </article>
-        ))}
-      </div>
-      {items.length === 0 && (
-        <EmptyState message="当前账期没有可调整的外币余额。" />
-      )}
-    </section>
-  );
-}
-function ActionButtons({
-  onEdit,
-  onDelete,
-  deleteDisabled,
-}: {
-  onEdit: () => void;
-  onDelete: () => void;
-  deleteDisabled?: boolean;
-}) {
-  return (
-    <div className="flex justify-end gap-1">
-      <button
-        type="button"
-        aria-label="编辑"
-        onClick={onEdit}
-        className="inline-flex h-7 w-7 items-center justify-center border border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-      >
-        <Pencil className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        aria-label="删除"
-        disabled={deleteDisabled}
-        title={deleteDisabled ? "本位币不能删除" : "删除币别"}
-        onClick={onDelete}
-        className="inline-flex h-7 w-7 items-center justify-center border border-rose-300 text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30"
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  );
-}
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  icon: typeof CircleDollarSign;
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-        <span className="text-xs">{label}</span>
-        <Icon className="h-4 w-4" />
-      </div>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Notice({ value }: { value: string }) {
-  return (
-    <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-      {value}
-    </div>
-  );
-}
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p
-        className="mt-0.5 truncate text-slate-800 dark:text-slate-100"
-        title={value}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-function CurrencyEditor({
-  draft,
-  saving,
-  editing,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  draft: CurrencyDraft;
-  saving: boolean;
-  editing: boolean;
-  onChange: (
-    value: CurrencyDraft | ((current: CurrencyDraft) => CurrencyDraft),
-  ) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const className = inputClass();
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-0 sm:items-center sm:justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={editing ? "编辑币别" : "新增币别"}
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-lg"
-      >
-        <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <h2 className="text-base font-semibold">
-            {editing ? "编辑币别" : "新增币别"}
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            本位币汇率固定为 1；切换本位币前应先完成相关汇兑复核。
-          </p>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <Field label="币别编码 *">
-            <input
-              required
-              autoFocus
-              maxLength={12}
-              value={draft.code}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  code: event.target.value.toUpperCase(),
-                }))
-              }
-              placeholder="USD"
-              className={className}
-            />
-          </Field>
-          <Field label="币别名称 *">
-            <input
-              required
-              value={draft.name}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  name: event.target.value,
-                }))
-              }
-              placeholder="美元"
-              className={className}
-            />
-          </Field>
-          <Field label="记账汇率 *">
-            <input
-              required
-              type="number"
-              min="0.00000001"
-              step="0.00000001"
-              disabled={draft.isBase}
-              value={draft.isBase ? "1" : draft.exchangeRate}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  exchangeRate: event.target.value,
-                }))
-              }
-              className={className}
-            />
-          </Field>
-          <label className="flex items-end gap-2 pb-2 text-sm text-slate-700 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={draft.isBase}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  isBase: event.target.checked,
-                  exchangeRate: event.target.checked
-                    ? "1"
-                    : current.exchangeRate,
-                }))
-              }
-              className="h-4 w-4 accent-[#1f65a7]"
-            />
-            设为本位币
-          </label>
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {saving ? "正在保存" : editing ? "保存修改" : "创建币别"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
-}
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-      <span>{label}</span>
-      {children}
-    </label>
-  );
+export function CurrencyWorkspace(){
+  const [params]=useSearchParams()
+  return params.get('view')==='revaluation'?<CurrencyRevaluationWorkspace/>:params.get('view')==='attributions'?<CurrencyAttributionWorkspace/>:['monetary','valuation'].includes(params.get('view')||'')?<CurrencyValuationWorkspace/>:<CurrencyCatalogWorkspace/>
 }

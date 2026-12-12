@@ -1,8 +1,12 @@
+use super::{
+    auth::authenticated_actor,
+    currency_settings::{self, ClosingRate, CurrencySettings, SaveClosingRateInput},
+};
 use crate::db::{Database, DbPool};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Currency {
     pub id: String,
     pub company_id: String,
@@ -29,6 +33,7 @@ pub struct UpdateCurrencyInput {
     pub name: Option<String>,
     pub exchange_rate: Option<f64>,
     pub is_base: Option<i32>,
+    pub expected_currency: Option<Currency>,
 }
 
 #[tauri::command]
@@ -48,187 +53,111 @@ pub async fn get_currencies(
 #[tauri::command]
 pub async fn create_currency(
     input: CreateCurrencyInput,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<Currency, String> {
-    create_currency_record(input, db.pool()).await
+    let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    create_currency_record(input, db.pool(), &actor).await
 }
 
 async fn create_currency_record(
     input: CreateCurrencyInput,
     pool: &DbPool,
+    actor: &str,
 ) -> Result<Currency, String> {
-    if input.code.trim().is_empty() {
-        return Err("币别编码不能为空".to_string());
-    }
-    if input.exchange_rate <= 0.0 {
-        return Err("汇率必须大于0".to_string());
-    }
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to start currency transaction: {}", e))?;
-
-    // Check for duplicate code within company
-    let existing: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM currencies WHERE company_id = ? AND code = ?")
-            .bind(&input.company_id)
-            .bind(input.code.trim())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|e| format!("Database error: {}", e))?;
-
-    if existing.is_some() {
-        return Err(format!("币别编码 {} 已存在", input.code));
-    }
-
-    let id = uuid::Uuid::new_v4().to_string();
-    let is_base = input.is_base.unwrap_or(0);
-
-    // If setting as base, unset any existing base
-    if is_base == 1 {
-        sqlx::query("UPDATE currencies SET is_base = 0 WHERE company_id = ? AND is_base = 1")
-            .bind(&input.company_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|e| format!("Database error: {}", e))?;
-    }
-
-    sqlx::query(
-        "INSERT INTO currencies (id, company_id, code, name, exchange_rate, is_base) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(&input.company_id)
-    .bind(input.code.trim())
-    .bind(input.name.trim())
-    .bind(input.exchange_rate)
-    .bind(is_base)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| format!("Failed to create currency: {}", e))?;
-
-    let currency: Currency = sqlx::query_as("SELECT * FROM currencies WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|e| format!("Failed to fetch created currency: {}", e))?;
-
-    transaction
-        .commit()
-        .await
-        .map_err(|e| format!("Failed to commit currency transaction: {}", e))?;
-
-    Ok(currency)
+    currency_settings::save_definition(pool, None, input, None, actor).await
 }
 
 #[tauri::command]
 pub async fn update_currency(
     input: UpdateCurrencyInput,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<Currency, String> {
-    update_currency_record(input, db.pool()).await
+    let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    update_currency_record(input, db.pool(), &actor).await
 }
 
 async fn update_currency_record(
     input: UpdateCurrencyInput,
     pool: &DbPool,
+    actor: &str,
 ) -> Result<Currency, String> {
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to start currency transaction: {}", e))?;
-    let existing: Currency =
-        sqlx::query_as("SELECT * FROM currencies WHERE id = ? AND company_id = ?")
-            .bind(&input.id)
-            .bind(&input.company_id)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|e| format!("Currency not found: {}", e))?;
-
-    let code = input.code.unwrap_or(existing.code);
-    let name = input.name.unwrap_or(existing.name);
-    let exchange_rate = input.exchange_rate.unwrap_or(existing.exchange_rate);
-    let is_base = input.is_base.unwrap_or(existing.is_base);
-
-    if exchange_rate <= 0.0 {
-        return Err("汇率必须大于0".to_string());
-    }
-
-    // If setting as base, unset any existing base
-    if is_base == 1 && existing.is_base != 1 {
-        sqlx::query("UPDATE currencies SET is_base = 0 WHERE company_id = ? AND is_base = 1")
-            .bind(&input.company_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|e| format!("Database error: {}", e))?;
-    }
-
-    sqlx::query(
-        "UPDATE currencies SET code = ?, name = ?, exchange_rate = ?, is_base = ? WHERE id = ? AND company_id = ?",
-    )
-    .bind(&code)
-    .bind(&name)
-    .bind(exchange_rate)
-    .bind(is_base)
-    .bind(&input.id)
-    .bind(&input.company_id)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| format!("Failed to update currency: {}", e))?;
-
-    let currency: Currency = sqlx::query_as("SELECT * FROM currencies WHERE id = ?")
-        .bind(&input.id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|e| format!("Failed to fetch updated currency: {}", e))?;
-
-    transaction
-        .commit()
-        .await
-        .map_err(|e| format!("Failed to commit currency transaction: {}", e))?;
-
-    Ok(currency)
+    let expected = input
+        .expected_currency
+        .ok_or("缺少币种原定义，请先刷新核对")?;
+    let fields = CreateCurrencyInput {
+        company_id: input.company_id,
+        code: input.code.unwrap_or_else(|| expected.code.clone()),
+        name: input.name.unwrap_or_else(|| expected.name.clone()),
+        exchange_rate: input.exchange_rate.unwrap_or(expected.exchange_rate),
+        is_base: Some(input.is_base.unwrap_or(expected.is_base)),
+    };
+    currency_settings::save_definition(pool, Some(&input.id), fields, Some(&expected), actor).await
 }
 
 #[tauri::command]
 pub async fn delete_currency(
     id: String,
     company_id: String,
+    expected_currency: Option<Currency>,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<(), String> {
-    let existing: Currency =
-        sqlx::query_as("SELECT * FROM currencies WHERE id = ? AND company_id = ?")
-            .bind(&id)
-            .bind(&company_id)
-            .fetch_one(db.pool())
-            .await
-            .map_err(|e| format!("Currency not found: {}", e))?;
+    let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    currency_settings::remove_definition(
+        db.pool(),
+        &id,
+        &company_id,
+        &expected_currency.ok_or("缺少币种原定义，请先刷新核对")?,
+        &actor,
+    )
+    .await
+}
 
-    if existing.is_base == 1 {
-        return Err("不能删除本位币".to_string());
-    }
-
-    // Check if used in any voucher entries
-    let in_use: Option<(i32,)> =
-        sqlx::query_as("SELECT COUNT(*) FROM voucher_entries WHERE currency_id = ?")
-            .bind(&id)
-            .fetch_optional(db.pool())
-            .await
-            .map_err(|e| format!("Database error: {}", e))?;
-
-    if let Some((count,)) = in_use {
-        if count > 0 {
-            return Err(format!("该币别已在 {} 条分录中使用，无法删除", count));
-        }
-    }
-
-    sqlx::query("DELETE FROM currencies WHERE id = ? AND company_id = ?")
-        .bind(&id)
-        .bind(&company_id)
-        .execute(db.pool())
-        .await
-        .map_err(|e| format!("Failed to delete currency: {}", e))?;
-
-    Ok(())
+#[tauri::command]
+pub async fn get_currency_settings(
+    company_id: String,
+    db: State<'_, Database>,
+) -> Result<CurrencySettings, String> {
+    currency_settings::get_settings(db.pool(), &company_id).await
+}
+#[tauri::command]
+pub async fn get_currency_closing_rates(
+    company_id: String,
+    period_id: String,
+    db: State<'_, Database>,
+) -> Result<Vec<ClosingRate>, String> {
+    currency_settings::read_quotes(db.pool(), &company_id, &period_id).await
+}
+#[tauri::command]
+pub async fn save_currency_closing_rate(
+    input: SaveClosingRateInput,
+    auth_token: String,
+    db: State<'_, Database>,
+) -> Result<ClosingRate, String> {
+    let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    currency_settings::save_quote(db.pool(), input, &actor).await
+}
+#[tauri::command]
+pub async fn delete_currency_closing_rate(
+    company_id: String,
+    expected_rate: ClosingRate,
+    expected_currency: Option<Currency>,
+    expected_base_currency: Option<Currency>,
+    auth_token: String,
+    db: State<'_, Database>,
+) -> Result<(), String> {
+    let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    currency_settings::remove_quote(
+        db.pool(),
+        &company_id,
+        &expected_rate,
+        expected_currency,
+        expected_base_currency,
+        &actor,
+    )
+    .await
 }
 
 /// Calculate exchange rate difference at period end (期末调汇)
@@ -239,7 +168,16 @@ pub async fn calculate_exchange_adjustment(
     period_id: String,
     db: State<'_, Database>,
 ) -> Result<Vec<ExchangeAdjustmentItem>, String> {
-    // Get all non-base currencies with their rates
+    let owned: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM accounting_periods WHERE id=? AND company_id=?")
+            .bind(&period_id)
+            .bind(&company_id)
+            .fetch_one(db.pool())
+            .await
+            .map_err(|error| error.to_string())?;
+    if owned != 1 {
+        return Err("账期不存在或不属于当前账套".into());
+    }
     let currencies: Vec<Currency> =
         sqlx::query_as("SELECT * FROM currencies WHERE company_id = ? AND is_base = 0")
             .bind(&company_id)
@@ -251,65 +189,70 @@ pub async fn calculate_exchange_adjustment(
         return Ok(vec![]);
     }
 
-    let mut adjustments = Vec::new();
-
-    for currency in &currencies {
-        // Find all accounts with foreign currency transactions in this period
-        let entries: Vec<(String, String, f64, f64)> = sqlx::query_as(
-            r#"SELECT ve.account_code, ve.account_name,
-                      SUM(CASE WHEN ve.direction = 'debit' THEN ve.amount ELSE 0 END),
-                      SUM(CASE WHEN ve.direction = 'credit' THEN ve.amount ELSE 0 END)
-               FROM voucher_entries ve
-               JOIN vouchers v ON ve.voucher_id = v.id
-               WHERE v.company_id = ? AND v.period_id = ? AND ve.currency_id = ?
-               GROUP BY ve.account_code, ve.account_name"#,
-        )
-        .bind(&company_id)
-        .bind(&period_id)
-        .bind(&currency.id)
-        .fetch_all(db.pool())
-        .await
-        .map_err(|e| format!("Database error: {}", e))?;
-
-        for (account_code, account_name, total_debit, total_credit) in entries {
-            let net = total_debit - total_credit;
-            if net.abs() < 0.01 {
-                continue;
-            }
-
-            // Get the normal balance side
-            let normal: Option<(String,)> = sqlx::query_as(
-                "SELECT normal_balance FROM account_codes WHERE code = ? AND company_id = ?",
-            )
-            .bind(&account_code)
-            .bind(&company_id)
-            .fetch_optional(db.pool())
-            .await
-            .ok()
-            .flatten();
-
-            let is_debit_normal = normal.as_ref().map(|(b,)| b.as_str()) == Some("debit");
-            let original_balance = if is_debit_normal { net } else { -net };
-            let adjusted_balance = original_balance * currency.exchange_rate;
-            let difference = adjusted_balance - original_balance;
-
-            if difference.abs() >= 0.01 {
-                adjustments.push(ExchangeAdjustmentItem {
-                    currency_code: currency.code.clone(),
-                    currency_name: currency.name.clone(),
-                    exchange_rate: currency.exchange_rate,
-                    account_code,
-                    account_name,
-                    original_balance,
-                    adjusted_balance,
-                    difference,
-                    direction: if difference > 0.0 { "credit" } else { "debit" }.to_string(),
-                });
-            }
+    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
+    let context =
+        super::currency_valuation_sources::read_sources(&mut tx, &company_id, &period_id).await?;
+    let mut blockers = context.issues.clone();
+    for row in &context.positions {
+        if row.status == "blocked" {
+            blockers.extend(
+                row.issues
+                    .iter()
+                    .map(|i| format!("{}：{}", row.account_code, i)),
+            );
+        }
+        if row.status == "manual" {
+            blockers.push(format!(
+                "{} 须按专项计量或差额政策人工处理",
+                row.account_code
+            ));
         }
     }
-
-    Ok(adjustments)
+    blockers.sort();
+    blockers.dedup();
+    if !blockers.is_empty() {
+        return Err(blockers.join("；"));
+    }
+    let mut result = Vec::new();
+    for row in &context.positions {
+        if row.status != "ready" {
+            continue;
+        }
+        let currency = context
+            .source
+            .currencies
+            .iter()
+            .find(|c| Some(&c.id) == row.currency_id.as_ref())
+            .ok_or("外币币种引用缺失")?;
+        let account = context
+            .source
+            .accounts
+            .iter()
+            .find(|a| a.code == row.account_code)
+            .ok_or("外币科目引用缺失")?;
+        let quote = context
+            .source
+            .closing_rates
+            .iter()
+            .find(|q| q.currency_id == currency.id)
+            .ok_or("期末汇率缺失")?;
+        let difference = row.difference.ok_or("差额尚未核对")?;
+        result.push(ExchangeAdjustmentItem {
+            currency_code: currency.code.clone(),
+            currency_name: currency.name.clone(),
+            exchange_rate: quote.exchange_rate,
+            account_code: account.code.clone(),
+            account_name: account.name.clone(),
+            original_balance: row.original_balance.ok_or("原币余额尚未核对")?,
+            adjusted_balance: row.adjusted_balance.ok_or("折算余额尚未核对")?,
+            difference,
+            direction: if difference > 0.0 { "debit" } else { "credit" }.into(),
+            auxiliary_items: row.auxiliary_items.clone(),
+            source_fingerprint: context.fingerprint.clone(),
+        });
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(result)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,6 +266,8 @@ pub struct ExchangeAdjustmentItem {
     pub adjusted_balance: f64,
     pub difference: f64,
     pub direction: String,
+    pub auxiliary_items: Vec<super::currency_dimensions::Selection>,
+    pub source_fingerprint: String,
 }
 
 #[cfg(test)]
@@ -361,7 +306,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_base_currency_creation_preserves_existing_base_currency() {
+    async fn failed_currency_creation_preserves_existing_base_currency() {
         let (database, data_dir) = test_database("create-rollback").await;
         sqlx::query(
             "CREATE TRIGGER reject_usd_currency BEFORE INSERT ON currencies WHEN NEW.code = 'USD' BEGIN SELECT RAISE(ABORT, 'forced currency failure'); END",
@@ -376,12 +321,16 @@ mod tests {
                 code: "USD".to_string(),
                 name: "美元".to_string(),
                 exchange_rate: 7.1,
-                is_base: Some(1),
+                is_base: Some(0),
             },
             database.pool(),
+            "currency-test-actor",
         )
         .await;
-        assert!(result.is_err(), "forced creation failure must surface");
+        assert!(
+            result.unwrap_err().contains("forced currency failure"),
+            "test must reach the actual insertion failure"
+        );
 
         let base: i32 = sqlx::query_scalar("SELECT is_base FROM currencies WHERE id = 'cny'")
             .fetch_one(database.pool())
@@ -392,7 +341,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_base_currency_switch_preserves_existing_base_currency() {
+    async fn default_currency_quote_is_not_a_period_end_valuation_basis() {
+        use tauri::Manager;
+        let (database, data_dir) = test_database("missing-period-basis").await;
+        sqlx::query("INSERT INTO currencies (id,company_id,code,name,exchange_rate,is_base) VALUES ('usd','company-1','USD','美元',7.1,0)").execute(database.pool()).await.unwrap();
+        sqlx::query("INSERT INTO accounting_periods (id,company_id,period_year,period_month,start_date,end_date) VALUES ('p','company-1',2026,12,'2026-12-01','2026-12-31')").execute(database.pool()).await.unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(database);
+        let result = super::calculate_exchange_adjustment(
+            "company-1".into(),
+            "p".into(),
+            app.state::<Database>(),
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "default transaction quotes must not pretend to be configured closing quotes"
+        );
+        app.state::<Database>().pool().close().await;
+        drop(app);
+        crate::test_support::remove_test_data_dir(&data_dir, "remove closing-basis test data");
+    }
+
+    #[tokio::test]
+    async fn valuation_policies_require_explicit_versioned_storage_without_seeded_classifications()
+    {
+        let (db, path) = test_database("explicit-valuation-policy").await;
+        let tables:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='currency_account_policies'").fetch_one(db.pool()).await.unwrap();
+        assert_eq!(
+            tables, 1,
+            "valuation policies need explicit period-versioned persistence"
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currency_account_policies")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "account names must never seed classifications");
+        cleanup(db, path).await;
+    }
+
+    #[tokio::test]
+    async fn base_currency_switch_requires_dedicated_migration() {
         let (database, data_dir) = test_database("update-rollback").await;
         sqlx::query(
             "INSERT INTO currencies (id, company_id, code, name, exchange_rate, is_base) VALUES ('usd', 'company-1', 'USD', '美元', 7.1, 0)",
@@ -400,12 +389,10 @@ mod tests {
         .execute(database.pool())
         .await
         .expect("creates alternate currency");
-        sqlx::query(
-            "CREATE TRIGGER reject_usd_base_switch BEFORE UPDATE ON currencies WHEN OLD.id = 'usd' AND NEW.is_base = 1 BEGIN SELECT RAISE(ABORT, 'forced switch failure'); END",
-        )
-        .execute(database.pool())
-        .await
-        .expect("installs failure trigger");
+        let original = sqlx::query_as("SELECT * FROM currencies WHERE id='usd'")
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
 
         let result = update_currency_record(
             UpdateCurrencyInput {
@@ -413,13 +400,15 @@ mod tests {
                 company_id: "company-1".to_string(),
                 code: None,
                 name: None,
-                exchange_rate: None,
+                exchange_rate: Some(1.0),
                 is_base: Some(1),
+                expected_currency: Some(original),
             },
             database.pool(),
+            "currency-test-actor",
         )
         .await;
-        assert!(result.is_err(), "forced switch failure must surface");
+        assert!(result.unwrap_err().contains("迁移"));
 
         let states: Vec<(String, i32)> = sqlx::query_as(
             "SELECT id, is_base FROM currencies WHERE company_id = 'company-1' ORDER BY id",
@@ -428,6 +417,43 @@ mod tests {
         .await
         .expect("reads currency states");
         assert_eq!(states, vec![("cny".to_string(), 1), ("usd".to_string(), 0)]);
+        cleanup(database, data_dir).await;
+    }
+
+    #[tokio::test]
+    async fn currency_definitions_reject_invalid_names_rates_and_base_switches() {
+        let (database, data_dir) = test_database("definition-guards").await;
+        for (name, exchange_rate, is_base) in [
+            ("", 7.125, 0),
+            ("美元", f64::INFINITY, 0),
+            ("美元", f64::NAN, 0),
+            ("美元", 7.123456789, 0),
+            ("美元", 1000001.0, 0),
+            ("美元", 1.0, 2),
+            ("美元", 1.0, 1),
+        ] {
+            let result = create_currency_record(
+                CreateCurrencyInput {
+                    company_id: "company-1".into(),
+                    code: "USD".into(),
+                    name: name.into(),
+                    exchange_rate,
+                    is_base: Some(is_base),
+                },
+                database.pool(),
+                "currency-test-actor",
+            )
+            .await;
+            assert!(
+                result.is_err(),
+                "invalid definition accepted: {name} {exchange_rate} {is_base}"
+            );
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currencies")
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
         cleanup(database, data_dir).await;
     }
 }

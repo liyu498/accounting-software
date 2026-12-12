@@ -8,19 +8,20 @@ import {
   Save,
   type LucideIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { AccountingReportExportActions } from '../../components/operations/AccountingReportExportActions'
+import { AccountingStatementTable, type StatementLineStyle } from '../../components/operations/AccountingStatementTable'
 import { buildBalanceSheetDualTable } from '../../lib/accountingReportExport'
-import { OperationalPagination } from '../../components/operations/OperationalPagination'
 import { accountingStandardLabels } from '../../lib/constants'
 import { reportSnapshotApi, type ReportSnapshot } from '../../lib/api'
-import { paginateOperationalRows } from '../../lib/operationalPagination'
 import {
   aggregateCashFlowQuarter,
   aggregateIncomeQuarter,
   quarterPeriods,
 } from '../../lib/reportLogic'
 import { isTauri } from '../../lib/tauri'
+import { readReportSnapshot } from '../../lib/reportSnapshotPresentation'
 import { useCompanyStore } from '../../stores/companyStore'
 import {
   usePeriodStore,
@@ -65,19 +66,6 @@ const snapshotTypeByView: Partial<Record<FinancialView, string>> = {
   cashFlow: 'cash_flow',
   cashFlowQuarter: 'cash_flow_quarter',
   equityChange: 'equity_change',
-}
-
-function snapshotItemAmount(item: Record<string, unknown>) {
-  const values = [
-    ['期末', item.ending_balance],
-    ['本期', item.current_amount],
-    ['本年累计', item.year_to_date],
-    ['年末', item.ending_balance],
-  ] as const
-  return values
-    .filter(([, value]) => typeof value === 'number')
-    .map(([label, value]) => `${label} ${formatCurrency(value as number)}`)
-    .join(' / ') || '-'
 }
 
 const viewDefinitions: Record<
@@ -262,7 +250,7 @@ function equityRows(result: BalanceSheetResult | null): ReportRow[] {
   if (!result) return []
   return flattenBalanceItems(result.items)
     .filter((item) =>
-      /权益|资本|利润/.test(`${item.section} ${item.item_name}`),
+      /equity|net_assets|净资产|权益|资本|利润/i.test(`${item.section} ${item.item_name}`),
     )
     .map((item) => ({
       id: `equity-${item.item_code}-${item.item_level}`,
@@ -361,7 +349,7 @@ function statementReportKind(
 }
 
 function panelClassName() {
-  return 'border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]'
+  return 'rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]'
 }
 
 function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
@@ -371,6 +359,7 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
   )
   const periods = usePeriodStore((state) => state.periods)
   const currentPeriodId = usePeriodStore((state) => state.currentPeriodId)
+  const setCurrentPeriod = usePeriodStore((state) => state.setCurrentPeriod)
   const getBalanceSheet = usePeriodStore((state) => state.getBalanceSheet)
   const getIncomeStatement = usePeriodStore((state) => state.getIncomeStatement)
   const getCashFlowStatement = usePeriodStore(
@@ -379,8 +368,8 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
   const getEquityChangeStatement = usePeriodStore(
     (state) => state.getEquityChangeStatement,
   )
-  const period = periods.find((item) => item.id === currentPeriodId)
-  const periodId = currentPeriodId
+  const period = periods.find((item) => item.id === currentPeriodId && item.company_id === selectedCompanyId)
+  const periodId = period?.id || null
   const isQuarterly = view === 'incomeQuarter' || view === 'cashFlowQuarter'
   const reportPeriodLabel = period
     ? isQuarterly
@@ -403,75 +392,97 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
   )
   const needsEquityChange = view === 'equityChange'
     && ['enterprise', 'cooperative'].includes(selectedCompany?.accounting_system || '')
-  const [balanceSheet, setBalanceSheet] = useState<BalanceSheetResult | null>(
+  const [liveBalanceSheet, setBalanceSheet] = useState<BalanceSheetResult | null>(
     null,
   )
-  const [incomeStatement, setIncomeStatement] =
+  const [liveIncomeStatement, setIncomeStatement] =
     useState<IncomeStatementResult | null>(null)
-  const [cashFlowStatement, setCashFlowStatement] =
+  const [liveCashFlowStatement, setCashFlowStatement] =
     useState<CashFlowResult | null>(null)
-  const [equityChangeStatement, setEquityChangeStatement] =
+  const [liveEquityChangeStatement, setEquityChangeStatement] =
     useState<EquityChangeResult | null>(null)
   const [equityAmountPeriod, setEquityAmountPeriod] = useState<'current' | 'comparative'>('current')
   const [keyword, setKeyword] = useState('')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
   const [loading, setLoading] = useState(true)
   const [notice, setNotice] = useState<string | null>(null)
   const [snapshots, setSnapshots] = useState<ReportSnapshot[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [selectedSnapshot, setSelectedSnapshot] = useState<ReportSnapshot | null>(null)
+  const [snapshot, setSelectedSnapshot] = useState<ReportSnapshot | null>(null)
   const [publishing, setPublishing] = useState(false)
   const snapshotType = snapshotTypeByView[view] || null
+  const scope = JSON.stringify([selectedCompanyId, periodId, view])
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const reportRequest = useRef(0)
+  const historyRequest = useRef(0)
+  const snapshotRequest = useRef(0)
+  const publishRequest = useRef(0)
+  const [loadedScope, setLoadedScope] = useState<string | null>(null)
+  const [historyScope, setHistoryScope] = useState<string | null>(null)
+  const [readError, setReadError] = useState<string | null>(null)
+  const [historyError, setHistoryError] = useState<string | null>(null)
+  const [snapshotError, setSnapshotError] = useState<string | null>(null)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [snapshotLoading, setSnapshotLoading] = useState(false)
+  const selectedSnapshot = snapshot?.companyId === selectedCompanyId && snapshot.periodId === periodId && snapshot.reportType === snapshotType ? snapshot : null
+  const snapshotContent = useMemo(() => selectedSnapshot && selectedCompanyId && periodId && snapshotType
+    ? readReportSnapshot(selectedSnapshot, selectedCompanyId, periodId, snapshotType)
+    : null, [periodId, selectedCompanyId, selectedSnapshot, snapshotType])
+  const liveReady = loadedScope === scope && !loading && !readError
+  const balanceSheet = snapshotContent?.type === 'balance_sheet' ? snapshotContent.report : !selectedSnapshot && liveReady ? liveBalanceSheet : null
+  const incomeStatement = snapshotContent?.type === 'income_statement' || snapshotContent?.type === 'income_quarter' ? snapshotContent.report : !selectedSnapshot && liveReady ? liveIncomeStatement : null
+  const cashFlowStatement = snapshotContent?.type === 'cash_flow' || snapshotContent?.type === 'cash_flow_quarter' ? snapshotContent.report : !selectedSnapshot && liveReady ? liveCashFlowStatement : null
+  const equityChangeStatement = snapshotContent?.type === 'equity_change' ? snapshotContent.report : !selectedSnapshot && liveReady ? liveEquityChangeStatement : null
+  const visibleSnapshots = historyScope === scope ? snapshots : []
+  const reportReady = Boolean((selectedSnapshot || liveReady) && !snapshotLoading && !snapshotError)
+  const exportPeriodLabel = selectedSnapshot ? `${reportPeriodLabel} · 只读快照 第 ${selectedSnapshot.version} 版` : reportPeriodLabel
 
   const loadSnapshots = useCallback(async () => {
+    const request = ++historyRequest.current
+    const active = () => scopeRef.current === scope && historyRequest.current === request
+    setHistoryLoading(true)
+    setHistoryError(null)
+    setSnapshots([])
+    setHistoryScope(null)
     if (!isTauri || !selectedCompanyId || !periodId || !snapshotType) {
-      setSnapshots([])
-      setSelectedSnapshot(null)
+      setHistoryLoading(false)
       return
     }
-    const result = await reportSnapshotApi.getReportSnapshots({
-      companyId: selectedCompanyId,
-      periodId,
-      reportType: snapshotType,
-    })
-    if (!result.success) {
-      setNotice(`读取报表历史版本失败：${result.error}`)
-      return
+    try {
+      const result = await reportSnapshotApi.getReportSnapshots({ companyId: selectedCompanyId, periodId, reportType: snapshotType })
+      if (!active()) return
+      if (!result.success) throw new Error(result.error)
+      setSnapshots((result.data || []).filter(item => item.companyId === selectedCompanyId && item.periodId === periodId && item.reportType === snapshotType))
+      setHistoryScope(scope)
+    } catch (error) {
+      if (active()) setHistoryError(`读取报表历史版本失败：${String(error)}`)
+    } finally {
+      if (active()) setHistoryLoading(false)
     }
-    setSnapshots(result.data || [])
-    setSelectedSnapshot((current) =>
-      current && result.data?.some((snapshot) => snapshot.id === current.id)
-        ? current
-        : null,
-    )
-  }, [periodId, selectedCompanyId, snapshotType])
+  }, [periodId, scope, selectedCompanyId, snapshotType])
 
   const refresh = useCallback(async () => {
+    const request = ++reportRequest.current
+    const active = () => scopeRef.current === scope && reportRequest.current === request
+    setBalanceSheet(null)
+    setIncomeStatement(null)
+    setCashFlowStatement(null)
+    setEquityChangeStatement(null)
+    setLoadedScope(null)
+    setReadError(null)
     if (!selectedCompanyId || !periodId) {
-      setBalanceSheet(null)
-      setIncomeStatement(null)
-      setCashFlowStatement(null)
-      setEquityChangeStatement(null)
       setLoading(false)
       return
     }
     setLoading(true)
     try {
       if (!isTauri) {
-        setBalanceSheet(null)
-        setIncomeStatement(null)
-        setCashFlowStatement(null)
-        setEquityChangeStatement(null)
-        setNotice(
+        setReadError(
           '浏览器预览不生成伪造报表数据。选择实际账套和账期后在桌面应用中读取报表。',
         )
         return
       }
-      const currentQuarterPeriods = quarterPeriods(periods, periodId)
-      const quarterPeriodIds = currentQuarterPeriods.length > 0
-        ? currentQuarterPeriods.map((item) => item.id)
-        : [periodId]
+      const quarterPeriodIds = isQuarterly ? quarterPeriods(periods, periodId).map(item => item.id) : [periodId]
       const incomePeriodIds = view === 'incomeQuarter' ? quarterPeriodIds : [periodId]
       const cashFlowPeriodIds = view === 'cashFlowQuarter' ? quarterPeriodIds : [periodId]
       const [nextBalanceSheet, nextIncomeStatements, nextCashFlowStatements, nextEquityChange] =
@@ -487,6 +498,7 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
             ? getEquityChangeStatement(periodId)
             : Promise.resolve(null),
         ])
+      if (!active()) return
       setBalanceSheet(nextBalanceSheet)
       setIncomeStatement(
         view === 'incomeQuarter'
@@ -501,9 +513,9 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
       setEquityChangeStatement(nextEquityChange)
       setNotice(null)
     } catch (error) {
-      setNotice(`读取财务报表失败：${String(error)}`)
+      if (active()) setReadError(`读取财务报表失败：${String(error)}`)
     } finally {
-      setLoading(false)
+      if (active()) { setLoading(false); setLoadedScope(scope) }
     }
   }, [
     getBalanceSheet,
@@ -518,6 +530,8 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
     periods,
     selectedCompanyId,
     view,
+    isQuarterly,
+    scope,
   ])
 
   useEffect(() => {
@@ -526,8 +540,21 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
 
   useEffect(() => {
     setHistoryOpen(false)
+    setSelectedSnapshot(null)
+    setSnapshotError(null)
+    setSnapshotLoading(false)
+    setPublishing(false)
+    snapshotRequest.current += 1
+    publishRequest.current += 1
     void loadSnapshots()
   }, [loadSnapshots])
+
+  useEffect(() => () => {
+    reportRequest.current += 1
+    historyRequest.current += 1
+    snapshotRequest.current += 1
+    publishRequest.current += 1
+  }, [])
 
   useEffect(() => {
     if (
@@ -607,16 +634,6 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
       ? equityStatementRows(equityChangeStatement, equityAmountPeriod)
       : equityRows(balanceSheet)
   }, [balanceSheet, cashFlowStatement, equityAmountPeriod, equityChangeStatement, incomeStatement, view])
-  const visibleRows = useMemo(() => {
-    const query = keyword.trim().toLowerCase()
-    if (!query) return rows
-    return rows.filter((row) =>
-      [row.primary, row.secondary, ...Object.values(row.values)]
-        .join(' ')
-        .toLowerCase()
-        .includes(query),
-    )
-  }, [keyword, rows])
   const accountingExport = useMemo(() => {
     const equityAnalysisTitle = selectedCompany?.accounting_system === 'non_profit'
       ? '净资产变动分析'
@@ -630,9 +647,21 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
       reportKind: 'management_statement' as const,
       layout: 'standard_table' as const,
       headers: displayColumns.map((column) => column.label),
-      rows: visibleRows.map((row) =>
+      rows: rows.map((row) =>
         displayColumns.map((column) => row.values[column.key] || '-'),
       ) as Array<Array<string | number>>,
+    }
+    if (view === 'balanceSheet' && !balanceSheet) {
+      return { ...fallback, layout: 'balance_sheet_dual' as const, ...buildBalanceSheetDualTable([]) }
+    }
+    if (view === 'equityChange' && !equityChangeStatement) {
+      return {
+        ...fallback,
+        headers: ['项目', '行次', '年初余额', '本期变动', '期末余额'],
+        rows: flattenBalanceItems(balanceSheet?.items || [])
+          .filter(item => /equity|net_assets|净资产|权益|资本|利润/i.test(`${item.section} ${item.item_name}`))
+          .map(item => [item.item_name, item.line_number || item.item_code, item.opening_balance, item.ending_balance - item.opening_balance, item.ending_balance]),
+      }
     }
     if (view === 'balanceSheet' && balanceSheet) {
       const rightHeader = balanceSheet.accounting_system === 'non_profit'
@@ -780,19 +809,40 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
     incomeStatement,
     selectedCompany?.accounting_system,
     view,
-    visibleRows,
+    rows,
   ])
+  const statement = useMemo(() => {
+    if (view !== 'equityChange' || equityChangeStatement?.layout !== 'statutory_matrix') return accountingExport
+    const count = equityChangeStatement.columns.length
+    const start = equityAmountPeriod === 'comparative' ? 2 + count : 2
+    return {
+      ...accountingExport,
+      headers: [...accountingExport.headers.slice(0, 2), ...accountingExport.headers.slice(start, start + count)],
+      rows: accountingExport.rows.map(row => [...row.slice(0, 2), ...row.slice(start, start + count)]),
+      headerGroups: [{ label: equityAmountPeriod === 'comparative' ? '上年金额' : '本年金额', startColumn: 2, endColumn: count + 1 }],
+    }
+  }, [accountingExport, equityAmountPeriod, equityChangeStatement, view])
+  const lineStyles = useMemo<Record<string, StatementLineStyle>>(() => {
+    const items = view === 'balanceSheet' || (view === 'equityChange' && !equityChangeStatement)
+      ? flattenBalanceItems(balanceSheet?.items || [])
+      : view === 'equityChange' ? equityChangeStatement?.items || []
+        : view === 'incomeStatement' || view === 'incomeQuarter' ? incomeStatement?.items || []
+          : cashFlowStatement?.items || []
+    return Object.fromEntries(items.map(item => [item.line_number || item.item_code, { level: item.item_level, total: item.is_total }]))
+  }, [balanceSheet, cashFlowStatement, equityChangeStatement, incomeStatement, view])
   const canPublishSnapshot = Boolean(
     isTauri
       && selectedCompanyId
       && periodId
       && snapshotType
       && accountingExport.reportKind === 'statutory_statement'
-      && !loading,
+      && liveReady && !selectedSnapshot && !snapshotLoading && !snapshotError,
   )
   const publishSnapshot = useCallback(async () => {
     if (!selectedCompanyId || !periodId || !snapshotType || !canPublishSnapshot) return
     if (!window.confirm('发布后该版本将保持只读。确认按服务端当前取数结果发布报表快照？')) return
+    const request = ++publishRequest.current
+    const active = () => scopeRef.current === scope && publishRequest.current === request
     setPublishing(true)
     try {
       const result = await reportSnapshotApi.publishReportSnapshot({
@@ -800,41 +850,50 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
         periodId,
         reportType: snapshotType,
       })
+      if (!active()) return
       if (!result.success || !result.data) {
         setNotice(`发布报表快照失败：${result.error || '未知错误'}`)
         return
       }
+      readReportSnapshot(result.data, selectedCompanyId, periodId, snapshotType)
       setNotice(`已发布 ${result.data.templateName} 第 ${result.data.version} 版快照。`)
+      snapshotRequest.current += 1
+      setSnapshotLoading(false)
+      setSnapshotError(null)
       setSelectedSnapshot(result.data)
       setHistoryOpen(true)
       await loadSnapshots()
+    } catch (error) {
+      if (active()) setNotice(`发布报表快照失败：${String(error)}`)
     } finally {
-      setPublishing(false)
+      if (active()) setPublishing(false)
     }
-  }, [canPublishSnapshot, loadSnapshots, periodId, selectedCompanyId, snapshotType])
+  }, [canPublishSnapshot, loadSnapshots, periodId, scope, selectedCompanyId, snapshotType])
   const openSnapshot = useCallback(async (snapshotId: string) => {
-    if (!selectedCompanyId) return
-    const result = await reportSnapshotApi.getReportSnapshot({
-      id: snapshotId,
-      companyId: selectedCompanyId,
-    })
-    if (!result.success || !result.data) {
-      setNotice(`打开报表历史版本失败：${result.error || '未知错误'}`)
-      return
-    }
-    setSelectedSnapshot(result.data)
-  }, [selectedCompanyId])
-  const selectedSnapshotItems = useMemo(() => {
-    if (!selectedSnapshot) return [] as Array<Record<string, unknown>>
+    if (!selectedCompanyId || !periodId || !snapshotType) return
+    const request = ++snapshotRequest.current
+    const active = () => scopeRef.current === scope && snapshotRequest.current === request
+    setSelectedSnapshot(null)
+    setSnapshotLoading(true)
+    setSnapshotError(null)
     try {
-      const payload = JSON.parse(selectedSnapshot.snapshotJson) as {
-        report?: { items?: Array<Record<string, unknown>> }
-      }
-      return Array.isArray(payload.report?.items) ? payload.report.items : []
-    } catch {
-      return [] as Array<Record<string, unknown>>
+      const result = await reportSnapshotApi.getReportSnapshot({ id: snapshotId, companyId: selectedCompanyId })
+      if (!active()) return
+      if (!result.success || !result.data) throw new Error(result.error || '未知错误')
+      readReportSnapshot(result.data, selectedCompanyId, periodId, snapshotType)
+      setSelectedSnapshot(result.data)
+    } catch (error) {
+      if (active()) setSnapshotError(`打开报表历史版本失败：${String(error)}`)
+    } finally {
+      if (active()) setSnapshotLoading(false)
     }
-  }, [selectedSnapshot])
+  }, [periodId, scope, selectedCompanyId, snapshotType])
+  const returnToLive = () => {
+    snapshotRequest.current += 1
+    setSelectedSnapshot(null)
+    setSnapshotError(null)
+    setSnapshotLoading(false)
+  }
   const reportDescription = view === 'equityChange'
     ? equityChangeStatement
       ? equityChangeStatement.layout === 'statutory_matrix'
@@ -844,10 +903,6 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
     : view === 'incomeStatement' && incomeStatement?.column_basis === 'nonprofit_activity_matrix'
       ? '民间非营利组织按会民非 02 表分别展示本月与本年累计的非限定性、限定性和合计金额。'
       : definition.description
-  const pagination = useMemo(
-    () => paginateOperationalRows(visibleRows, page, pageSize),
-    [page, pageSize, visibleRows],
-  )
   const metrics = useMemo<Metric[]>(() => {
     if (view === 'overview') {
       const reportCount = [
@@ -1002,17 +1057,14 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
   }, [balanceSheet, cashFlowStatement, incomeStatement, view])
 
   return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-w-0 text-slate-900 dark:text-slate-100">
       <section className={panelClassName()} data-operational-export-root>
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
           <div>
             <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <FileSpreadsheet className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
               <h1 className="text-base font-semibold">{accountingExport.title}</h1>
             </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {reportDescription}
-            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             {snapshotType && (
@@ -1024,26 +1076,26 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
                   title={accountingExport.reportKind === 'statutory_statement'
                     ? '按服务端当前取数结果发布不可变版本'
                     : '内部管理分析不能发布为法定报表快照'}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"
                 >
                   <Save className="h-3.5 w-3.5" />
                   {publishing ? '发布中' : '发布快照'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setHistoryOpen((open) => !open)}
+                  onClick={() => { if (!historyOpen) void loadSnapshots(); setHistoryOpen(open => !open) }}
                   disabled={!isTauri || !selectedCompanyId || !periodId}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"
                 >
                   <History className="h-3.5 w-3.5" />
-                  历史版本{snapshots.length > 0 ? ` ${snapshots.length}` : ''}
+                  历史版本{visibleSnapshots.length > 0 ? ` ${visibleSnapshots.length}` : ''}
                 </button>
               </>
             )}
-            <AccountingReportExportActions
+            <AccountingReportExportActions sourceResource="reports"
               title={accountingExport.title}
               companyName={selectedCompany?.name}
-              periodLabel={reportPeriodLabel}
+              periodLabel={exportPeriodLabel}
               accountingStandard={accountingExport.accountingStandard}
               formCode={accountingExport.formCode}
               reportKind={accountingExport.reportKind}
@@ -1052,12 +1104,13 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
               headerGroups={'headerGroups' in accountingExport ? accountingExport.headerGroups : undefined}
               exportRows={accountingExport.rows}
               onNotice={setNotice}
+              disabled={!reportReady || publishing}
             />
             <button
               type="button"
-              onClick={() => void refresh()}
+              onClick={() => { returnToLive(); void refresh() }}
               disabled={loading}
-              className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -1066,43 +1119,70 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
             </button>
           </div>
         </header>
-        <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-          报表页仅查询当前账套与账期；重新取数、查看报表和导出准备均不修改凭证或账期状态。{accountingExport.reportKind === 'management_statement' ? ' 当前页面为内部管理分析，不作为法定报送表。' : ''}
+        <nav aria-label="财务报表" className="flex flex-wrap border-b border-slate-200 px-3 text-xs dark:border-[#26303d]">
+          {([
+            ['balanceSheet', 'balance-sheet', '资产负债表'],
+            ['incomeStatement', 'income-statement', '利润表'],
+            ['incomeQuarter', 'income-quarter', '利润表季报'],
+            ['cashFlow', 'cash-flow', '现金流量表'],
+            ['cashFlowQuarter', 'cash-flow-quarter', '现金流量表季报'],
+            ['equityChange', 'equity-change', '权益变动'],
+          ] as const).map(([key, path, label]) => <Link key={key} to={`/reports/${path}`} aria-current={view === key ? 'page' : undefined} className={`border-b-2 px-3 py-2.5 transition-colors ${view === key ? 'border-[#145369] font-medium text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'}`}>{label}</Link>)}
+        </nav>
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]">
+          <label className="flex items-center gap-2">账期<select aria-label="报表账期" value={currentPeriodId || ''} onChange={event => setCurrentPeriod(event.target.value)} className="h-8 max-w-full rounded-md border border-slate-300 bg-white px-2 dark:border-[#344254] dark:bg-[#0e131a]">
+            {!currentPeriodId && <option value="">请选择</option>}
+            {periods.map(item => <option key={item.id} value={item.id}>{item.period_year}-{String(item.period_month).padStart(2, '0')}</option>)}
+          </select></label>
+          {view === 'equityChange' && equityChangeStatement?.layout === 'statutory_matrix' && <div className="inline-flex h-8 rounded-md border border-slate-300 p-0.5 dark:border-[#2d3a4b]" role="group" aria-label="权益变动金额期间">
+            {(['current', 'comparative'] as const).map(amountPeriod => <button key={amountPeriod} type="button" aria-pressed={equityAmountPeriod === amountPeriod} onClick={() => setEquityAmountPeriod(amountPeriod)} disabled={amountPeriod === 'comparative' && !equityChangeStatement.has_comparative_period} className={`rounded px-3 ${equityAmountPeriod === amountPeriod ? 'bg-[#145369] text-white' : 'hover:bg-slate-100 dark:hover:bg-[#222c3a]'} disabled:opacity-50`}>{amountPeriod === 'current' ? '本年金额' : '上年金额'}</button>)}
+          </div>}
+          <input type="search" aria-label="查找报表项目" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="查找项目 / 行次" className="h-8 w-44 max-w-full rounded-md border border-slate-300 bg-white px-2.5 dark:border-[#344254] dark:bg-[#0e131a]" />
+          <details className="ml-auto max-w-full"><summary className="cursor-pointer py-1.5 text-slate-600 dark:text-slate-300">规则与日志</summary><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-500 dark:text-slate-400">
+            <p>{reportDescription}</p><p>数据来源：{definition.source}</p>
+            <p>报表页仅查询当前账套与账期；重新取数、查看报表和导出准备均不修改凭证或账期状态。</p>
+            {accountingExport.reportKind === 'management_statement' && <p>当前页面为内部管理分析，不作为法定报送表。</p>}
+          </div></details>
         </div>
         {notice && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
             {notice}
           </div>
         )}
+        {(selectedSnapshot || snapshotError || snapshotLoading) && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#2e3a4a]" aria-live="polite">
+          <span>{selectedSnapshot ? `只读快照 · 第 ${selectedSnapshot.version} 版 · 发布人 ${selectedSnapshot.generatedBy}` : snapshotLoading ? '正在读取历史快照…' : snapshotError}</span>
+          <button type="button" onClick={returnToLive} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-2 dark:border-[#2e3a4a]"><RefreshCw className="h-3.5 w-3.5" />返回实时取数</button>
+        </div>}
         {historyOpen && snapshotType && (
           <section className="grid min-w-0 border-b border-slate-200 dark:border-slate-800 lg:grid-cols-[18rem_minmax(0,1fr)]">
             <div className="border-b border-slate-200 p-3 dark:border-slate-800 lg:border-b-0 lg:border-r">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">历史版本</h2>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                  {snapshots.length} 版
+                  {visibleSnapshots.length} 版
                 </span>
               </div>
               <div className="mt-2 max-h-64 space-y-1 overflow-y-auto">
-                {snapshots.map((snapshot) => (
+                {visibleSnapshots.map((snapshot) => (
                   <button
                     key={snapshot.id}
                     type="button"
+                    aria-pressed={selectedSnapshot?.id === snapshot.id}
                     onClick={() => void openSnapshot(snapshot.id)}
-                    className={`block w-full border px-3 py-2 text-left text-xs ${selectedSnapshot?.id === snapshot.id
-                      ? 'border-[#1f65a7] bg-sky-50 text-sky-900 dark:bg-sky-950/40 dark:text-sky-100'
-                      : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50'}`}
+                    className={`block w-full rounded-md border px-3 py-2 text-left text-xs ${selectedSnapshot?.id === snapshot.id
+                      ? 'border-[#145369] bg-[#e9f3f6] text-[#145369] dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]'
+                      : 'border-slate-200 hover:bg-slate-50 dark:border-[#26303d] dark:hover:bg-[#1d2633]'}`}
                   >
                     <span className="flex items-center justify-between gap-2 font-medium">
                       <span>第 {snapshot.version} 版</span>
                       <span>{snapshot.generatedBy}</span>
                     </span>
-                    <span className="mt-1 block text-slate-500 dark:text-slate-400">
+                    <span className="mt-1 block text-slate-600 dark:text-slate-300">
                       {new Date(snapshot.publishedAt).toLocaleString('zh-CN')}
                     </span>
                   </button>
                 ))}
-                {snapshots.length === 0 && (
+                {historyLoading ? <p className="py-3 text-xs">正在读取历史版本…</p> : historyError ? <div role="alert" className="py-3 text-xs"><p>{historyError}</p><button type="button" onClick={() => void loadSnapshots()} className="mt-2 inline-flex h-8 items-center gap-1 border border-slate-300 px-2 dark:border-[#2e3a4a]"><RefreshCw className="h-3.5 w-3.5" />重试历史版本</button></div> : visibleSnapshots.length === 0 && (
                   <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                     当前范围尚未发布快照。
                   </p>
@@ -1125,31 +1205,6 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
                       <p className="break-all">来源指纹：{selectedSnapshot.sourceFingerprint}</p>
                       <p className="mt-1 break-all">模板指纹：{selectedSnapshot.templateFingerprint || '-'}</p>
                     </div>
-                  </div>
-                  <div className="mt-3 max-h-64 overflow-auto border border-slate-200 dark:border-slate-800">
-                    <table className="w-full table-fixed text-left text-xs">
-                      <thead className="sticky top-0 bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                        <tr>
-                          <th className="px-3 py-2 font-medium">项目</th>
-                          <th className="px-3 py-2 font-medium">行次</th>
-                          <th className="px-3 py-2 text-right font-medium">快照金额</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {selectedSnapshotItems.map((item, index) => (
-                          <tr key={`${String(item.item_code || index)}-${index}`}>
-                            <td className="break-words px-3 py-2">{String(item.item_name || '-')}</td>
-                            <td className="break-words px-3 py-2">{String(item.line_number || item.item_code || '-')}</td>
-                            <td className="break-words px-3 py-2 text-right tabular-nums">{snapshotItemAmount(item)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {selectedSnapshotItems.length === 0 && (
-                      <p className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                        该版本没有可展示的报表项目。
-                      </p>
-                    )}
                   </div>
                 </>
               ) : (
@@ -1239,152 +1294,33 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
               现金流量表已按已审核凭证映射取数，当前范围内无未映射现金凭证。
             </div>
           )}
-        <div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              取数范围
-            </p>
-            <p className="mt-1 text-sm font-medium">
-              {selectedCompany?.name || '未选择账套'} ·{' '}
-              {reportPeriodLabel || '未选择账期'}
-            </p>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            数据来源：{definition.source}
-          </p>
-        </div>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
+        {view === 'overview' && reportReady && <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
           {metrics.map((metric) => (
             <MetricCard key={metric.label} {...metric} />
           ))}
-        </div>
-        <div className="flex flex-col gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {visibleRows.length} 条报表项目
-          </p>
-          <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-end lg:w-auto">
-          {view === 'equityChange' && equityChangeStatement?.layout === 'statutory_matrix' && (
-            <div className="inline-flex h-8 shrink-0 border border-slate-300 p-0.5 text-xs dark:border-slate-700" aria-label="权益变动金额期间">
-              {(['current', 'comparative'] as const).map((amountPeriod) => <button
-                key={amountPeriod}
-                type="button"
-                onClick={() => setEquityAmountPeriod(amountPeriod)}
-                disabled={amountPeriod === 'comparative' && !equityChangeStatement.has_comparative_period}
-                className={`px-3 ${equityAmountPeriod === amountPeriod ? 'bg-[#1f65a7] text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'} disabled:cursor-not-allowed disabled:opacity-50`}
-              >{amountPeriod === 'current' ? '本年金额' : '上年金额'}</button>)}
-            </div>
-          )}
-          <label className="flex h-8 w-full items-center gap-2 border border-slate-300 px-2 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400 lg:w-80">
-            <BarChart3 className="h-3.5 w-3.5 shrink-0" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value)
-                setPage(1)
-              }}
-              placeholder="搜索报表项目或编码"
-              className="min-w-0 flex-1 bg-transparent text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100"
-            />
-          </label>
-          </div>
-        </div>
+        </div>}
         {!selectedCompanyId || !periodId ? (
           <EmptyState message="请选择账套和账期后读取财务报表。" />
-        ) : loading ? (
+        ) : snapshotLoading ? (
+          <EmptyState message="正在读取历史快照..." />
+        ) : snapshotError ? (
+          <EmptyState message="历史版本读取失败，未显示或导出实时数据替代该版本。" />
+        ) : !selectedSnapshot && (loading || loadedScope !== scope) ? (
           <EmptyState message="正在读取当前账期财务报表..." />
+        ) : !selectedSnapshot && readError ? (
+          <div role="alert"><EmptyState message={readError} /></div>
         ) : (
-          <section>
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800">
-              <h2 className="text-sm font-semibold">{accountingExport.title}项目</h2>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                仅展示当前范围
-              </span>
+          <section className="px-3 pb-3">
+            <div className="py-4 text-center">
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400"><span>{accountingExport.accountingStandard}</span><span>{accountingExport.formCode || '内部管理分析'}</span></div>
+              <h2 className="mt-1 text-xl font-semibold">{accountingExport.title}</h2>
+              <p className="mt-1 text-sm">{exportPeriodLabel || '未选择账期'}</p>
             </div>
-            <div className="hidden min-w-0 lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    {displayColumns.map((column) => (
-                      <th
-                        key={column.key}
-                        className={`break-words px-2 py-3 font-medium ${column.align === 'right' ? 'text-right' : column.align === 'center' ? 'text-center' : ''}`}
-                      >
-                        {column.label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {pagination.rows.map((row) => (
-                    <tr
-                      key={row.id}
-                      className="align-top hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      {displayColumns.map((column) => (
-                        <td
-                          key={column.key}
-                          className={`break-words px-2 py-3 ${column.align === 'right' ? 'text-right tabular-nums' : column.align === 'center' ? 'text-center' : ''}`}
-                          title={row.values[column.key]}
-                        >
-                          {row.values[column.key] || '-'}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {visibleRows.length === 0 && (
-                <EmptyState message="当前范围没有可展示的报表项目。" />
-              )}
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {pagination.rows.map((row) => (
-                <article
-                  key={row.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <p
-                    className="truncate text-sm font-semibold"
-                    title={row.primary}
-                  >
-                    {row.primary}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {row.secondary}
-                  </p>
-                  <div className="mt-3 grid grid-cols-2 gap-3">
-                    {displayColumns.map((column) => (
-                      <Info
-                        key={column.key}
-                        label={column.label}
-                        value={row.values[column.key] || '-'}
-                      />
-                    ))}
-                  </div>
-                </article>
-              ))}
-              {visibleRows.length === 0 && (
-                <EmptyState message="当前范围没有可展示的报表项目。" />
-              )}
-            </div>
-            <OperationalPagination
-              page={pagination}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size)
-                setPage(1)
-              }}
-            />
+            <div className="mb-2 flex flex-wrap items-end justify-between gap-2 text-xs"><span className="min-w-0 break-words">编制单位：{selectedCompany?.name || '未选择账套'}</span><span className="shrink-0">单位：元</span></div>
+            <AccountingStatementTable title={statement.title} headers={statement.headers} rows={statement.rows} layout={statement.layout} headerGroups={'headerGroups' in statement ? statement.headerGroups : undefined} lineStyles={lineStyles} keyword={keyword} />
+            <div className="mt-3 flex flex-wrap justify-between gap-x-8 gap-y-2 text-xs text-slate-500 dark:text-slate-400"><span>制表人：</span><span>复核人：</span><span>负责人：</span></div>
           </section>
         )}
-        <footer className="border-t border-slate-200 px-4 py-3 text-xs leading-5 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          <div className="flex items-start gap-2">
-            <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <p>
-              报表结果仅用于查询和复核。公式映射、季度归集、税务报送与最终签章应在受控流程中确认，并保留调整依据。
-            </p>
-          </div>
-        </footer>
       </section>
     </main>
   )
@@ -1392,7 +1328,7 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
 
 function MetricCard({ icon: Icon, label, value, tone }: Metric) {
   const color = {
-    sky: 'text-sky-700 dark:text-sky-300',
+    sky: 'text-sky-700 dark:text-[#67c6df]',
     emerald: 'text-emerald-700 dark:text-emerald-300',
     amber: 'text-amber-600 dark:text-amber-400',
     rose: 'text-rose-600 dark:text-rose-400',
@@ -1405,17 +1341,6 @@ function MetricCard({ icon: Icon, label, value, tone }: Metric) {
         <Icon className="h-4 w-4" />
       </div>
       <p className={`mt-1 text-xl font-semibold tabular-nums ${color}`}>
-        {value}
-      </p>
-    </div>
-  )
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-1 break-words text-xs leading-5 text-slate-800 dark:text-slate-100">
         {value}
       </p>
     </div>

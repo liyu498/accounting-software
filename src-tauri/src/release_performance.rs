@@ -53,6 +53,9 @@ fn import_voucher(index: usize) -> ImportVoucherInput {
                 direction: "debit".to_string(),
                 amount,
                 summary: "收款".to_string(),
+                currency_id: None,
+                original_amount: None,
+                exchange_rate: None,
             },
             ImportEntryInput {
                 account_code: "2203".to_string(),
@@ -61,6 +64,9 @@ fn import_voucher(index: usize) -> ImportVoucherInput {
                 direction: "credit".to_string(),
                 amount,
                 summary: "确认预收".to_string(),
+                currency_id: None,
+                original_amount: None,
+                exchange_rate: None,
             },
         ],
     }

@@ -1,198 +1,97 @@
-import { BookOpenCheck, Building2, CalendarDays, CheckCircle2, CircleAlert, FilePenLine, Landmark, MapPin, RefreshCw, Save, ShieldCheck, type LucideIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { FilePenLine, LockKeyhole, RefreshCw, SlidersHorizontal, X } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { ChinaRegionSelect } from '../../components/forms/ChinaRegionSelect'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { accountingSystemLabels } from '../../lib/constants'
-import { buildEnableYearOptions, enterpriseTypeOptions, industryOptions, isValidChinaRegion, isValidEnableYear, withCurrentReferenceOption } from '../../lib/companyReferenceData.js'
-import { isTauri } from '../../lib/tauri'
+import { buildEnableYearOptions, enterpriseTypeOptions, industryOptions, withCurrentReferenceOption } from '../../lib/companyReferenceData.js'
+import { assertCompanyProfileCurrent, companyProfileDraft, companyProfileInput, validateCompanyProfileContext } from '../../lib/companyProfileWorkflow.js'
+import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
 import { useCompanyStore, type Company } from '../../stores/companyStore'
 
-type CompanyDraft = {
-  code: string
-  name: string
-  taxId: string
-  taxpayerType: string
-  province: string
-  city: string
-  district: string
-  accountingSystem: string
-  enableYear: string
-  enableMonth: string
-  serviceStart: string
-  serviceEnd: string
-  industry: string
-  enterpriseType: string
-}
+type Context={company:Company;policy_locked:boolean}
+type Draft=Record<string,string>
+type Audit={id:string;action:string;operator:string;created_at:string;before:Company|null;after:Company|null}
+const button='inline-flex h-8 shrink-0 items-center justify-center gap-1 border border-slate-300 px-2 text-xs hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-600 dark:hover:bg-neutral-800'
+const field='h-9 w-full min-w-0 border border-slate-300 bg-white px-2 text-sm text-slate-900 dark:border-neutral-600 dark:bg-[#141b23] dark:text-slate-100'
+const muted='text-slate-600 dark:text-slate-400'
+const groups:Array<{title:string;fields:Array<[keyof Company,string]>}>=[
+  {title:'账套主体',fields:[['code','企业编码'],['name','企业名称'],['tax_id','纳税人识别号'],['tax_type','纳税人类型登记']]},
+  {title:'会计口径',fields:[['accounting_system','会计制度'],['enable_year','启用年登记'],['enable_month','启用月登记']]},
+  {title:'联系与地区',fields:[['contact','联系人'],['phone','联系电话登记'],['email','电子邮箱登记'],['address','办公地址登记'],['province','省份登记'],['city','城市登记'],['district','区县登记']]},
+  {title:'服务与分类',fields:[['industry','行业登记'],['enterprise_type','企业类型登记'],['service_start','服务开始日期登记'],['service_end','服务结束日期登记']]}
+]
+const display=(key:keyof Company,value:unknown):string=>value===null||value===undefined||value===''?'未登记':key==='accounting_system'?(accountingSystemLabels[String(value)]||String(value)):key==='tax_type'?({general:'一般纳税人',small:'小规模纳税人'}[String(value)]||String(value)):String(value)
+const mask=(value:string|null)=>value?'****'+value.slice(-4):'未登记'
+const validDate=(value:string)=>{const date=new Date(value+'T00:00:00Z');return /^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value}
+const accountingSystems=Object.entries(accountingSystemLabels)
 
-const previewStorageKey = 'accounting-preview-company-info-v1'
-const taxpayerTypes = [{ value: 'general', label: '一般纳税人' }, { value: 'small', label: '小规模纳税人' }]
-const accountingSystems = Object.entries(accountingSystemLabels).map(([value, label]) => ({ value, label }))
-
-function emptyDraft(): CompanyDraft {
-  const now = new Date()
-  return { code: '', name: '', taxId: '', taxpayerType: 'general', province: '', city: '', district: '', accountingSystem: 'small_enterprise', enableYear: String(now.getFullYear()), enableMonth: String(now.getMonth() + 1), serviceStart: '', serviceEnd: '', industry: '', enterpriseType: '私营有限责任公司' }
-}
-
-function isDraft(value: unknown): value is CompanyDraft {
-  const company = value as Partial<CompanyDraft>
-  return Boolean(company && typeof company.code === 'string' && typeof company.name === 'string' && typeof company.taxId === 'string' && typeof company.taxpayerType === 'string' && typeof company.accountingSystem === 'string')
-}
-
-function loadPreview(): CompanyDraft | null {
-  if (typeof window === 'undefined') return null
-  try {
-    const value = JSON.parse(window.localStorage.getItem(previewStorageKey) || 'null')
-    return isDraft(value) ? { ...emptyDraft(), ...value } : null
-  } catch {
-    return null
+export function CompanyInfoWorkspace(){
+  const selectedCompanyId=useCompanyStore(state=>state.selectedCompanyId)||''
+  const updateCompany=useCompanyStore(state=>state.updateCompany)
+  const key=selectedCompanyId
+  const profileReads=useRef(0)
+  const read=async():Promise<Context>=>{
+    const stamp=collection.captureScope(),request=++profileReads.current
+    const current=validateCompanyProfileContext(await invoke<Context>('get_company_profile_context',{id:selectedCompanyId}),selectedCompanyId)
+    if(collection.isCurrent(stamp)&&request===profileReads.current)useCompanyStore.setState(state=>({companies:state.companies.map(row=>row.id===selectedCompanyId?current.company:row)}))
+    return current
   }
-}
-
-function savePreview(draft: CompanyDraft) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(previewStorageKey, JSON.stringify(draft))
-  } catch {
-    // The current browser preview remains editable when local storage is unavailable.
+  const collection=useScopedCollection<Context>(key,async()=>[await read()],Boolean(selectedCompanyId))
+  const context=collection.rows[0],company=context?.company
+  const [editing,setEditing]=useState(false),[draft,setDraft]=useState<Draft>({})
+  const [busy,setBusy]=useState(false),[ack,setAck]=useState(false),[uncertain,setUncertain]=useState(false)
+  const [notice,setNotice]=useState(''),[error,setError]=useState('')
+  const [rules,setRules]=useState(false),[auditView,setAuditView]=useState<Audit|null>(null)
+  const epoch=useRef(0),initialDraft=useRef(''),original=useRef<Company|null>(null)
+  const logs=useScopedCollection<Audit>(key,async()=>{
+    if(!isTauri)return []
+    const rows=await invoke<any[]>('get_operation_audit_logs',{companyId:selectedCompanyId,moduleName:'企业资料'})
+    if(!Array.isArray(rows)||rows.some(row=>row.company_id!==selectedCompanyId||row.module_name!=='企业资料'||row.object_ref!==selectedCompanyId))throw new Error('企业资料日志归属无效')
+    return rows.map(row=>{let detail;try{detail=JSON.parse(row.detail)}catch{throw new Error('企业资料日志内容损坏')}if(!detail?.before&&!detail?.after)throw new Error('企业资料日志缺少原定义');for(const value of [detail.before,detail.after].filter(Boolean))validateCompanyProfileContext({company:value,policy_locked:false},selectedCompanyId);return {...row,before:detail.before||null,after:detail.after||null}}).slice(0,50)
+  },rules&&Boolean(selectedCompanyId))
+  useEffect(()=>{epoch.current++;setEditing(false);setRules(false);setAuditView(null);setBusy(false);setAck(false);setUncertain(false);setNotice('');setError('');original.current=null},[key])
+  const writable=collection.ready&&Boolean(company)&&company.is_active===1&&company.is_deleted===0&&!busy&&!uncertain
+  const refresh=async()=>{if(busy)return;const stamp=collection.captureScope();setNotice('');setError('');await collection.refresh();if(collection.isCurrent(stamp))setUncertain(false)}
+  const openEditor=()=>{if(!writable||!company)return;const value=companyProfileDraft(company);original.current=company;initialDraft.current=JSON.stringify(value);setDraft(value);setAck(false);setError('');setEditing(true)}
+  const closeEditor=()=>{if(!busy&&(JSON.stringify(draft)===initialDraft.current||window.confirm('放弃尚未保存的企业资料修改？')))setEditing(false)}
+  const change=(key:string,value:string)=>setDraft(current=>({...current,[key]:value}))
+  const save=async(event:FormEvent)=>{
+    event.preventDefault();if(!writable||!ack||!context||!original.current)return
+    const stamp=collection.captureScope(),version=epoch.current,before=original.current
+    setBusy(true);setError('')
+    try{
+      const current=await read();if(!collection.isCurrent(stamp)||version!==epoch.current)return
+      assertCompanyProfileCurrent(before,current.company)
+      const input=companyProfileInput(current,draft)
+      await updateCompany(selectedCompanyId,input)
+      if(!collection.isCurrent(stamp)||version!==epoch.current)return
+      setEditing(false);setNotice('企业资料已保存。');await collection.refresh()
+    }catch(failure){if(collection.isCurrent(stamp)&&version===epoch.current){setError(documentErrorMessage(failure));if((failure as Error)?.name==='CompanyProfileReceiptError')setUncertain(true)}}finally{if(collection.isCurrent(stamp)&&version===epoch.current)setBusy(false)}
   }
+  const exportRows:Array<Array<string|number>>=company?groups.flatMap(group=>group.fields.map(([key,label])=>[label,company[key]===null||company[key]===undefined?'':typeof company[key]==='number'?company[key] as number:display(key,company[key])])):[]
+  const editorField=(name:string,label:string,type='text')=><label className="grid min-w-0 gap-1">{label}<input aria-label={label} required={name==='code'||name==='name'} maxLength={name==='address'?4000:name==='code'?64:name==='name'?200:400} type={type} value={draft[name]||''} onChange={event=>change(name,event.target.value)} className={field}/></label>
+  return <div className="min-h-full min-w-0 bg-white p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100" data-operational-export-root>
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 py-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">企业资料</h1><p className={'mt-1 break-words text-xs '+muted}>{company?.code||'未选择账套'}{company?' · '+(company.is_active?'启用':'停用'):''}</p></div><div className="flex min-w-0 flex-wrap gap-2"><OperationalExportActions sourceResource="settings" title="企业资料" companyName={company?.name} exportHeaders={['资料项目','原登记值']} exportRows={exportRows} disabled={!collection.ready||uncertain} onNotice={setNotice}/><button aria-label="刷新企业资料" title="刷新企业资料" disabled={busy} onClick={()=>void refresh()} className={button+' w-8 px-0'}><RefreshCw className="h-4 w-4"/></button><button onClick={()=>setRules(true)} className={button}><SlidersHorizontal className="h-3.5 w-3.5"/>规则与日志</button><button onClick={openEditor} disabled={!writable} className={button+' bg-blue-700 text-white'}><FilePenLine className="h-3.5 w-3.5"/>编辑资料</button></div></header>
+    <nav aria-label="主体资料关联" className="flex flex-wrap gap-x-4 gap-y-2 border-b border-slate-200 py-3 text-xs dark:border-[#26303d]"><Link to="/settings/accounts" className="text-blue-700 underline dark:text-blue-300">账户登记</Link><Link to="/settings/period-management" className="text-blue-700 underline dark:text-blue-300">结账管理</Link><Link to="/settings/tax-adapters" className="text-blue-700 underline dark:text-blue-300">税务接口配置</Link></nav>
+    {notice&&<p role="status" className="py-3 text-xs">{notice}</p>}{uncertain&&<Failure>上次保存结果待核对，请刷新实际企业资料后再操作。</Failure>}
+    {collection.error&&<Failure>企业资料读取失败：{documentErrorMessage(collection.error)}</Failure>}
+    {!selectedCompanyId?<p className="py-8 text-center text-sm">请选择账套。</p>:collection.loading?<p className="py-8 text-center text-sm">正在读取企业资料...</p>:null}
+    {collection.ready&&company&&<CompanyDocument company={company} locked={context.policy_locked}/>}
+    {editing&&context&&<DocumentDialog title="编辑企业资料" onClose={closeEditor} busy={busy} width="max-w-3xl"><form onSubmit={save}><p className={'break-words border-b border-slate-200 px-4 py-3 text-xs dark:border-[#26303d] '+muted}>{company?.code} · {company?.name}</p>{error&&<Failure>{error}</Failure>}<fieldset disabled={busy||uncertain} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">{editorField('code','企业编码')}{editorField('name','企业名称')}{editorField('tax_id','纳税人识别号')}<label className="grid min-w-0 gap-1">纳税人类型登记<select aria-label="纳税人类型登记" value={draft.tax_type||''} onChange={event=>change('tax_type',event.target.value)} className={field}><option value="">未登记</option>{withCurrentReferenceOption(['general','small'],draft.tax_type).map(value=><option key={value} value={value}>{display('tax_type',value)}</option>)}</select></label>
+      <div className="border-t border-slate-200 pt-3 sm:col-span-2 dark:border-[#26303d]">{context.policy_locked?<><h2 className="flex items-center gap-2 font-semibold"><LockKeyhole className="h-3.5 w-3.5"/>会计口径已锁定</h2><dl className="mt-3 grid gap-4 sm:grid-cols-3">{(['accounting_system','enable_year','enable_month'] as const).map((key,index)=><Detail key={key} label={['会计制度','启用年登记','启用月登记'][index]} value={display(key,company?.[key])}/>)}</dl></>:<div className="grid gap-4 sm:grid-cols-2"><label className="grid min-w-0 gap-1">会计制度<select aria-label="会计制度" value={draft.accounting_system||''} onChange={event=>change('accounting_system',event.target.value)} className={field}><option value="">未登记</option>{withCurrentReferenceOption(accountingSystems.map(([key])=>key),draft.accounting_system).map(value=><option key={value} value={value}>{display('accounting_system',value)}</option>)}</select></label><div className="grid grid-cols-2 gap-2"><label className="grid min-w-0 gap-1">启用年登记<select aria-label="启用年登记" value={draft.enable_year||''} onChange={event=>change('enable_year',event.target.value)} className={field}><option value="">未登记</option>{withCurrentReferenceOption(buildEnableYearOptions(new Date().getFullYear(),draft.enable_year),draft.enable_year).map(value=><option key={value}>{value}</option>)}</select></label><label className="grid min-w-0 gap-1">启用月登记<select aria-label="启用月登记" value={draft.enable_month||''} onChange={event=>change('enable_month',event.target.value)} className={field}><option value="">未登记</option>{withCurrentReferenceOption(Array.from({length:12},(_,index)=>String(index+1)),draft.enable_month).map(value=><option key={value}>{value}</option>)}</select></label></div></div>}</div>
+      {editorField('contact','联系人')}{editorField('phone','联系电话登记')}{editorField('email','电子邮箱登记','email')}{editorField('address','办公地址登记')}
+      <div className="min-w-0 border-t border-slate-200 pt-3 sm:col-span-2 dark:border-[#26303d]"><div className="mb-2 flex items-center justify-between gap-3"><span>注册地区登记</span><button type="button" title="清空地区登记" aria-label="清空地区登记" className={button+' w-8 px-0'} onClick={()=>setDraft(value=>({...value,province:'',city:'',district:''}))}><X className="h-3.5 w-3.5"/></button></div><ChinaRegionSelect value={{province:draft.province||'',city:draft.city||'',district:draft.district||''}} onChange={region=>setDraft(value=>({...value,...region}))} className={field}/></div>
+      <label className="grid min-w-0 gap-1">行业登记<select aria-label="行业登记" value={draft.industry||''} onChange={event=>change('industry',event.target.value)} className={field}><option value="">未登记</option>{withCurrentReferenceOption(industryOptions,draft.industry).map(value=><option key={value}>{value}</option>)}</select></label><label className="grid min-w-0 gap-1">企业类型登记<select aria-label="企业类型登记" value={draft.enterprise_type||''} onChange={event=>change('enterprise_type',event.target.value)} className={field}><option value="">未登记</option>{withCurrentReferenceOption(enterpriseTypeOptions,draft.enterprise_type).map(value=><option key={value}>{value}</option>)}</select></label>
+      {editorField('service_start','服务开始日期登记',draft.service_start&&!validDate(draft.service_start)?'text':'date')}{editorField('service_end','服务结束日期登记',draft.service_end&&!validDate(draft.service_end)?'text':'date')}
+    </fieldset><footer className="border-t border-slate-200 p-4 dark:border-[#26303d]"><label className="mb-4 flex items-start gap-2 text-xs"><input type="checkbox" disabled={busy||uncertain} checked={ack} onChange={event=>setAck(event.target.checked)}/>已核对本次主体资料变更</label><div className="flex justify-end gap-2"><button type="button" disabled={busy} onClick={closeEditor} className={button}>取消</button><button type="submit" disabled={!writable||!ack} className={button+' bg-blue-700 text-white'}>保存资料</button></div></footer></form></DocumentDialog>}
+    {rules&&<DocumentDialog title="规则与日志" onClose={()=>setRules(false)} width="max-w-3xl"><div className="p-4 text-xs"><p className={'leading-6 '+muted}>本页维护当前账套的主体登记，不代表税务机关身份验证或正式资格变更。已初始化账套不能直接修改或清空会计制度及启用期，迁移流程仍须专门核对。服务期间为登记资料，不代替机构服务合同。重新取数可能使用当前登记，不自动改写原凭证和已归档快照。本页不会保存税局、个税或工商密码，也不发起外部请求。</p><h2 className="mt-5 font-semibold">最近变更</h2>{!isTauri?<p className="mt-3">浏览器预览没有原生认证审计。</p>:logs.error?<Failure>{documentErrorMessage(logs.error)}</Failure>:logs.loading?<p className="mt-3">正在读取日志...</p>:<><p className={'mt-3 '+muted}>本次最多读取200条企业资料日志，显示最近50条。</p>{logs.rows.map(row=><button key={row.id} onClick={()=>setAuditView(row)} className="flex w-full flex-wrap justify-between gap-2 border-b border-slate-200 py-3 text-left dark:border-[#26303d]"><span>{row.action} · {row.operator}</span><span>{row.created_at||'时间未登记'}</span></button>)}{!logs.rows.length&&<p className="mt-3">暂无本次读取范围内的变更。</p>}</>}</div></DocumentDialog>}
+    {auditView&&<DocumentDialog title="企业资料变更原定义" onClose={()=>setAuditView(null)}><div className="grid gap-5 p-4 md:grid-cols-2">{([['变更前',auditView.before],['变更后',auditView.after]] as const).map(([label,row])=><section key={label} className="min-w-0"><h2 className="text-sm font-semibold">{label}</h2>{row?<CompanyDocument company={row}/>:<p className="mt-3 text-xs">不存在</p>}</section>)}</div></DocumentDialog>}
+  </div>
 }
-
-function draftFromCompany(company: Company): CompanyDraft {
-  return {
-    code: company.code,
-    name: company.name,
-    taxId: company.tax_id || '',
-    taxpayerType: company.tax_type || 'general',
-    province: company.province || '',
-    city: company.city || '',
-    district: company.district || '',
-    accountingSystem: company.accounting_system || 'small_enterprise',
-    enableYear: String(company.enable_year || new Date().getFullYear()),
-    enableMonth: String(company.enable_month || new Date().getMonth() + 1),
-    serviceStart: company.service_start || '',
-    serviceEnd: company.service_end || '',
-    industry: company.industry || '',
-    enterpriseType: company.enterprise_type || '私营有限责任公司',
-  }
-}
-
-function labelFor(options: { value: string; label: string }[], value: string) {
-  return options.find((option) => option.value === value)?.label || value || '待设置'
-}
-
-export function CompanyInfoWorkspace() {
-  const navigate = useNavigate()
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId)
-  const companies = useCompanyStore((state) => state.companies)
-  const loading = useCompanyStore((state) => state.isLoading)
-  const storeError = useCompanyStore((state) => state.error)
-  const fetchCompanies = useCompanyStore((state) => state.fetchCompanies)
-  const updateCompany = useCompanyStore((state) => state.updateCompany)
-  const selectedCompany = companies.find((company) => company.id === selectedCompanyId)
-  const [previewCompany, setPreviewCompany] = useState<CompanyDraft | null>(() => loadPreview())
-  const [draft, setDraft] = useState<CompanyDraft>(() => selectedCompany ? draftFromCompany(selectedCompany) : loadPreview() || emptyDraft())
-  const [editing, setEditing] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
-
-  const refresh = useCallback(async () => {
-    if (!isTauri) {
-      const preview = loadPreview()
-      setPreviewCompany(preview)
-      if (!selectedCompany) setDraft(preview || emptyDraft())
-      return
-    }
-    await fetchCompanies()
-  }, [fetchCompanies, selectedCompany])
-
-  useEffect(() => {
-    if (selectedCompany) setDraft(draftFromCompany(selectedCompany))
-    else if (!isTauri) setDraft(previewCompany || emptyDraft())
-  }, [previewCompany, selectedCompany])
-
-  const currentDraft = selectedCompany ? draftFromCompany(selectedCompany) : previewCompany
-  const completion = useMemo(() => {
-    const profile = currentDraft || emptyDraft()
-    const fields = [profile.code, profile.name, profile.taxId, profile.taxpayerType, profile.accountingSystem, profile.enableYear, profile.enableMonth]
-    return fields.filter(Boolean).length
-  }, [currentDraft])
-  const activeProfile = currentDraft || draft
-  const location = [activeProfile.province, activeProfile.city, activeProfile.district].filter(Boolean).join(' ') || '待补地区'
-  const metrics = [
-    { icon: CheckCircle2, label: '基础资料', value: `${completion}/7`, tone: completion === 7 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400' },
-    { icon: CalendarDays, label: '启用账期', value: `${activeProfile.enableYear || '----'}-${String(activeProfile.enableMonth || '').padStart(2, '0') || '--'}` },
-    { icon: ShieldCheck, label: '纳税人类型', value: labelFor(taxpayerTypes, activeProfile.taxpayerType), tone: 'text-sky-700 dark:text-sky-300' },
-    { icon: BookOpenCheck, label: '会计制度', value: labelFor(accountingSystems, activeProfile.accountingSystem) },
-  ]
-
-  const save = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!draft.code.trim() || !draft.name.trim() || !draft.taxId.trim()) {
-      setNotice('请填写企业编码、企业名称和纳税人识别号。')
-      return
-    }
-    if (!draft.province.trim() || !draft.city.trim() || (!draft.district.trim() && draft.province !== '台湾省')) {
-      setNotice('请选择完整的省、市、区县。')
-      return
-    }
-    if (!isValidChinaRegion(draft)) {
-      setNotice('省、市、区县组合不正确，请重新选择。')
-      return
-    }
-    const enableYear = Number(draft.enableYear)
-    const enableMonth = Number(draft.enableMonth)
-    if (!isValidEnableYear(enableYear) || !Number.isInteger(enableMonth) || enableMonth < 1 || enableMonth > 12) {
-      setNotice('请填写有效的启用年份和月份。')
-      return
-    }
-    const input = { code: draft.code.trim(), name: draft.name.trim(), tax_id: draft.taxId.trim(), tax_type: draft.taxpayerType, industry: draft.industry.trim() || undefined, accounting_system: draft.accountingSystem, province: draft.province.trim() || undefined, city: draft.city.trim() || undefined, district: draft.district.trim() || undefined, enterprise_type: draft.enterpriseType.trim() || undefined, service_start: draft.serviceStart || undefined, service_end: draft.serviceEnd || undefined, enable_year: enableYear, enable_month: enableMonth }
-    setSaving(true)
-    try {
-      if (isTauri) {
-        if (!selectedCompanyId) {
-          setNotice('请先选择账套，再维护企业资料。')
-          return
-        }
-        await updateCompany(selectedCompanyId, input)
-      } else {
-        const saved = { ...draft, enableYear: String(enableYear), enableMonth: String(enableMonth) }
-        setPreviewCompany(saved)
-        savePreview(saved)
-      }
-      setEditing(false)
-      setNotice(isTauri ? '企业资料已保存。税务授权、银行账户和业务档案仍在各自模块维护。' : '浏览器预览资料已保存到本地。桌面端保存会写入当前账套。')
-    } catch (error) {
-      setNotice(`保存企业资料失败：${String(error)}`)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const startEditing = () => {
-    setDraft(selectedCompany ? draftFromCompany(selectedCompany) : previewCompany || emptyDraft())
-    setEditing(true)
-  }
-
-  const details = [
-    { icon: Building2, label: '企业编码', value: activeProfile.code || '待补企业编码' },
-    { icon: Landmark, label: '纳税人识别号', value: activeProfile.taxId || '待补纳税人识别号' },
-    { icon: MapPin, label: '注册地区', value: location },
-    { icon: Building2, label: '企业类型', value: activeProfile.enterpriseType || '待设置企业类型' },
-    { icon: BookOpenCheck, label: '所属行业', value: activeProfile.industry || '待设置所属行业' },
-    { icon: CalendarDays, label: '服务期间', value: activeProfile.serviceStart || activeProfile.serviceEnd ? `${activeProfile.serviceStart || '未设置'} 至 ${activeProfile.serviceEnd || '未设置'}` : '未设置服务期间' },
-  ]
-
-  return <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100"><section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"><header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between"><div><div className="flex items-center gap-2"><Building2 className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" /><h1 className="text-base font-semibold">企业资料</h1></div><p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">维护账套主体、纳税人类型、会计制度、所属地区、服务期间与启用账期等基础资料。</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => void refresh()} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw className="h-3.5 w-3.5" />刷新</button><button type="button" onClick={startEditing} className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]"><FilePenLine className="h-3.5 w-3.5" />编辑资料</button></div></header><div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-[minmax(0,1fr)_18rem]"><div className="border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-5 text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100"><p className="font-medium">资料范围</p><p className="mt-1">本页仅维护账套基础资料。不会保存税局、个税或工商密码，也不会发起工商、银行或税局外部请求。</p></div><p className="border border-slate-200 px-3 py-2 text-xs leading-5 text-slate-600 dark:border-slate-800 dark:text-slate-300">联系人与业务档案请在客户、供应商、人员等模块维护；银行账户请在账户登记维护；税局授权请在接口配置维护。</p></div><div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">{metrics.map((item) => <Metric key={item.label} icon={item.icon} label={item.label} value={item.value} tone={item.tone} />)}</div>{notice && <Notice value={notice} />}{isTauri && storeError && <Notice value={`企业资料读取提示：${storeError}`} />}{isTauri && !selectedCompanyId && <EmptyState message="请选择账套后查看或维护企业资料。" />}{(!isTauri || selectedCompanyId) && loading && <EmptyState message="正在读取企业资料..." />}{(!isTauri || selectedCompanyId) && !loading && <><section className="p-4"><div className="flex flex-col gap-3 border-b border-slate-200 pb-3 dark:border-slate-800 sm:flex-row sm:items-start sm:justify-between"><div><h2 className="text-sm font-semibold">账套主体</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{activeProfile.name || '尚未维护企业主体资料'}</p></div><span className="inline-flex w-fit border border-slate-300 px-2 py-1 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300">{selectedCompany?.is_active === 0 ? '已停用' : '当前可用'}</span></div><div className="grid gap-x-6 gap-y-5 py-4 sm:grid-cols-2 xl:grid-cols-3">{details.map((item) => <Detail key={item.label} icon={item.icon} label={item.label} value={item.value} />)}</div></section><section className="border-t border-slate-200 p-4 dark:border-slate-800"><h2 className="text-sm font-semibold">资料关联</h2><div className="mt-3 grid gap-3 lg:grid-cols-3"><QuickLink icon={Landmark} title="账户登记" description="维护开户行、账户用途和期初余额，避免把账户资料混入主体信息。" onClick={() => navigate('/settings/accounts')} /><QuickLink icon={CalendarDays} title="结账管理" description="查看启用期后的会计期间、结账状态和重新开放控制。" onClick={() => navigate('/settings/period-management')} /><QuickLink icon={ShieldCheck} title="税局接口配置" description="按渠道维护授权状态和授权范围，不在企业资料页存放敏感凭据。" onClick={() => navigate('/settings/tax-adapters')} /></div></section></>}</section>{editing && <CompanyEditor draft={draft} saving={saving} onChange={setDraft} onClose={() => setEditing(false)} onSubmit={save} />}</main>
-}
-
-function CompanyEditor({ draft, saving, onChange, onClose, onSubmit }: { draft: CompanyDraft; saving: boolean; onChange: (draft: CompanyDraft | ((current: CompanyDraft) => CompanyDraft)) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  const inputClass = 'h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500'
-  return <div className="fixed inset-0 z-50 flex items-end bg-slate-950/50 p-0 sm:items-center sm:justify-center sm:p-4" role="dialog" aria-modal="true" aria-label="编辑企业资料"><form onSubmit={onSubmit} className="max-h-full w-full overflow-y-auto border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-3xl"><header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800"><h2 className="text-base font-semibold">编辑企业资料</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">保存后会更新当前账套基础资料；不会保存税局、个税或工商密码。</p></header><div className="grid gap-3 p-4 sm:grid-cols-2"><Field label="企业编码 *"><input required value={draft.code} onChange={(event) => onChange((current) => ({ ...current, code: event.target.value }))} placeholder="如：COMP-001" className={inputClass} /></Field><Field label="企业名称 *"><input required value={draft.name} onChange={(event) => onChange((current) => ({ ...current, name: event.target.value }))} placeholder="请输入企业名称" className={inputClass} /></Field><Field label="纳税人识别号 *"><input required value={draft.taxId} onChange={(event) => onChange((current) => ({ ...current, taxId: event.target.value }))} placeholder="请输入纳税人识别号" className={inputClass} /></Field><Field label="纳税人类型"><select value={draft.taxpayerType} onChange={(event) => onChange((current) => ({ ...current, taxpayerType: event.target.value }))} className={inputClass}>{taxpayerTypes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></Field><Field label="会计制度"><select value={draft.accountingSystem} onChange={(event) => onChange((current) => ({ ...current, accountingSystem: event.target.value }))} className={inputClass}>{accountingSystems.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></Field><Field label="所属行业"><select value={draft.industry} onChange={(event) => onChange((current) => ({ ...current, industry: event.target.value }))} className={inputClass}><option value="">请选择行业</option>{withCurrentReferenceOption(industryOptions, draft.industry).map((option) => <option key={option} value={option}>{option}</option>)}</select></Field><div className="sm:col-span-2"><Field label="注册地区 *"><ChinaRegionSelect required value={draft} onChange={(region) => onChange((current) => ({ ...current, ...region }))} className={inputClass} /></Field></div><Field label="企业类型"><select value={draft.enterpriseType} onChange={(event) => onChange((current) => ({ ...current, enterpriseType: event.target.value }))} className={inputClass}>{withCurrentReferenceOption(enterpriseTypeOptions, draft.enterpriseType).map((option) => <option key={option} value={option}>{option}</option>)}</select></Field><Field label="启用期 *"><div className="grid grid-cols-2 gap-2"><select required value={draft.enableYear} onChange={(event) => onChange((current) => ({ ...current, enableYear: event.target.value }))} className={inputClass}>{buildEnableYearOptions(new Date().getFullYear(), draft.enableYear).map((option) => <option key={option} value={option}>{option}年</option>)}</select><select required value={draft.enableMonth} onChange={(event) => onChange((current) => ({ ...current, enableMonth: event.target.value }))} className={inputClass}>{Array.from({ length: 12 }, (_, index) => String(index + 1)).map((option) => <option key={option} value={option}>{option}月</option>)}</select></div></Field><Field label="服务开始"><input type="date" value={draft.serviceStart} onChange={(event) => onChange((current) => ({ ...current, serviceStart: event.target.value }))} className={inputClass} /></Field><Field label="服务结束"><input type="date" value={draft.serviceEnd} onChange={(event) => onChange((current) => ({ ...current, serviceEnd: event.target.value }))} className={inputClass} /></Field></div><footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800"><button type="button" onClick={onClose} className="h-8 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">取消</button><button type="submit" disabled={saving} className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"><Save className="h-3.5 w-3.5" />{saving ? '正在保存' : '保存资料'}</button></footer></form></div>
-}
-
-function Metric({ icon: Icon, label, value, tone = 'text-slate-900 dark:text-slate-100' }: { icon: LucideIcon; label: string; value: string; tone?: string }) { return <div className="px-4 py-3"><div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"><span>{label}</span><Icon className="h-4 w-4" /></div><p className={`mt-1 truncate text-lg font-semibold ${tone}`} title={value}>{value}</p></div> }
-function Detail({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) { return <div className="min-w-0"><div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"><Icon className="h-3.5 w-3.5" />{label}</div><p className="mt-1 break-words text-sm text-slate-900 dark:text-slate-100">{value}</p></div> }
-function Field({ label, children }: { label: string; children: ReactNode }) { return <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300"><span>{label}</span>{children}</label> }
-function Notice({ value }: { value: string }) { return <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{value}</div> }
-function EmptyState({ message }: { message: string }) { return <div className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">{message}</div> }
-function QuickLink({ icon: Icon, title, description, onClick }: { icon: LucideIcon; title: string; description: string; onClick: () => void }) { return <button type="button" onClick={onClick} className="border border-slate-200 bg-white p-4 text-left hover:border-sky-300 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-800 dark:hover:bg-sky-950/20"><Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" /><h3 className="mt-3 text-sm font-semibold">{title}</h3><p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{description}</p></button> }
+function CompanyDocument({company,locked=false}:{company:Company;locked?:boolean}){return <div className="min-w-0"><h2 className="break-words pt-5 text-base font-semibold">{company.name}</h2>{groups.map(group=><section key={group.title} className="border-b border-slate-200 py-4 dark:border-[#26303d]"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="text-sm font-semibold">{group.title}</h3>{group.title==='会计口径'&&locked&&<span className={'inline-flex items-center gap-1 text-xs '+muted}><LockKeyhole className="h-3.5 w-3.5"/>已初始化</span>}</div><dl className="mt-4 grid min-w-0 gap-x-6 gap-y-4 text-sm sm:grid-cols-2 xl:grid-cols-3">{group.fields.map(([key,label])=><Detail key={key} label={label} value={display(key,company[key])}/>)}</dl></section>)}<dl className="grid min-w-0 gap-4 py-4 text-xs sm:grid-cols-2"><Detail label="原创建时间" value={company.created_at||'未登记'}/><Detail label="原更新时间" value={company.updated_at||'未登记'}/></dl>{(company.bank_name||company.bank_account)&&<details className="border-t border-slate-200 py-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">旧开户登记</summary><dl className="mt-3 grid gap-4 sm:grid-cols-2"><Detail label="原开户行登记" value={company.bank_name||'未登记'}/><Detail label="原账号登记（脱敏）" value={mask(company.bank_account)}/></dl></details>}</div>}
+function Detail({label,value}:{label:string;value:string}){return <div className="min-w-0"><dt className={'text-xs '+muted}>{label}</dt><dd className="mt-1 break-words [overflow-wrap:anywhere]">{value}</dd></div>}
+function Failure({children}:{children:ReactNode}){return <p role="alert" className="p-3 text-sm text-red-700 dark:text-red-300">{children}</p>}

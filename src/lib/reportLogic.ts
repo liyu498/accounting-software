@@ -11,9 +11,9 @@ type PeriodIdentity = Pick<AccountingPeriod, 'id' | 'company_id' | 'period_year'
 
 export function quarterPeriods<T extends PeriodIdentity>(periods: readonly T[], currentPeriodId: string): T[] {
   const current = periods.find((period) => period.id === currentPeriodId)
-  if (!current) return []
+  if (!current || current.period_month < 1 || current.period_month > 12) throw new Error('所选季度账期不存在或月份无效')
   const quarterStart = Math.floor((current.period_month - 1) / 3) * 3 + 1
-  return periods
+  const result = periods
     .filter((period) => (
       period.company_id === current.company_id
       && period.period_year === current.period_year
@@ -21,6 +21,12 @@ export function quarterPeriods<T extends PeriodIdentity>(periods: readonly T[], 
       && period.period_month <= current.period_month
     ))
     .sort((left, right) => left.period_month - right.period_month)
+  for (let month = quarterStart; month <= current.period_month; month += 1) {
+    const count = result.filter(period => period.period_month === month).length
+    if (count === 0) throw new Error(`季度范围缺少 ${current.period_year}-${String(month).padStart(2, '0')} 账期，不能生成完整季报`)
+    if (count > 1) throw new Error(`季度范围内 ${month} 月账期重复，请修正后重试`)
+  }
+  return result
 }
 
 function aggregateItems<T extends { item_code: string; item_level: number; current_amount: number; year_to_date: number }>(
@@ -67,6 +73,7 @@ export function aggregateIncomeQuarter(reports: readonly IncomeStatementResult[]
     items,
     current_period_total: reports.reduce((sum, report) => sum + report.current_period_total, 0),
     year_to_date_total: latest.year_to_date_total,
+    classification_complete: reports.every(report => report.classification_complete),
   }
 }
 

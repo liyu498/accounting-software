@@ -998,7 +998,7 @@ async fn match_invoice_to_voucher_record(
     }
 
     let voucher: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT id, period_id, status FROM vouchers WHERE id = ? AND company_id = ?",
+        "SELECT id, period_id, status FROM vouchers WHERE id = ? AND company_id = ? AND (is_deleted = 0 OR is_deleted IS NULL)",
     )
     .bind(&voucher_id)
     .bind(&company_id)
@@ -1685,6 +1685,40 @@ mod tests {
         .execute(database.pool())
         .await
         .expect("creates reconciled line");
+
+        sqlx::query("UPDATE vouchers SET is_deleted = 1 WHERE id = 'voucher-1'")
+            .execute(database.pool())
+            .await
+            .unwrap();
+        let deleted_target = match_invoice_to_voucher_record(
+            database.pool(),
+            "invoice-1",
+            "voucher-1",
+            "company-1",
+            "制证会计",
+        )
+        .await;
+        assert!(
+            deleted_target.is_err(),
+            "a deleted draft must not accept a stale invoice association"
+        );
+        let unchanged: (String, Option<String>) =
+            sqlx::query_as("SELECT status, voucher_id FROM invoices WHERE id = 'invoice-1'")
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        assert_eq!(unchanged, ("verified".to_string(), None));
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM operation_audit_logs WHERE action = '关联发票与凭证'",
+        )
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 0);
+        sqlx::query("UPDATE vouchers SET is_deleted = 0 WHERE id = 'voucher-1'")
+            .execute(database.pool())
+            .await
+            .unwrap();
 
         match_invoice_to_voucher_record(
             database.pool(),

@@ -1,33 +1,15 @@
-const templateStorageKey = "accounting-preview-voucher-templates-v1";
-const typeStorageKey = "accounting-preview-voucher-template-types-v1";
-
-function readStorage(key) {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(key) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeStorage(key, value) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(key, JSON.stringify(value));
-}
+import { readTemplatePreview, saveTemplatePreview } from './templateSettingsWorkflow.js';
 
 function previewId(prefix) {
   return `${prefix}-${globalThis.crypto?.randomUUID?.() || Date.now()}`;
 }
 
 export function loadBrowserPreviewVoucherTemplateTypes(companyId) {
-  return readStorage(typeStorageKey).filter((item) => item?.company_id === companyId);
+  return readTemplatePreview(window.localStorage, 'types', companyId);
 }
 
 export function loadBrowserPreviewVoucherTemplates(companyId) {
-  return readStorage(templateStorageKey).filter(
-    (item) => item?.template?.company_id === companyId && Array.isArray(item.entries),
-  );
+  return readTemplatePreview(window.localStorage, 'templates', companyId);
 }
 
 export function createBrowserPreviewVoucherTemplateType(companyId, name, sortOrder) {
@@ -37,7 +19,7 @@ export function createBrowserPreviewVoucherTemplateType(companyId, name, sortOrd
     name,
     sort_order: sortOrder,
   };
-  writeStorage(typeStorageKey, [...readStorage(typeStorageKey), item]);
+  saveTemplatePreview(window.localStorage, 'types', companyId, item);
   return item;
 }
 
@@ -52,6 +34,6 @@ export function createBrowserPreviewVoucherTemplate(input) {
     },
     entries: input.entries,
   };
-  writeStorage(templateStorageKey, [...readStorage(templateStorageKey), item]);
+  saveTemplatePreview(window.localStorage, 'templates', input.companyId, item);
   return item;
 }

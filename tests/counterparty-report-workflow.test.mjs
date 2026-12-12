@@ -49,6 +49,12 @@ test('counterparty detail filters type and sorts newest documents first', () => 
   assert.equal(buildCounterpartyDetail(records, 'payable')[0].counterparty, '乙供应商')
 })
 
+test('document summaries reject missing or inconsistent money instead of treating it as zero', () => {
+  for (const changes of [{ totalAmount: Number.NaN }, { settledAmount: Number.POSITIVE_INFINITY }, { balanceAmount: null }, { balanceAmount: 999 }, { settledAmount: -1 }]) {
+    assert.throws(() => buildCounterpartySummary([{ ...records[0], ...changes }], 'receivable'), /金额/)
+  }
+})
+
 test('application exposes four dedicated receivable and payable report views', () => {
   const workspace = fs.readFileSync('src/pages/operations/CounterpartyReportWorkspace.tsx', 'utf8')
   const app = fs.readFileSync('src/App.tsx', 'utf8')

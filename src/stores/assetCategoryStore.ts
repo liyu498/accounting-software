@@ -50,11 +50,13 @@ const toCommandInput = (input: AssetCategoryInput) => ({
   is_enabled: input.isEnabled === undefined ? undefined : input.isEnabled ? 1 : 0,
 })
 
+export const getAssetCategories = (companyId: string) => invoke<AssetCategory[]>('get_asset_categories', { companyId })
+
 export const useAssetCategoryStore = create<AssetCategoryState>((set) => ({
   assetCategories: [], isLoading: false, error: null,
   fetchAssetCategories: async (companyId) => {
     set({ isLoading: true, error: null })
-    try { set({ assetCategories: await invoke<AssetCategory[]>('get_asset_categories', { companyId }), isLoading: false }) }
+    try { set({ assetCategories: await getAssetCategories(companyId), isLoading: false }) }
     catch (error) { set({ error: String(error), isLoading: false }) }
   },
   createAssetCategory: async (input) => {

@@ -21,6 +21,24 @@ test("quarter periods stay inside the selected company, year, and quarter", () =
   );
 });
 
+test('quarter periods reject missing and duplicated months instead of publishing partial totals', () => {
+  const april = { id: 'apr', company_id: 'c1', period_year: 2026, period_month: 4 };
+  const june = { id: 'jun', company_id: 'c1', period_year: 2026, period_month: 6 };
+  assert.throws(() => reportLogic.quarterPeriods([april, june], 'jun'), /缺少.*5/);
+  assert.throws(() => reportLogic.quarterPeriods([april, { ...april, id: 'duplicate' }], 'apr'), /重复/);
+  assert.throws(() => reportLogic.quarterPeriods([april], 'missing'), /不存在/);
+});
+
+test('quarter income classification includes earlier months rather than only the last month', () => {
+  const item = { item_code: 'IS1', item_level: 1, current_amount: 1, year_to_date: 1 };
+  const report = { items: [item], current_period_total: 1, year_to_date_total: 1 };
+  const income = reportLogic.aggregateIncomeQuarter([
+    { ...report, classification_complete: false },
+    { ...report, classification_complete: true },
+  ]);
+  assert.equal(income.classification_complete, false);
+});
+
 test("quarter income and cash-flow reports sum quarter activity and retain current YTD", () => {
   assert.notEqual(reportLogic, null, "report logic module is missing");
   const income = reportLogic.aggregateIncomeQuarter([

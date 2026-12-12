@@ -36,8 +36,12 @@ import { useCompanyStore, type Company } from '../../stores/companyStore'
 import { usePeriodStore } from '../../stores/periodStore'
 import { exportHtmlToPdf, sanitizePrintableHtml } from '../../lib/pdfExport'
 import { exportRowsToXlsx } from '../../lib/xlsxExport'
-import { recordAuditLog, recordExportJob, useExportJobs, type ExportJob } from '../../lib/exportJobs'
+import { downloadNewExport, recordAuditLog, recordExportJob } from '../../lib/exportJobs'
+import {DownloadWorkspace} from '../operations/DownloadWorkspace'
 import { recordLocalImportJob } from '../../lib/localFileRegistry'
+import { AgencyClosingWorkspace } from './AgencyClosingWorkspace'
+import { AgencyAuthorizationWorkspace } from './AgencyAuthorizationWorkspace'
+import { normalizeAgencyBatchPeriod } from '../../lib/agencyClosingWorkflow.js'
 
 export type AgencyModuleKind =
   | 'clients'
@@ -58,6 +62,7 @@ interface AgencyRow {
   id: string
   status: '待处理' | '进行中' | '已完成' | '异常' | '待确认'
   values: Record<string, string>
+  automationJob?: AutomationJob
 }
 
 interface AgencyConfig {
@@ -212,12 +217,12 @@ const configs: Record<AgencyModuleKind, AgencyConfig> = {
       { key: 'statusText', label: '生成状态' },
       { key: 'createdAt', label: '生成时间' },
       { key: 'creator', label: '发起人' },
-      { key: 'expireAt', label: '过期时间' },
+      { key: 'expireAt', label: '原件保留' },
       { key: 'hash', label: '任务指纹' },
     ],
     rows: [],
     queueTitle: '下载规则',
-    queue: ['只展示本机已生成的导出任务记录；文件过期后需在原模块重新生成', '批量下载保留文件清单、生成状态、发起人和任务指纹', '申报包和回执下载需受客户范围权限控制'],
+    queue: ['旧任务缺失的原件不作补造。', '原件状态与导出任务状态分别保留。', '归档文件不自动过期，清理不删除用户另存文件。'],
     notes: ['下载中心用于机构层跨客户文件，不替代单账套内当前模块的导出按钮。', '固定 Excel/PDF 模板在生成时写入本地导出记录；下载中心不伪造文件。'],
   },
   dataStats: {
@@ -349,40 +354,6 @@ const configs: Record<AgencyModuleKind, AgencyConfig> = {
   },
 }
 
-function exportJobToAgencyRow(job: ExportJob): AgencyRow {
-  return {
-    id: job.id,
-    status: job.status === '已完成' ? '已完成' : job.status === '待确认' ? '待确认' : '异常',
-    values: {
-      fileName: job.fileName,
-      customer: job.moduleName.startsWith('机构-') ? '机构批量任务' : '当前账套/客户',
-      type: job.format,
-      period: extractAgencyExportPeriod(job),
-      statusText: job.status,
-      createdAt: job.createdAt,
-      creator: job.operator,
-      expireAt: job.expireAt,
-      hash: job.hash,
-    },
-  }
-}
-
-function extractAgencyExportPeriod(job: ExportJob) {
-  const match = `${job.fileName} ${job.scope}`.match(/(20\d{2})[-./年]?(\d{2})(?:月)?/)
-  return match ? `${match[1]}-${match[2]}` : '未标注'
-}
-
-function summarizeAgencyDownloadJobs(rows: AgencyRow[]) {
-  const completed = rows.filter((row) => row.status === '已完成').length
-  const pending = rows.filter((row) => row.status === '待确认').length
-  const abnormal = rows.filter((row) => row.status === '异常').length
-  return [
-    { label: '文件记录', value: `${rows.length} 个`, tone: 'blue' as const },
-    { label: '已生成', value: `${completed} 个`, tone: 'green' as const },
-    { label: '待确认', value: `${pending} 个`, tone: 'amber' as const },
-    { label: '异常', value: `${abnormal} 个`, tone: 'red' as const },
-  ]
-}
 
 function getAgencyTabConfig(baseConfig: AgencyConfig, activeTab: string): AgencyConfig {
   if (baseConfig.title === '机构下载中心') {
@@ -772,29 +743,26 @@ function getAgencyToolbarMeta(kind: AgencyModuleKind): AgencyToolbarMeta {
 }
 
 export function AgencyModulePage({ kind }: AgencyModulePageProps) {
+  return kind==='authorizationCenter'?<AgencyAuthorizationWorkspace/>:kind==='downloadCenter'?<DownloadWorkspace scopeKind="agency"/>:<AgencyModuleContent kind={kind}/>
+}
+
+function AgencyModuleContent({ kind }: AgencyModulePageProps) {
   const navigate = useNavigate()
   const { companies, fetchCompanies, selectCompany } = useCompanyStore()
   const { fetchPeriods, fetchVoucherWords } = usePeriodStore()
   const currentPeriodId = usePeriodStore((state) => state.currentPeriodId)
   const periods = usePeriodStore((state) => state.periods)
   const currentPeriod = useMemo(() => periods.find((period) => period.id === currentPeriodId), [currentPeriodId, periods])
-  const agencyPeriodLabel = currentPeriod
+  const companyPeriodLabel = currentPeriod
     ? `${currentPeriod.period_year}-${String(currentPeriod.period_month).padStart(2, '0')}`
     : ''
+  const [batchPeriod,setBatchPeriod]=useState(()=>{try{return normalizeAgencyBatchPeriod(localStorage.getItem('accounting-agency-batch-period-v1'))||companyPeriodLabel}catch{return companyPeriodLabel}})
+  const agencyPeriodLabel = kind==='batchOps' ? batchPeriod : companyPeriodLabel
   const agencyPeriodDisplayLabel = agencyPeriodLabel || '未选择账期'
   const baseConfig = configs[kind]
   const detailMeta = getAgencyDetailMeta(kind)
   const toolbarMeta = getAgencyToolbarMeta(kind)
-  const exportJobs = useExportJobs('agency')
-  const config = useMemo(() => {
-    if (kind !== 'downloadCenter') return baseConfig
-    const dynamicRows = exportJobs.map(exportJobToAgencyRow)
-    return {
-      ...baseConfig,
-      rows: dynamicRows,
-      summary: summarizeAgencyDownloadJobs(dynamicRows),
-    }
-  }, [baseConfig, exportJobs, kind])
+  const config = baseConfig
   const [remoteRows, setRemoteRows] = useState<AgencyRow[] | null>(null)
   const [agencyOverview, setAgencyOverview] = useState<AgencyOperationOverview | null>(null)
   const [isLoadingRows, setIsLoadingRows] = useState(false)
@@ -811,6 +779,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   const [detailRow, setDetailRow] = useState<AgencyRow | null>(null)
   const [batchTaskItems, setBatchTaskItems] = useState<AgencyBatchTaskItem[]>([])
   const [batchTaskItemsLoading, setBatchTaskItemsLoading] = useState(false)
+  const [closingTaskId,setClosingTaskId]=useState('')
   const [showBatchTaskDialog, setShowBatchTaskDialog] = useState(false)
   const [selectedBatchTaskTypes, setSelectedBatchTaskTypes] = useState<string[]>(() => agencyBatchTaskOptions.map((option) => option.id))
   const [showContractDialog, setShowContractDialog] = useState(false)
@@ -860,6 +829,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
     riskMessage: '',
   })
   const [showAutomationReviewDialog, setShowAutomationReviewDialog] = useState(false)
+  const automationReviewOriginal = useRef<AutomationJob | null>(null)
   const [automationReviewDraft, setAutomationReviewDraft] = useState({
     id: '',
     companyId: '',
@@ -1024,6 +994,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   }
 
   const handleViewRow = async (row: AgencyRow) => {
+    if(kind==='batchOps'&&row.values.taskType==='closing_precheck'){setClosingTaskId(row.id);setActiveTab('批量结账');return}
     const object = rowObjectLabel(row)
     writeAgencyAudit('查看明细', `${pageConfig.title}-${object}`)
     setDetailRow(row)
@@ -1149,11 +1120,25 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   }
 
   const openAutomationReview = (row: AgencyRow) => {
+    const job = row.automationJob
+    if (!job) { setOperationNotice('未读取任务原始定义，请刷新后重试。'); return }
+    automationReviewOriginal.current = job
+    if (job.jobType !== 'tax_profile_collection') {
+      useCompanyStore.getState().selectCompany(job.companyId)
+      void usePeriodStore.getState().fetchPeriods(job.companyId).then(() => {
+        if (automationReviewOriginal.current !== job || useCompanyStore.getState().selectedCompanyId !== job.companyId) return
+        const period = usePeriodStore.getState().periods.find(item => item.company_id === job.companyId && `${item.period_year}-${String(item.period_month).padStart(2, '0')}` === job.period)
+        if (!period) { setOperationNotice('未找到任务原账期，不能在其他账期代为复核。'); return }
+        usePeriodStore.getState().setCurrentPeriod(period.id)
+        navigate((job.jobType === 'voucher_suggestion' ? '/ai/suggestions' : '/ai/recognition') + '?task=' + encodeURIComponent(job.id))
+      })
+      return
+    }
     setAutomationReviewDraft({
       id: row.id,
       companyId: row.values.companyId || 'browser-preview',
       taskName: row.values.name || row.id,
-      status: row.values.jobStatus || 'reviewing',
+      status: row.values.jobStatus === 'queued' ? 'completed' : row.values.jobStatus || 'failed',
       confidence: row.values.confidenceValue || '',
       riskLevel: row.values.riskLevel || 'normal',
       resultSummary: row.values.resultSummary || row.values.result || '',
@@ -1162,6 +1147,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   }
 
   const handleProcessRow = async (row: AgencyRow) => {
+    if(kind==='batchOps'&&row.values.taskType==='closing_precheck'){setClosingTaskId(row.id);setActiveTab('批量结账');return}
     const object = rowObjectLabel(row)
     if (kind === 'batchOps') {
       if (row.status !== '待处理') {
@@ -1233,6 +1219,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   }
 
   const handleReviewBatchTask = async (row: AgencyRow, decision: 'approved' | 'rejected') => {
+    if(row.values.taskType==='closing_precheck'){setClosingTaskId(row.id);setActiveTab('批量结账');return}
     const object = rowObjectLabel(row)
     if (row.status !== '待确认' || row.values.approval !== '需审批') {
       setOperationNotice(`${object} 当前不在待审批状态。`)
@@ -1255,6 +1242,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   }
 
   const handleRunBatchTask = async (row: AgencyRow) => {
+    if(row.values.taskType==='closing_precheck'){setClosingTaskId(row.id);setActiveTab('批量结账');return}
     const object = rowObjectLabel(row)
     if (row.values.taskStatus !== 'prechecked') {
       setOperationNotice(`${object} 尚未完成预检或审批，不能执行。`)
@@ -1433,14 +1421,16 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
     const fileName = `${pageConfig.title}-${agencyPeriodLabel}.xlsx`
     const scope = `${agencyPeriodLabel}/${activeTab}/${query.trim() || '全部'}`
     try {
-      await exportRowsToXlsx({
+      const artifact=await exportRowsToXlsx({
         sheetRows: buildAgencySheetRows(pageConfig, filteredRows, exportedAt, activeTab, query.trim(), agencyPeriodLabel),
         columnWidths: [{ wch: 18 }, { wch: 12 }, ...pageConfig.columns.map((column) => ({ wch: Math.max(14, column.label.length * 3) }))],
         sheetName: pageConfig.title,
         fileName,
+        deferDownload:true,
       })
-      await recordExportJob({
+      const job=await recordExportJob({
         scopeKind: 'agency',
+        sourceResource:'settings',artifact,
         fileName,
         moduleName: `机构-${pageConfig.title}`,
         format: 'Excel',
@@ -1448,6 +1438,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
         templateKind: 'agency',
         rowCount: filteredRows.length,
       })
+      await downloadNewExport(job,artifact)
       writeAgencyAudit('导出Excel', fileName)
     } catch (error) {
       setOperationNotice(`Excel 导出或下载中心登记失败：${String(error)}`)
@@ -1470,9 +1461,9 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
       printWindow.document.write(sanitizePrintableHtml(html))
       printWindow.document.close()
       printWindow.focus()
-      printWindow.print()
       await recordExportJob({
         scopeKind: 'agency',
+        sourceResource:'settings',
         fileName,
         moduleName: `机构-${pageConfig.title}`,
         format: '打印预览',
@@ -1480,9 +1471,11 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
         templateKind: 'agency',
         rowCount: filteredRows.length,
       })
+      printWindow.print()
       writeAgencyAudit('打印', fileName)
     } catch (error) {
-      setOperationNotice(`打印预览已打开，但下载中心登记失败：${String(error)}`)
+      printWindow.close()
+      setOperationNotice(`打印任务未完成：${String(error)}`)
       writeAgencyAudit('打印登记失败', fileName, '普通', '失败')
     }
   }
@@ -1492,13 +1485,15 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
     const fileName = `${pageConfig.title}-${agencyPeriodLabel}.pdf`
     const scope = `${agencyPeriodLabel}/${activeTab}/${query.trim() || '全部'}`
     try {
-      await exportHtmlToPdf({
+      const artifact=await exportHtmlToPdf({
         html: buildAgencyPrintHtml(pageConfig, filteredRows, exportedAt, activeTab, query.trim(), agencyPeriodLabel),
         fileName,
         pageTitle: `${pageConfig.title} ${agencyPeriodLabel}`,
+        deferDownload:true,
       })
-      await recordExportJob({
+      const job=await recordExportJob({
         scopeKind: 'agency',
+        sourceResource:'settings',artifact,
         fileName,
         moduleName: `机构-${pageConfig.title}`,
         format: 'PDF',
@@ -1506,6 +1501,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
         templateKind: 'agency',
         rowCount: filteredRows.length,
       })
+      await downloadNewExport(job,artifact)
       writeAgencyAudit('导出PDF', fileName)
     } catch (error) {
       setOperationNotice(`PDF 导出或下载中心登记失败：${String(error)}`)
@@ -1629,6 +1625,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
       confidence,
       riskLevel: automationReviewDraft.riskLevel,
       resultSummary: automationReviewDraft.resultSummary || undefined,
+      expectedJob: automationReviewOriginal.current || undefined,
     })
     if (!result.success || !result.data) {
       setOperationNotice(`保存任务复核失败：${result.error || '未知错误'}`)
@@ -1665,7 +1662,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
   }
 
   return (
-    <div className="h-full min-w-0 bg-[#f3f6fa] text-slate-900">
+    <div className="min-w-0 text-slate-900 dark:text-slate-100">
       <input ref={importFileRef} type="file" multiple accept=".xlsx,.csv,.pdf,.ofd,.zip,.jpg,.jpeg,.png" className="hidden" onChange={(event) => void handleAgencyImportFiles(event)} />
       {showDataStatsScopeDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="统计口径与范围">
@@ -1688,8 +1685,8 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
               {config.queue.map((item, index) => <p key={item}>{index + 1}. {item}</p>)}
             </div>
-            <div className="flex justify-end border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => setShowDataStatsScopeDialog(false)} className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">确认</button>
+            <div className="flex justify-end border-t border-slate-200 px-4 py-3 dark:border-[#26303d]">
+              <button type="button" onClick={() => setShowDataStatsScopeDialog(false)} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">确认</button>
             </div>
           </div>
         </div>
@@ -1713,10 +1710,10 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
               </label>
             </div>
             <div className="flex justify-between gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => setStatusFilterDraft('全部')} className="h-8 text-xs text-[#1f65a7] hover:underline">重置</button>
+              <button type="button" onClick={() => setStatusFilterDraft('全部')} className="h-8 text-xs text-[#145369] hover:underline dark:text-[#67c6df]">重置</button>
               <div className="flex gap-2">
-                <button type="button" onClick={() => setShowAgencyFilterDialog(false)} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-                <button type="button" onClick={applyAgencyStatusFilter} className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">应用筛选</button>
+                <button type="button" onClick={() => setShowAgencyFilterDialog(false)} className="h-8 rounded-md border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#2d3a4b] dark:text-slate-200 dark:hover:bg-[#222c3a]">取消</button>
+                <button type="button" onClick={applyAgencyStatusFilter} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">应用筛选</button>
               </div>
             </div>
           </div>
@@ -1787,7 +1784,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
               <button type="button" onClick={() => { setShowContractDialog(false); resetContractEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-              <button type="submit" className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">{editingContractId ? '保存合同变更' : '保存服务合同'}</button>
+              <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingContractId ? '保存合同变更' : '保存服务合同'}</button>
             </div>
           </form>
         </div>
@@ -1857,7 +1854,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
               <button type="button" onClick={() => { setShowFeeDialog(false); resetFeeEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-              <button type="submit" className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">{editingFeeId ? '保存收费变更' : '保存收费记录'}</button>
+              <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingFeeId ? '保存收费变更' : '保存收费记录'}</button>
             </div>
           </form>
         </div>
@@ -1923,7 +1920,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
               <button type="button" onClick={() => { setShowCollaborationDialog(false); resetCollaborationEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-              <button type="submit" className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">{editingCollaborationId ? '保存协同变更' : '保存协同事项'}</button>
+              <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingCollaborationId ? '保存协同变更' : '保存协同事项'}</button>
             </div>
           </form>
         </div>
@@ -1942,16 +1939,16 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
               <label className="space-y-1 text-xs text-slate-600">
                 <span>复核状态</span>
                 <select value={automationReviewDraft.status} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
-                  <option value="queued">待处理</option><option value="reviewing">复核中</option><option value="completed">已完成</option><option value="failed">已驳回/失败</option>
+                  <option value="completed">已完成</option><option value="failed">已驳回/失败</option>
                 </select>
               </label>
               <label className="space-y-1 text-xs text-slate-600">
                 <span>AI 置信度</span>
-                <input min="0" max="1" step="0.01" type="number" value={automationReviewDraft.confidence} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, confidence: event.target.value }))} placeholder="例如：0.92" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input readOnly min="0" max="1" step="0.01" type="number" value={automationReviewDraft.confidence} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, confidence: event.target.value }))} placeholder="例如：0.92" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
               </label>
               <label className="space-y-1 text-xs text-slate-600">
                 <span>风险级别</span>
-                <select value={automationReviewDraft.riskLevel} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, riskLevel: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select disabled value={automationReviewDraft.riskLevel} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, riskLevel: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
                   <option value="normal">正常</option><option value="medium">中风险</option><option value="high">高风险</option>
                 </select>
               </label>
@@ -1962,7 +1959,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
               <button type="button" onClick={() => setShowAutomationReviewDialog(false)} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-              <button type="submit" className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">保存复核结论</button>
+              <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">保存复核结论</button>
             </div>
           </form>
         </div>
@@ -2035,7 +2032,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
               <button type="button" onClick={() => { setShowAuthorizationDialog(false); resetAuthorizationEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-              <button type="submit" className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]">{editingAuthorization ? '保存授权变更' : '保存授权记录'}</button>
+              <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingAuthorization ? '保存授权变更' : '保存授权记录'}</button>
             </div>
           </form>
         </div>
@@ -2053,7 +2050,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             <div className="space-y-3 p-4">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-500">已选择 {selectedBatchTaskTypes.length} / {agencyBatchTaskOptions.length} 类任务</span>
-                <button type="button" onClick={() => setSelectedBatchTaskTypes((selected) => selected.length === agencyBatchTaskOptions.length ? [] : agencyBatchTaskOptions.map((option) => option.id))} className="text-[#1f65a7] hover:underline">
+                <button type="button" onClick={() => setSelectedBatchTaskTypes((selected) => selected.length === agencyBatchTaskOptions.length ? [] : agencyBatchTaskOptions.map((option) => option.id))} className="text-[#145369] hover:underline dark:text-[#67c6df]">
                   {selectedBatchTaskTypes.length === agencyBatchTaskOptions.length ? '清空选择' : '全选任务'}
                 </button>
               </div>
@@ -2061,7 +2058,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                 {agencyBatchTaskOptions.map((option) => {
                   const checked = selectedBatchTaskTypes.includes(option.id)
                   return (
-                    <label key={option.id} className={cn('flex cursor-pointer gap-3 border p-3', checked ? 'border-[#1f65a7] bg-blue-50' : 'border-slate-200 bg-white')}>
+                    <label key={option.id} className={cn('flex cursor-pointer gap-3 border p-3', checked ? 'border-[#145369] bg-blue-50' : 'border-slate-200 bg-white')}>
                       <input
                         type="checkbox"
                         aria-label={`选择 ${option.label}`}
@@ -2081,11 +2078,11 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                   )
                 })}
               </div>
-              <p className="border-l-2 border-[#1f65a7] bg-blue-50 px-3 py-2 text-xs leading-5 text-slate-700">安全边界：创建阶段只生成本地预检任务。预检与审批通过后，采集、凭证建议、申报包和回执归档进入本地队列；批量结账会逐账套执行完整会计校验并立即结账。系统不会伪造税局或银行提交、扣款和回执结果。</p>
+              <p className="border-l-2 border-[#145369] bg-blue-50 px-3 py-2 text-xs leading-5 text-slate-700">安全边界：创建阶段只生成本地预检任务。预检与审批通过后，采集、凭证建议、申报包和回执归档进入本地队列；批量结账会逐账套执行完整会计校验并立即结账。系统不会伪造税局或银行提交、扣款和回执结果。</p>
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
               <button type="button" onClick={() => setShowBatchTaskDialog(false)} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
-              <button type="button" disabled={selectedBatchTaskTypes.length === 0} onClick={() => void handleCreateBatchTasks()} className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:bg-slate-400">创建本地预检任务</button>
+              <button type="button" disabled={selectedBatchTaskTypes.length === 0} onClick={() => void handleCreateBatchTasks()} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:bg-slate-400">创建本地预检任务</button>
             </div>
           </div>
         </div>
@@ -2121,14 +2118,15 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
           </div>
         </div>
       )}
-      <div className="border border-slate-200 bg-white">
-        <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-1.5">
+      <div className="overflow-hidden rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 dark:border-[#26303d]">
           <div className="min-w-0">
             <h1 className="text-base font-semibold">{pageConfig.title}</h1>
-            <p className="text-xs text-slate-500">{pageConfig.description}</p>
-            {usesAgencyPreviewRows && <p className="mt-1 text-xs text-sky-700 dark:text-sky-300">浏览器本地台账：列表与汇总读取本机保存的预览记录，可在当前模块继续维护。</p>}
+            <p className="text-xs text-slate-500 dark:text-slate-400">{pageConfig.description}</p>
+            {usesAgencyPreviewRows && <p className="mt-1 text-xs text-[#145369] dark:text-[#67c6df]">浏览器本地台账：列表与汇总读取本机保存的预览记录，可在当前模块继续维护。</p>}
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {kind==='batchOps'&&<label className="mr-2 min-w-0 text-xs">机构批量账期<input type="month" aria-label="机构批量账期" min="1900-01" max="9999-12" value={agencyPeriodLabel} onChange={event=>{const value=normalizeAgencyBatchPeriod(event.target.value);setBatchPeriod(value);setClosingTaskId('');try{localStorage.setItem('accounting-agency-batch-period-v1',value)}catch{setOperationNotice('机构账期已切换，本机选择未能保存。')}}} className="ml-2 h-8 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-[#344254] dark:bg-[#0e131a]"/></label>}
             <ToolButton icon={<RefreshCw className={cn('h-3.5 w-3.5', isLoadingRows && 'animate-spin')} />} label={toolbarMeta.refreshLabel} onClick={handleRefresh} />
             {toolbarMeta.importLabel && <ToolButton icon={<Upload className="h-3.5 w-3.5" />} label={toolbarMeta.importLabel} onClick={handleImport} />}
             <ToolButton icon={<Download className="h-3.5 w-3.5" />} label={toolbarMeta.excelLabel} onClick={handleExportExcel} />
@@ -2137,7 +2135,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             <button
               type="button"
               onClick={handlePrimaryAction}
-              className="inline-flex h-8 items-center gap-1 rounded bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]"
+              className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]"
             >
               <Play className="h-3.5 w-3.5" />
               {pageConfig.primaryAction}
@@ -2145,20 +2143,20 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
           </div>
         </div>
         {operationNotice && (
-          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-5 text-amber-800">
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-5 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
             {operationNotice}
           </div>
         )}
 
-        <div className="flex min-h-10 items-center gap-1 overflow-x-auto border-b border-slate-200 bg-[#f8fbff] px-3">
+        <div className="flex min-h-10 flex-wrap items-center gap-1 border-b border-slate-200 bg-slate-50/80 px-3 dark:border-[#26303d] dark:bg-[#19212b]">
           {config.tabs.map((tab) => (
             <button
               key={tab}
               type="button"
               onClick={() => setActiveTab(tab)}
               className={cn(
-                'h-7 rounded px-3 text-xs',
-                activeTab === tab ? 'bg-[#1f65a7] text-white' : 'text-slate-600 hover:bg-white hover:text-[#1f65a7]'
+                'h-7 rounded-md px-3 text-xs font-medium transition-colors',
+                activeTab === tab ? 'bg-[#145369] text-white' : 'text-slate-600 hover:bg-white hover:text-[#145369] dark:text-slate-300 dark:hover:bg-[#222c3a] dark:hover:text-[#67c6df]'
               )}
             >
               {tab}
@@ -2166,23 +2164,24 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
           ))}
         </div>
 
-        <div className="grid grid-cols-2 border-b border-slate-200 lg:grid-cols-4">
+        {kind==='batchOps'&&activeTab==='批量结账'?<AgencyClosingWorkspace key={agencyPeriodLabel} period={agencyPeriodLabel} requestedTaskId={closingTaskId} onChanged={loadRemoteRows}/>:<>
+        <div className="grid grid-cols-2 border-b border-slate-200 lg:grid-cols-4 dark:border-[#26303d]">
           {summary.map((item) => (
-            <div key={item.label} className="border-r border-slate-200 px-4 py-3 last:border-r-0">
-              <div className="text-xs text-slate-500">{item.label}</div>
+            <div key={item.label} className="border-r border-slate-200 px-4 py-3 last:border-r-0 dark:border-[#26303d]">
+              <div className="text-xs text-slate-500 dark:text-slate-400">{item.label}</div>
               <div className={cn('mt-1 text-xl font-semibold tabular-nums', toneClass(item.tone))}>{item.value}</div>
             </div>
           ))}
         </div>
 
-        <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-1.5">
+        <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-[#26303d]">
           <div className="relative min-w-64 flex-1 sm:flex-none">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={pageConfig.keywordPlaceholder}
-              className="h-8 w-full rounded border border-slate-300 bg-white pl-8 pr-2 text-xs outline-none focus:border-[#1f65a7] sm:w-80"
+              className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-2 text-xs outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] sm:w-80"
             />
           </div>
           <ToolButton
@@ -2190,64 +2189,64 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             label={statusFilter === '全部' ? '筛选' : `筛选：${statusFilter}`}
             onClick={openAgencyFilterDialog}
           />
-          <span className="ml-auto text-xs text-slate-500">当前视图: {activeTab} · 显示 {pageStart}-{pageEnd} / {filteredRows.length} 条</span>
+          <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">当前视图: {activeTab} · 显示 {pageStart}-{pageEnd} / {filteredRows.length} 条</span>
         </div>
 
         <div className="grid min-h-[440px] min-w-0 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_300px]">
           <div className="flex min-w-0 flex-col">
             <div className="max-w-full overflow-auto">
               <table className="w-full min-w-[840px] border-collapse text-xs">
-                <thead className="sticky top-0 bg-[#e8eef6] text-slate-700">
+                <thead className="sticky top-0 bg-slate-50/90 text-slate-700 dark:bg-[#18202a] dark:text-slate-200">
                   <tr>
-                    <th className="w-10 border-b border-r border-slate-300 px-2 py-2 text-left">选</th>
-                    <th className="w-20 border-b border-r border-slate-300 px-2 py-2 text-left">状态</th>
+                    <th className="w-10 border-b border-r border-slate-200 px-2 py-2 text-left dark:border-[#26303d]">选</th>
+                    <th className="w-20 border-b border-r border-slate-200 px-2 py-2 text-left dark:border-[#26303d]">状态</th>
                     {pageConfig.columns.map((column) => (
-                      <th key={column.key} className={cn('border-b border-r border-slate-300 px-2 py-2', alignClass(column.align))}>{column.label}</th>
+                      <th key={column.key} className={cn('border-b border-r border-slate-200 px-2 py-2 dark:border-[#26303d]', alignClass(column.align))}>{column.label}</th>
                     ))}
-                    <th className="w-36 border-b border-slate-300 px-2 py-2 text-right">操作</th>
+                    <th className="w-36 border-b border-slate-200 px-2 py-2 text-right dark:border-[#26303d]">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagedRows.map((row) => (
-                    <tr key={row.id} className="hover:bg-[#f8fbff]">
-                      <td className="border-b border-r border-slate-200 px-2 py-2"><input type="checkbox" aria-label={`选择记录 ${row.id}`} /></td>
-                      <td className="border-b border-r border-slate-200 px-2 py-2"><StatusBadge value={row.status} /></td>
+                    <tr key={row.id} className="hover:bg-slate-50/80 dark:hover:bg-[#1d2633]">
+                      <td className="border-b border-r border-slate-200 px-2 py-2 dark:border-[#26303d]"><input type="checkbox" aria-label={`选择记录 ${row.id}`} /></td>
+                      <td className="border-b border-r border-slate-200 px-2 py-2 dark:border-[#26303d]"><StatusBadge value={row.status} /></td>
                       {pageConfig.columns.map((column) => (
-                        <td key={column.key} className={cn('border-b border-r border-slate-200 px-2 py-2', alignClass(column.align))}>
+                        <td key={column.key} className={cn('border-b border-r border-slate-200 px-2 py-2 dark:border-[#26303d]', alignClass(column.align))}>
                           {row.values[column.key]}
                         </td>
                       ))}
-                      <td className="whitespace-nowrap border-b border-slate-200 px-2 py-2 text-right">
-                        <button type="button" onClick={() => void handleViewRow(row)} className="mr-2 text-[#1f65a7] hover:underline">
+                      <td className="whitespace-nowrap border-b border-slate-200 px-2 py-2 text-right dark:border-[#26303d]">
+                        <button type="button" onClick={() => void handleViewRow(row)} className="mr-2 text-[#145369] hover:underline dark:text-[#67c6df]">
                           查看
                         </button>
                         {kind === 'batchOps' && row.status === '待处理' && (
-                          <button type="button" onClick={() => void handleProcessRow(row)} className="mr-2 text-[#1f65a7] hover:underline">
+                          <button type="button" onClick={() => void handleProcessRow(row)} className="mr-2 text-[#145369] hover:underline dark:text-[#67c6df]">
                             执行预检
                           </button>
                         )}
                         {kind === 'batchOps' && row.status === '待确认' && row.values.approval === '需审批' && (
                           <>
-                            <button type="button" onClick={() => void handleReviewBatchTask(row, 'approved')} className="mr-2 text-emerald-700 hover:underline">
+                            <button type="button" onClick={() => void handleReviewBatchTask(row, 'approved')} className="mr-2 text-emerald-700 hover:underline dark:text-emerald-300">
                               通过预检
                             </button>
-                            <button type="button" onClick={() => void handleReviewBatchTask(row, 'rejected')} className="mr-2 text-rose-700 hover:underline">
+                            <button type="button" onClick={() => void handleReviewBatchTask(row, 'rejected')} className="mr-2 text-rose-700 hover:underline dark:text-rose-300">
                               驳回预检
                             </button>
                           </>
                         )}
                         {kind === 'batchOps' && row.values.taskStatus === 'prechecked' && (
-                          <button type="button" onClick={() => void handleRunBatchTask(row)} className="mr-2 text-emerald-700 hover:underline">
+                          <button type="button" onClick={() => void handleRunBatchTask(row)} className="mr-2 text-emerald-700 hover:underline dark:text-emerald-300">
                             执行任务
                           </button>
                         )}
                         {kind !== 'batchOps' && (
-                          <button type="button" onClick={() => void handleProcessRow(row)} className="mr-2 text-[#1f65a7] hover:underline">
+                          <button type="button" onClick={() => void handleProcessRow(row)} className="mr-2 text-[#145369] hover:underline dark:text-[#67c6df]">
                             {detailMeta.processLabel}
                           </button>
                         )}
                         {kind === 'clients' && (
-                          <button type="button" onClick={() => handleEnterAccount(row)} className="text-[#1f65a7] hover:underline">
+                          <button type="button" onClick={() => handleEnterAccount(row)} className="text-[#145369] hover:underline dark:text-[#67c6df]">
                             进入账套
                           </button>
                         )}
@@ -2256,10 +2255,10 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                   ))}
                   {pagedRows.length === 0 && (
                     <tr>
-                      <td colSpan={pageConfig.columns.length + 3} className="border-b border-slate-200 px-3 py-12 text-center">
+                      <td colSpan={pageConfig.columns.length + 3} className="border-b border-slate-200 px-3 py-12 text-center dark:border-[#26303d]">
                         <div className="mx-auto flex max-w-xl flex-col items-center gap-2">
-                          <p className="text-sm font-semibold text-slate-700">{agencyEmptyTitle}</p>
-                          <p className="max-w-lg text-xs leading-5 text-slate-500">{agencyEmptyDescription}</p>
+                          <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">{agencyEmptyTitle}</p>
+                          <p className="max-w-lg text-xs leading-5 text-slate-500 dark:text-slate-400">{agencyEmptyDescription}</p>
                           <button
                             type="button"
                             onClick={() => {
@@ -2269,7 +2268,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                               }
                               void handlePrimaryAction()
                             }}
-                            className="mt-1 h-8 border border-[#1f65a7] px-3 text-xs font-medium text-[#1f65a7] hover:bg-blue-50"
+                            className="mt-1 h-8 rounded-md border border-[#145369] px-3 text-xs font-medium text-[#145369] hover:bg-[#e9f3f6] dark:border-[#265363] dark:text-[#67c6df] dark:hover:bg-[#132b36]"
                           >
                             {agencyEmptyActionLabel}
                           </button>
@@ -2278,23 +2277,23 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                     </tr>
                   )}
                 </tbody>
-                <tfoot className="bg-[#f8fafc]">
+                <tfoot className="bg-slate-50/90 dark:bg-[#18202a]">
                   <tr>
-                    <td className="border-t border-r border-slate-200 px-2 py-2" />
-                    <td className="border-t border-r border-slate-200 px-2 py-2 font-semibold" colSpan={Math.max(pageConfig.columns.length + 1, 1)}>本页小计</td>
-                    <td className="border-t border-slate-200 px-2 py-2 text-right text-slate-500">当前页 {pagedRows.length} 条</td>
+                    <td className="border-t border-r border-slate-200 px-2 py-2 dark:border-[#26303d]" />
+                    <td className="border-t border-r border-slate-200 px-2 py-2 font-semibold dark:border-[#26303d]" colSpan={Math.max(pageConfig.columns.length + 1, 1)}>本页小计</td>
+                    <td className="border-t border-slate-200 px-2 py-2 text-right text-slate-500 dark:border-[#26303d] dark:text-slate-400">当前页 {pagedRows.length} 条</td>
                   </tr>
                 </tfoot>
               </table>
             </div>
-            <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 text-xs text-slate-500">
+            <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-[#26303d] dark:text-slate-400">
               <span>机构级批量页面按当前筛选分页展示，导出按筛选全集生成。</span>
               <div className="flex items-center gap-2">
                 <span>第 {page} / {totalPages} 页</span>
                 <select
                   value={pageSize}
                   onChange={(event) => setPageSize(Number(event.target.value))}
-                  className="h-7 rounded border border-slate-300 bg-white px-2 text-xs text-slate-700"
+                  className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-700 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-200"
                   aria-label="每页条数"
                 >
                   {[10, 20, 50].map((size) => (
@@ -2305,7 +2304,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((current) => Math.max(1, current - 1))}
-                  className="h-7 rounded border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:cursor-not-allowed disabled:text-slate-300"
+                  className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:cursor-not-allowed disabled:text-slate-300 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200"
                 >
                   上一页
                 </button>
@@ -2313,7 +2312,7 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
-                  className="h-7 rounded border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:cursor-not-allowed disabled:text-slate-300"
+                  className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-700 disabled:cursor-not-allowed disabled:text-slate-300 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200"
                 >
                   下一页
                 </button>
@@ -2321,13 +2320,13 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
             </div>
           </div>
 
-          <aside className="min-w-0 border-l border-slate-200 bg-[#fbfdff]">
-            <div className="border-b border-slate-200 px-3 py-2 text-sm font-semibold">{pageConfig.queueTitle}</div>
+          <aside className="min-w-0 border-l border-slate-200 bg-slate-50/60 dark:border-[#26303d] dark:bg-[#19212b]/60">
+            <div className="border-b border-slate-200 px-3 py-2 text-sm font-semibold dark:border-[#26303d]">{pageConfig.queueTitle}</div>
             <div className="space-y-2 p-3">
               {pageConfig.queue.map((item, index) => (
-                <div key={item} className="rounded border border-slate-200 bg-white p-2 text-xs text-slate-700">
-                  <div className="mb-1 flex items-center gap-1 font-medium text-slate-900">
-                    {index === 0 ? <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> : <CheckCircle2 className="h-3.5 w-3.5 text-[#1f65a7]" />}
+                <div key={item} className="rounded-md border border-slate-200 bg-white p-2.5 text-xs text-slate-700 dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-200">
+                  <div className="mb-1 flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100">
+                    {index === 0 ? <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> : <CheckCircle2 className="h-3.5 w-3.5 text-[#145369] dark:text-[#67c6df]" />}
                     {index + 1}. {pageConfig.queueTitle}
                   </div>
                   {item}
@@ -2335,14 +2334,15 @@ export function AgencyModulePage({ kind }: AgencyModulePageProps) {
               ))}
             </div>
 
-            <div className="border-y border-slate-200 px-3 py-2 text-sm font-semibold">模块说明</div>
+            <div className="border-y border-slate-200 px-3 py-2 text-sm font-semibold dark:border-[#26303d]">模块说明</div>
             <div className="space-y-2 p-3">
               {pageConfig.notes.map((note) => (
-                <p key={note} className="text-xs leading-5 text-slate-600">{note}</p>
+                <p key={note} className="text-xs leading-5 text-slate-600 dark:text-slate-400">{note}</p>
               ))}
             </div>
           </aside>
         </div>
+        </>}
       </div>
     </div>
   )
@@ -2432,6 +2432,7 @@ async function fetchAgencyRows(kind: AgencyModuleKind, activeTab: string, period
 function mapAgencyAutomationJobRow(item: AutomationJob): AgencyRow {
   return {
     id: item.id,
+    automationJob: item,
     status: mapAgencyAutomationStatus(item.status, item.riskLevel),
     values: {
       name: formatAgencyAutomationJobType(item.jobType),
@@ -2868,7 +2869,7 @@ function formatMoney(value: number) {
 
 function ToolButton({ icon, label, title, onClick }: { icon: React.ReactNode; label: string; title?: string; onClick?: () => void }) {
   return (
-    <button type="button" title={title} onClick={onClick} className="inline-flex h-8 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#1f65a7] hover:text-[#1f65a7]">
+    <button type="button" title={title} onClick={onClick} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]">
       {icon}
       {label}
     </button>
@@ -2878,22 +2879,22 @@ function ToolButton({ icon, label, title, onClick }: { icon: React.ReactNode; la
 function StatusBadge({ value }: { value: AgencyRow['status'] }) {
   const style =
     value === '已完成'
-      ? 'bg-green-50 text-green-700'
+      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
       : value === '异常'
-        ? 'bg-red-50 text-red-700'
+        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-300'
         : value === '待确认'
-          ? 'bg-amber-50 text-amber-700'
+          ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-300'
           : value === '进行中'
-            ? 'bg-blue-50 text-blue-700'
-            : 'bg-slate-100 text-slate-600'
+            ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
+            : 'bg-slate-100 text-slate-600 dark:bg-[#1c2430] dark:text-slate-300'
   return <span className={cn('inline-flex rounded px-2 py-0.5', style)}>{value}</span>
 }
 
 function toneClass(tone: AgencyConfig['summary'][number]['tone']) {
-  if (tone === 'green') return 'text-green-700'
-  if (tone === 'amber') return 'text-amber-700'
-  if (tone === 'red') return 'text-red-700'
-  return 'text-[#1f65a7]'
+  if (tone === 'green') return 'text-emerald-700 dark:text-emerald-400'
+  if (tone === 'amber') return 'text-amber-700 dark:text-amber-400'
+  if (tone === 'red') return 'text-rose-700 dark:text-rose-400'
+  return 'text-[#145369] dark:text-[#67c6df]'
 }
 
 function alignClass(align: 'left' | 'right' | 'center' = 'left') {

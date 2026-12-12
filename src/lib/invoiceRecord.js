@@ -1,3 +1,7 @@
+function amount(value) {
+  if (value === null || value === undefined || typeof value === 'boolean' || String(value).trim() === '' || !Number.isFinite(Number(value))) throw new Error('发票金额无效或缺失')
+  return Number(value)
+}
 export function normalizeInvoiceRecord(record) {
   return {
     id: record.id,
@@ -7,9 +11,9 @@ export function normalizeInvoiceRecord(record) {
     invoiceNo: record.invoiceNo ?? record.invoice_no,
     invoiceCode: record.invoiceCode ?? record.invoice_code ?? null,
     invoiceDate: record.invoiceDate ?? record.invoice_date,
-    amount: Number(record.amount) || 0,
-    taxAmount: Number(record.taxAmount ?? record.tax_amount) || 0,
-    totalAmount: Number(record.totalAmount ?? record.total_amount) || 0,
+    amount: amount(record.amount),
+    taxAmount: amount(record.taxAmount ?? record.tax_amount),
+    totalAmount: amount(record.totalAmount ?? record.total_amount),
     taxRate: record.taxRate ?? record.tax_rate ?? null,
     sellerName: record.sellerName ?? record.seller_name ?? null,
     sellerTaxId: record.sellerTaxId ?? record.seller_tax_id ?? null,

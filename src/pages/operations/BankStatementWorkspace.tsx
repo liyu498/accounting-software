@@ -1,6 +1,7 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Bot,
   ClipboardCheck,
   CloudDownload,
   FilePlus2,
@@ -18,10 +19,15 @@ import {
   useEffect,
   useMemo,
   useState,
+  useRef,
   type FormEvent,
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
+import { BankLedgerTable, BankTransactionDocument } from "../../components/operations/BankLedgerTable";
+import { DocumentDialog } from "../../components/operations/DocumentDialog";
+import { useScopedCollection } from "../../lib/useScopedCollection";
+import { validateBankCollection, validateScopedIds } from "../../lib/financialSourceValidation.js";
 import { OperationalPagination } from "../../components/operations/OperationalPagination";
 import {
   automationApi,
@@ -33,14 +39,18 @@ import {
   loadBrowserPreviewOpenPeriod,
   previewPeriodLabel,
 } from "../../lib/browserPreviewPeriod";
-import { isTauri } from "../../lib/tauri";
+import { invoke, isTauri } from "../../lib/tauri";
+import { companyAccountApi, type CompanyAccount } from "../../stores/companyAccountStore";
+import type { AccountCode } from "../../stores/accountStore";
+import { accountMappingIssue, validateAccountSubjects, validateCompanyAccounts } from "../../lib/companyAccountMapping.js";
 import { buildVoucherSourcePath } from "../../lib/voucherSourceWorkflow.js";
 import { paginateOperationalRows } from "../../lib/operationalPagination";
 import { useCompanyStore } from "../../stores/companyStore";
 import { usePeriodStore } from "../../stores/periodStore";
 
-type BankScope = "all" | "income" | "expense" | "unmatched";
+type BankScope = "all" | "income" | "expense" | "unmatched" | "receipt" | "completed";
 type BankDraft = {
+  companyAccountId: string;
   accountName: string;
   serialNo: string;
   transactionDate: string;
@@ -53,6 +63,7 @@ type BankDraft = {
 };
 
 const emptyDraft: BankDraft = {
+  companyAccountId: "",
   accountName: "",
   serialNo: "",
   transactionDate: "",
@@ -64,7 +75,7 @@ const emptyDraft: BankDraft = {
   receiptStatus: "待上传",
 };
 
-const scopes: Array<{ id: BankScope; label: string }> = [
+const bankScopes: Array<{ id: BankScope; label: string }> = [
   { id: "all", label: "本期流水" },
   { id: "income", label: "收入流水" },
   { id: "expense", label: "支出流水" },
@@ -89,12 +100,13 @@ function statusClass(status: string) {
   if (status === "已生成凭证")
     return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300";
   if (status === "已匹配")
-    return "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-300";
+    return "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-[#67c6df]";
   return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300";
 }
 
 function draftFromRecord(record: BankTransaction): BankDraft {
   return {
+    companyAccountId: record.companyAccountId || "",
     accountName: record.accountName,
     serialNo: record.serialNo,
     transactionDate: record.transactionDate,
@@ -107,8 +119,11 @@ function draftFromRecord(record: BankTransaction): BankDraft {
   };
 }
 
-export function BankStatementWorkspace() {
+export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 'bills' }) {
   const navigate = useNavigate();
+  const scopes: Array<{ id: BankScope; label: string }> = view === 'bills'
+    ? [{ id: 'all', label: '全部账单' }, { id: 'receipt', label: '待补回单' }, { id: 'unmatched', label: '待匹配' }, { id: 'completed', label: '已生成凭证' }]
+    : bankScopes;
   const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
   const selectedCompany = useCompanyStore((state) =>
     state.companies.find((company) => company.id === state.selectedCompanyId),
@@ -118,7 +133,7 @@ export function BankStatementWorkspace() {
   const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
   const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
   const currentPeriod = periods.find(
-    (candidate) => candidate.id === currentPeriodId,
+    (candidate) => candidate.id === currentPeriodId && candidate.company_id === companyId,
   );
   const browserPreviewPeriod = isTauri
     ? undefined
@@ -126,12 +141,10 @@ export function BankStatementWorkspace() {
   const period =
     previewPeriodLabel(currentPeriod) ||
     previewPeriodLabel(browserPreviewPeriod);
-  const [records, setRecords] = useState<BankTransaction[]>([]);
   const [scope, setScope] = useState<BankScope>("all");
   const [keyword, setKeyword] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [editingRecord, setEditingRecord] = useState<BankTransaction | null>(
     null,
@@ -139,55 +152,43 @@ export function BankStatementWorkspace() {
   const [showEditor, setShowEditor] = useState(false);
   const [draft, setDraft] = useState<BankDraft>(emptyDraft);
   const [saving, setSaving] = useState(false);
-  const [stagedBankItems, setStagedBankItems] = useState<ExternalBankSyncItem[]>([]);
   const [showStagedBankItems, setShowStagedBankItems] = useState(false);
   const [bankSyncCursor, setBankSyncCursor] = useState<string | undefined>();
   const [syncingBank, setSyncingBank] = useState(false);
+  const queryScope = JSON.stringify([companyId, period]);
+  const [editorScope, setEditorScope] = useState<string | null>(null);
+  const [viewRecord, setViewRecord] = useState<BankTransaction | null>(null);
+  const [accountFilter, setAccountFilter] = useState("");
 
   useEffect(() => {
-    if (companyId) void fetchPeriods(companyId);
-  }, [companyId, fetchPeriods]);
+    if (companyId && !periods.some(row => row.company_id === companyId)) void fetchPeriods(companyId);
+  }, [companyId, fetchPeriods, periods]);
 
-  const refresh = useCallback(async () => {
-    if (!companyId || !period) {
-      setRecords([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const result = await bankTransactionApi.getBankTransactions({
-      companyId,
-      period,
-    });
-    if (result.success) {
-      setRecords(result.data || []);
-      setNotice(null);
-    } else {
-      setNotice(`读取银行流水失败：${result.error || "未知错误"}`);
-    }
-    setLoading(false);
-  }, [companyId, period]);
-
-  const refreshStagedBankItems = useCallback(async () => {
-    if (!companyId) {
-      setStagedBankItems([]);
-      return;
-    }
-    const result = await automationApi.getExternalBankSyncItems({
-      companyId,
-      reviewStatus: "pending_review",
-    });
-    if (result.success) setStagedBankItems(result.data || []);
-    else setNotice(`读取银行待复核流水失败：${result.error || "未知错误"}`);
-  }, [companyId]);
-
+  const { rows: records, loading, ready, error: readError, refresh, isCurrent, captureScope } = useScopedCollection<BankTransaction>(queryScope, async () => {
+    const result = await bankTransactionApi.getBankTransactions({ companyId, period });
+    if (!result.success) throw new Error(result.error || "读取银行流水失败");
+    return validateBankCollection(result.data || [], { companyId, period });
+  }, Boolean(companyId && period));
+  const accountSources = useScopedCollection<{ accounts: CompanyAccount[]; subjects: AccountCode[] }>(queryScope + '-accounts', async () => {
+    const accounts = await companyAccountApi.getAll(companyId);
+    const subjects = await invoke<AccountCode[]>('get_account_codes', { companyId });
+    return [{ accounts: validateCompanyAccounts(accounts, companyId), subjects: validateAccountSubjects(subjects, companyId) }];
+  }, Boolean(companyId && period));
+  const availableAccounts = (accountSources.rows[0]?.accounts || []).filter(row => row.status === '启用' && row.account_type === '银行账户' && !accountMappingIssue(row, accountSources.rows[0]!.accounts, accountSources.rows[0]!.subjects));
+  const { rows: stagedBankItems, ready: stagedReady, error: stagedError, refresh: refreshStagedBankItems } = useScopedCollection<ExternalBankSyncItem>(queryScope + "-staging", async () => {
+    const result = await automationApi.getExternalBankSyncItems({ companyId, reviewStatus: "pending_review" });
+    if (!result.success) throw new Error(result.error || "读取银行待复核失败");
+    return validateScopedIds(result.data || [], companyId);
+  }, Boolean(companyId && period));
+  const writable = ready && currentPeriod?.status === "open";
   useEffect(() => {
-    void refresh();
-    void refreshStagedBankItems();
-  }, [refresh, refreshStagedBankItems]);
+    setShowEditor(false); setEditingRecord(null); setViewRecord(null); setPage(1); setNotice(null);
+    setAccountFilter(""); setSaving(false); setBankSyncCursor(undefined); setShowStagedBankItems(false); setSyncingBank(false);
+  }, [queryScope]);
 
   const syncBankStatement = async () => {
-    if (!companyId || !period) {
+    const expected = captureScope();
+    if (!writable || !period) {
       setNotice("请先选择账套和开放账期，再同步银行流水。");
       return;
     }
@@ -199,6 +200,7 @@ export function BankStatementWorkspace() {
       companyId,
       adapterType: "bank",
     });
+    if (!isCurrent(expected)) return;
     const authorization = authorizations.success
       ? authorizations.data?.find(
           (item) =>
@@ -222,6 +224,7 @@ export function BankStatementWorkspace() {
       sourceCursor: bankSyncCursor,
       syncConfirmed: true,
     });
+    if (!isCurrent(expected)) return;
     setSyncingBank(false);
     if (!result.success || !result.data) {
       setNotice(`同步银行流水失败：${result.error || "未知错误"}`);
@@ -239,7 +242,8 @@ export function BankStatementWorkspace() {
     item: ExternalBankSyncItem,
     action: "import" | "reject",
   ) => {
-    if (!companyId) return;
+    if (!writable || !stagedReady) return;
+    const expected = captureScope();
     const confirmed = window.confirm(
       action === "import"
         ? `确认将 ${item.transactionDate} 的 ${item.direction === "income" ? "收入" : "支出"} ${formatCurrency(item.amount)} 导入本地流水？不会自动生成凭证或发起付款。`
@@ -260,6 +264,7 @@ export function BankStatementWorkspace() {
             reviewConfirmed: true,
             reviewNote: "银行流水工作台人工复核驳回",
           });
+    if (!isCurrent(expected)) return;
     if (!result.success) {
       setNotice(`${action === "import" ? "导入" : "驳回"}银行流水失败：${result.error || "未知错误"}`);
       return;
@@ -279,7 +284,9 @@ export function BankStatementWorkspace() {
         scope === "all" ||
         (scope === "income" && record.incomeAmount > 0) ||
         (scope === "expense" && record.expenseAmount > 0) ||
-        (scope === "unmatched" && !record.matchResult);
+        (scope === "unmatched" && !record.voucherId && !record.matchResult && record.status !== '已生成凭证') ||
+        (scope === "receipt" && (!record.receiptStatus || ['待上传', '待补回单'].includes(record.receiptStatus))) ||
+        (scope === "completed" && (Boolean(record.voucherId) || record.status === '已生成凭证'));
       const content = [
         record.serialNo,
         record.accountName,
@@ -291,10 +298,10 @@ export function BankStatementWorkspace() {
         .join(" ")
         .toLowerCase();
       return (
-        inScope && (!normalizedKeyword || content.includes(normalizedKeyword))
+        inScope && (!accountFilter || (record.companyAccountId ? record.companyAccountId === accountFilter : 'legacy:' + record.accountName === accountFilter)) && (!normalizedKeyword || content.includes(normalizedKeyword))
       );
     });
-  }, [keyword, records, scope]);
+  }, [accountFilter, keyword, records, scope]);
   const pagination = useMemo(
     () => paginateOperationalRows(filteredRecords, page, pageSize),
     [filteredRecords, page, pageSize],
@@ -307,37 +314,44 @@ export function BankStatementWorkspace() {
         (total, record) => total + record.expenseAmount,
         0,
       ),
-      unmatched: records.filter((record) => !record.matchResult).length,
+      unmatched: records.filter((record) => !record.voucherId && !record.matchResult && record.status !== '已生成凭证').length,
       missingReceipt: records.filter(
-        (record) => !record.receiptStatus || record.receiptStatus === "待上传",
+        (record) => !record.receiptStatus || ['待上传', '待补回单'].includes(record.receiptStatus),
       ).length,
     }),
     [records],
   );
 
   const openCreate = () => {
+    if (!writable || !accountSources.ready) return;
+    setEditorScope(queryScope); setNotice(null);
     setEditingRecord(null);
-    setDraft(emptyDraft);
+    setDraft({ ...emptyDraft, transactionDate: period + '-01' });
     setShowEditor(true);
   };
 
   const openEdit = (record: BankTransaction) => {
+    if (!writable || !accountSources.ready || record.voucherId || record.status === '已生成凭证') return;
+    setEditorScope(queryScope); setNotice(null);
     setEditingRecord(record);
-    setDraft(draftFromRecord(record));
+    const account = availableAccounts.find(row => row.id === record.companyAccountId);
+    setDraft({ ...draftFromRecord(record), companyAccountId: account?.id || '', accountName: account?.account_name || record.accountName });
     setShowEditor(true);
   };
 
   const saveRecord = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!companyId || !period) {
-      setNotice("请先在顶部选择账期，再维护银行流水。");
+    if (!writable || !accountSources.ready || editorScope !== queryScope || saving) {
+      setNotice("当前账期不可写，请重新查询后再维护银行流水。");
       return;
     }
     const incomeAmount = Number(draft.incomeAmount || 0);
     const expenseAmount = Number(draft.expenseAmount || 0);
     const balance =
       draft.balance.trim() === "" ? undefined : Number(draft.balance);
+    const account = availableAccounts.find(row => row.id === draft.companyAccountId);
     if (
+      !account ||
       !draft.accountName.trim() ||
       !draft.serialNo.trim() ||
       !draft.transactionDate ||
@@ -355,10 +369,12 @@ export function BankStatementWorkspace() {
       return;
     }
 
+    const expected = captureScope();
     setSaving(true);
     const input = {
       companyId,
-      accountName: draft.accountName.trim(),
+      companyAccountId: account.id,
+      accountName: account.account_name,
       serialNo: draft.serialNo.trim(),
       transactionDate: draft.transactionDate,
       counterparty: draft.counterparty.trim() || undefined,
@@ -374,6 +390,7 @@ export function BankStatementWorkspace() {
           id: editingRecord.id,
         })
       : await bankTransactionApi.createBankTransaction({ ...input, period });
+    if (!isCurrent(expected)) return;
     setSaving(false);
     if (!result.success) {
       setNotice(
@@ -391,10 +408,11 @@ export function BankStatementWorkspace() {
   };
 
   const actions = (record: BankTransaction) => (
-    <div className="flex flex-wrap justify-end gap-2">
+    <div className="flex flex-wrap justify-end gap-1">
       <button
         type="button"
-        onClick={() =>
+        disabled={!ready || (!record.voucherId && !writable)}
+        title={record.voucherId ? "查看凭证" : "生成凭证"} aria-label={record.voucherId ? "查看凭证" : "生成凭证"} onClick={() =>
           navigate(
             record.voucherId
               ? `/vouchers/detail/${record.voucherId}`
@@ -404,53 +422,53 @@ export function BankStatementWorkspace() {
                 }),
           )
         }
-        className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+        className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-[#67c6df] dark:hover:bg-sky-950/30"
       >
-        <FilePlus2 className="h-3.5 w-3.5" />
-        {record.voucherId ? "查看凭证" : "生成凭证"}
-      </button>
+        <FilePlus2 className="h-3.5 w-3.5" /></button>
       <button
         type="button"
-        onClick={() => navigate("/bank/reconciliation")}
-        className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+        disabled={!writable}
+        title="建立对账" aria-label="建立对账" onClick={() => navigate("/bank/reconciliation")}
+        className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-[#67c6df] dark:hover:bg-sky-950/30"
       >
-        <Waypoints className="h-3.5 w-3.5" />
-        建立对账
-      </button>
+        <Waypoints className="h-3.5 w-3.5" /></button>
       <button
         type="button"
-        disabled={Boolean(record.voucherId) || record.status === "已生成凭证"}
-        onClick={() => openEdit(record)}
-        className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+        disabled={!writable || !accountSources.ready || Boolean(record.voucherId) || record.status === "已生成凭证"}
+        title="编辑" aria-label="编辑" onClick={() => openEdit(record)}
+        className="inline-flex h-7 w-7 items-center justify-center border border-slate-300 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
       >
-        <FilePenLine className="h-3.5 w-3.5" />
-        编辑
-      </button>
+        <FilePenLine className="h-3.5 w-3.5" /></button>
     </div>
   );
 
   return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-w-0 text-slate-900 dark:text-slate-100">
       <section
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
+        className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]"
         data-operational-export-root
       >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
+        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
+          <div className="shrink-0">
             <div className="flex items-center gap-2">
-              <Landmark className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">银行流水与对账准备</h1>
+              <Landmark className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
+              <h1 className="whitespace-nowrap text-base font-semibold">{view === 'bills' ? '账单一览' : '银行流水'}</h1>
             </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              按当前账期维护收支流水、回单和凭证匹配状态；仅管理本地记录，不登录或调用银行外部系统。
-            </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex min-w-0 flex-wrap gap-2 lg:justify-end">
+            <button
+              type="button"
+              onClick={() => navigate("/ai/suggestions")}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              AI 建议
+            </button>
             <button
               type="button"
               onClick={() => void syncBankStatement()}
-              disabled={syncingBank}
-              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-60 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+              disabled={!writable || syncingBank}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:opacity-60 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"
             >
               <CloudDownload className="h-3.5 w-3.5" />
               {syncingBank ? "同步中..." : bankSyncCursor ? "继续同步银行流水" : "同步银行流水"}
@@ -458,15 +476,16 @@ export function BankStatementWorkspace() {
             <button
               type="button"
               onClick={() => setShowStagedBankItems((value) => !value)}
-              className="inline-flex h-8 items-center gap-1 border border-amber-300 px-3 text-xs text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/30"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-amber-300 bg-amber-50/70 px-2.5 text-xs font-medium text-amber-800 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"
             >
               <ClipboardCheck className="h-3.5 w-3.5" />
               银行待复核 {stagedBankItems.length}
             </button>
-            <OperationalExportActions
-              title="银行流水清单"
+            <OperationalExportActions sourceResource="bank"
+              title={view === 'bills' ? '银行账单清单' : '银行流水清单'}
               companyName={selectedCompany?.name}
               periodLabel={period || undefined}
+              disabled={!ready}
               exportHeaders={[
                 "交易日期",
                 "流水号",
@@ -475,6 +494,7 @@ export function BankStatementWorkspace() {
                 "摘要",
                 "收入",
                 "支出",
+                "银行余额",
                 "回单",
                 "匹配状态",
               ]}
@@ -484,8 +504,9 @@ export function BankStatementWorkspace() {
                 record.accountName,
                 record.counterparty || "待补对方",
                 record.summary || "未填写摘要",
-                record.incomeAmount ? formatCurrency(record.incomeAmount) : "-",
-                record.expenseAmount ? formatCurrency(record.expenseAmount) : "-",
+                record.incomeAmount,
+                record.expenseAmount,
+                record.balance ?? "未提供",
                 record.receiptStatus || "待上传",
                 recordStatus(record),
               ])}
@@ -494,7 +515,7 @@ export function BankStatementWorkspace() {
             <button
               type="button"
               onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               刷新
@@ -502,32 +523,32 @@ export function BankStatementWorkspace() {
             <button
               type="button"
               onClick={openCreate}
-              disabled={!companyId || !period}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
+              disabled={!writable || !accountSources.ready || availableAccounts.length === 0}
+              className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"
             >
               <Plus className="h-3.5 w-3.5" />
-              登记流水
+              {view === 'bills' ? '登记账单' : '登记流水'}
             </button>
           </div>
         </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
+        {ready && <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-slate-200 bg-slate-50/50 px-4 py-2 dark:border-[#26303d] dark:bg-[#19212b]/50">
           <Metric
             label="本期收入"
             value={formatCurrency(metrics.income)}
             icon={ArrowDownLeft}
-            tone="text-emerald-600 dark:text-emerald-400"
+            tone="text-emerald-700 dark:text-emerald-400"
           />
           <Metric
             label="本期支出"
             value={formatCurrency(metrics.expense)}
             icon={ArrowUpRight}
-            tone="text-amber-600 dark:text-amber-400"
+            tone="text-amber-700 dark:text-amber-400"
           />
           <Metric
             label="待匹配"
             value={`${metrics.unmatched} 笔`}
             icon={Waypoints}
-            tone="text-sky-700 dark:text-sky-300"
+            tone="text-[#145369] dark:text-[#67c6df]"
           />
           <Metric
             label="待补回单"
@@ -535,13 +556,13 @@ export function BankStatementWorkspace() {
             icon={ReceiptText}
             tone={
               metrics.missingReceipt
-                ? "text-rose-600 dark:text-rose-400"
+                ? "text-rose-700 dark:text-rose-400"
                 : undefined
             }
           />
-        </div>
-        <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="flex flex-wrap gap-1">
+        </div>}
+        <div className="grid gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d] xl:grid-cols-[minmax(0,1fr)_18rem]">
+          <div className="inline-flex w-fit flex-wrap rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-[#344254] dark:bg-[#0e131a]">
             {scopes.map((item) => (
               <button
                 key={item.id}
@@ -550,25 +571,27 @@ export function BankStatementWorkspace() {
                   setScope(item.id);
                   setPage(1);
                 }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
+                className={`h-7 rounded px-2.5 text-xs font-medium transition-colors ${scope === item.id ? "bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]" : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"}`}
               >
                 {item.label}
               </button>
             ))}
           </div>
           <label className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
             <input
+              type="search" aria-label="搜索银行流水"
               value={keyword}
               onChange={(event) => {
                 setKeyword(event.target.value);
                 setPage(1);
               }}
               placeholder="搜索流水号、账户、对方或摘要"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
+              className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
             />
           </label>
         </div>
+        {readError && <p role="alert" className="p-4 text-xs text-red-700 dark:text-red-300">读取银行流水失败：{readError}</p>}
         {notice && (
           <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
             {notice}
@@ -588,12 +611,12 @@ export function BankStatementWorkspace() {
               </div>
               <button type="button" onClick={() => setShowStagedBankItems(false)} className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100">收起</button>
             </div>
-            {stagedBankItems.length === 0 ? (
+            {stagedError ? <p role="alert" className="py-3 text-xs text-red-700 dark:text-red-300">{stagedError}<button type="button" onClick={() => void refreshStagedBankItems()} className="ml-3 underline">重试待复核</button></p> : !stagedReady ? <p className="py-3 text-xs">正在读取待复核流水...</p> : stagedBankItems.length === 0 ? (
               <p className="border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">当前没有待复核的银行流水。</p>
             ) : (
               <div className="grid gap-2 xl:grid-cols-2">
                 {stagedBankItems.map((item) => (
-                  <article key={item.id} className="border border-slate-200 bg-white p-3 text-xs dark:border-slate-700 dark:bg-[#111827]">
+                  <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3 text-xs dark:border-[#26303d] dark:bg-[#141b23]">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="font-medium text-slate-900 dark:text-slate-100">{item.transactionDate} · {item.direction === "income" ? "收入" : "支出"} · {formatCurrency(item.amount)}</p>
@@ -604,7 +627,7 @@ export function BankStatementWorkspace() {
                     </div>
                     <div className="mt-3 flex flex-wrap justify-end gap-2">
                       <button type="button" onClick={() => void reviewStagedBankItem(item, "reject")} className="h-7 border border-slate-300 px-2 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">驳回</button>
-                      <button type="button" onClick={() => void reviewStagedBankItem(item, "import")} className="h-7 bg-[#1f65a7] px-2 text-xs font-medium text-white hover:bg-[#174f82]">复核并导入</button>
+                      <button type="button" onClick={() => void reviewStagedBankItem(item, "import")} className="h-7 rounded-md bg-[#145369] px-2 text-xs font-medium text-white hover:bg-[#0f4052]">复核并导入</button>
                     </div>
                   </article>
                 ))}
@@ -621,118 +644,12 @@ export function BankStatementWorkspace() {
         {companyId && period && loading && (
           <Placeholder message="正在读取银行流水..." />
         )}
-        {companyId && period && !loading && (
+        {ready && (
           <>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">交易日期</th>
-                    <th className="px-4 py-3 font-medium">流水号</th>
-                    <th className="px-4 py-3 font-medium">账户/对方</th>
-                    <th className="px-4 py-3 font-medium">摘要</th>
-                    <th className="px-4 py-3 text-right font-medium">收入</th>
-                    <th className="px-4 py-3 text-right font-medium">支出</th>
-                    <th className="px-4 py-3 font-medium">回单</th>
-                    <th className="px-4 py-3 font-medium">匹配状态</th>
-                    <th className="px-4 py-3 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {pagination.rows.map((record) => (
-                    <tr
-                      key={record.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="whitespace-nowrap px-4 py-3">
-                        {record.transactionDate}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-slate-700 dark:text-slate-200">
-                        {record.serialNo}
-                      </td>
-                      <td className="px-4 py-3">
-                        <p className="font-medium">{record.accountName}</p>
-                        <p className="mt-0.5 max-w-48 truncate text-slate-500 dark:text-slate-400">
-                          {record.counterparty || "待补对方"}
-                        </p>
-                      </td>
-                      <td className="max-w-56 truncate px-4 py-3">
-                        {record.summary || "未填写摘要"}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {record.incomeAmount
-                          ? formatCurrency(record.incomeAmount)
-                          : "-"}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-amber-700 dark:text-amber-300">
-                        {record.expenseAmount
-                          ? formatCurrency(record.expenseAmount)
-                          : "-"}
-                      </td>
-                      <td className="px-4 py-3">
-                        {record.receiptStatus || "待上传"}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(recordStatus(record))}`}
-                        >
-                          {recordStatus(record)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">{actions(record)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {pagination.rows.map((record) => (
-                <article
-                  key={record.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-mono text-sm font-medium">
-                        {record.serialNo}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {record.accountName} · {record.transactionDate}
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(recordStatus(record))}`}
-                    >
-                      {recordStatus(record)}
-                    </span>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <Info label="对方" value={record.counterparty || "待补"} />
-                    <Info
-                      label="回单"
-                      value={record.receiptStatus || "待上传"}
-                    />
-                    <Info
-                      label="收入"
-                      value={
-                        record.incomeAmount
-                          ? formatCurrency(record.incomeAmount)
-                          : "-"
-                      }
-                    />
-                    <Info
-                      label="支出"
-                      value={
-                        record.expenseAmount
-                          ? formatCurrency(record.expenseAmount)
-                          : "-"
-                      }
-                    />
-                  </div>
-                  <div className="mt-3">{actions(record)}</div>
-                </article>
-              ))}
-            </div>
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]"><span>{period} · {selectedCompany?.name}</span><select aria-label="银行账户筛选" value={accountFilter} onChange={event => { setAccountFilter(event.target.value); setPage(1); }} className="h-8 max-w-full border border-slate-300 bg-transparent px-2 dark:border-[#2e3a4a]"><option value="">全部账户</option>{[...new Map(records.map(row => [row.companyAccountId || 'legacy:' + row.accountName, row])).entries()].map(([id, row]) => { const account = accountSources.rows[0]?.accounts.find(account => account.id === id); return <option key={id} value={id}>{row.accountName} · {account ? '尾号 ' + account.account_number.slice(-4) : row.companyAccountId || '未关联'}</option>; })}</select><span className="ml-auto">单位：元</span></div>
+            {accountSources.error && <p role="alert" className="px-3 py-2 text-xs">账户或科目读取失败，暂不可维护流水：{accountSources.error}<button type="button" onClick={() => void accountSources.refresh()} className="ml-2 underline">重试账户</button></p>}
+            {accountSources.ready && !availableAccounts.length && <p className="px-3 py-2 text-xs">尚无已关联独立明细科目的启用银行账户。<button type="button" onClick={() => navigate('/settings/accounts')} className="ml-2 underline">账户登记</button></p>}
+            <BankLedgerTable rows={pagination.rows} actions={actions} onView={setViewRecord} />
             {filteredRecords.length === 0 && (
               <Placeholder message="当前筛选没有银行流水。" />
             )}
@@ -747,25 +664,15 @@ export function BankStatementWorkspace() {
           </>
         )}
       </section>
-      <section className="mt-3 grid gap-3 lg:grid-cols-2">
-        <QuickLink
-          icon={Waypoints}
-          title="银行对账"
-          description="将银行流水与账面金额、凭证号和未达账项逐笔核对。"
-          onClick={() => navigate("/bank/reconciliation")}
-        />
-        <QuickLink
-          icon={FilePenLine}
-          title="凭证处理"
-          description="匹配完成后人工确认分录和凭证，已生成凭证的流水不允许再直接修改。"
-          onClick={() => navigate("/vouchers/new")}
-        />
-      </section>
-      {showEditor && (
+      {viewRecord && viewRecord.companyId === companyId && viewRecord.period === period && <BankTransactionDocument row={viewRecord} onClose={() => setViewRecord(null)} />}
+      {showEditor && editorScope === queryScope && (
         <BankTransactionEditor
           draft={draft}
           editing={Boolean(editingRecord)}
           saving={saving}
+          notice={notice}
+          accounts={availableAccounts}
+          originalAccount={editingRecord?.accountName}
           onChange={setDraft}
           onClose={() => setShowEditor(false)}
           onSubmit={saveRecord}
@@ -787,22 +694,12 @@ function Metric({
   tone?: string;
 }) {
   return (
-    <div className="px-4 py-3">
+    <div className="min-w-0 py-1">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-        <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+        <Icon className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
       </div>
-      <p className={`mt-1 text-lg font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-0.5 truncate text-slate-800 dark:text-slate-200">
+      <p className={`mt-1 text-base font-semibold tabular-nums ${tone}`}>
         {value}
       </p>
     </div>
@@ -815,135 +712,29 @@ function Placeholder({ message }: { message: string }) {
     </div>
   );
 }
-function QuickLink({
-  icon: Icon,
-  title,
-  description,
-  onClick,
-}: {
-  icon: LucideIcon;
-  title: string;
-  description: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="border border-slate-200 bg-white p-3 text-left hover:border-[#1f65a7] dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-500"
-    >
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-        {title}
-      </div>
-      <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
-        {description}
-      </p>
-    </button>
-  );
-}
-
-function BankTransactionEditor({
-  draft,
-  editing,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  draft: BankDraft;
-  editing: boolean;
-  saving: boolean;
-  onChange: (draft: BankDraft) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const fields: Array<{
-    key: keyof BankDraft;
-    label: string;
-    type?: string;
-    required?: boolean;
-    span?: boolean;
-  }> = [
-    { key: "accountName", label: "银行账户", required: true },
-    { key: "serialNo", label: "流水号", required: true },
-    { key: "transactionDate", label: "交易日期", type: "date", required: true },
-    { key: "counterparty", label: "对方户名" },
-    { key: "incomeAmount", label: "收入金额", type: "number" },
-    { key: "expenseAmount", label: "支出金额", type: "number" },
-    { key: "balance", label: "账户余额", type: "number" },
-    { key: "receiptStatus", label: "回单状态" },
-    { key: "summary", label: "交易摘要", span: true },
-  ];
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="银行流水编辑"
-    >
-      <form
-        onSubmit={onSubmit}
-        className="max-h-[calc(100vh-2rem)] w-full max-w-2xl overflow-auto border border-slate-300 bg-white shadow-xl dark:border-slate-700 dark:bg-[#111827]"
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {editing ? "编辑银行流水" : "登记银行流水"}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              收入与支出只能填写一项；登记不会调用银行接口或下载回单。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-          >
-            取消
-          </button>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          {fields.map((field) => (
-            <label
-              key={field.key}
-              className={`grid gap-1 text-xs text-slate-600 dark:text-slate-300 ${field.span ? "sm:col-span-2" : ""}`}
-            >
-              <span>
-                {field.label}
-                {field.required ? " *" : ""}
-              </span>
-              <input
-                required={field.required}
-                type={field.type || "text"}
-                min={field.type === "number" ? "0" : undefined}
-                step={field.type === "number" ? "0.01" : undefined}
-                value={draft[field.key]}
-                onChange={(event) =>
-                  onChange({ ...draft, [field.key]: event.target.value })
-                }
-                className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-              />
-            </label>
-          ))}
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:opacity-60"
-          >
-            {saving ? "保存中..." : editing ? "保存修改" : "保存流水"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
+function BankTransactionEditor({ draft, editing, saving, notice, accounts, originalAccount, onChange, onClose, onSubmit }: { draft: BankDraft; editing: boolean; saving: boolean; notice: string | null; accounts: CompanyAccount[]; originalAccount?: string; onChange: (draft: BankDraft) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+  const initial = useRef(JSON.stringify(draft));
+  const [direction, setDirection] = useState<'income' | 'expense'>(draft.expenseAmount ? 'expense' : 'income');
+  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm("放弃尚未保存的流水修改？"))) onClose(); };
+  const chooseDirection = (next: 'income' | 'expense') => {
+    const amount = draft.incomeAmount || draft.expenseAmount;
+    setDirection(next);
+    onChange({ ...draft, incomeAmount: next === 'income' ? amount : '', expenseAmount: next === 'expense' ? amount : '' });
+  };
+  const fields: Array<{ key: keyof BankDraft; label: string; type?: string; required?: boolean }> = [{ key: 'serialNo', label: '流水号', required: true }, { key: 'transactionDate', label: '交易日期', type: 'date', required: true }, { key: 'counterparty', label: '对方户名' }, { key: 'balance', label: '银行余额', type: 'number' }];
+  const inputClass = 'h-8 min-w-0 border border-slate-300 bg-transparent px-2 text-sm dark:border-[#2e3a4a]';
+  return <DocumentDialog title={editing ? '编辑银行流水' : '登记银行流水'} label="银行流水编辑" onClose={close} busy={saving} width="max-w-3xl">
+    <form onSubmit={onSubmit}>
+      {notice && <p role="alert" className="px-4 py-2 text-xs">{notice}</p>}
+      <fieldset disabled={saving} className="grid min-w-0 gap-3 p-4 text-xs sm:grid-cols-2">
+        <label className="grid min-w-0 gap-1 sm:col-span-2">银行账户<select aria-label="银行账户" required value={draft.companyAccountId} onChange={event => { const account = accounts.find(row => row.id === event.target.value); onChange({ ...draft, companyAccountId: account?.id || '', accountName: account?.account_name || '' }); }} className={inputClass}><option value="">请选择银行账户</option>{accounts.map(row => <option key={row.id} value={row.id}>{row.account_name} · 尾号 {row.account_number.slice(-4)} · {row.subject_code}</option>)}</select>{originalAccount && !draft.companyAccountId && <span className="break-words text-slate-600 dark:text-slate-400">原账户：{originalAccount}（待明确关联）</span>}</label>
+        <div role="group" aria-label="收支方向" className="flex items-center gap-2 sm:col-span-2"><span>收支方向</span>{(['income', 'expense'] as const).map(value => <button key={value} type="button" aria-pressed={direction === value} onClick={() => chooseDirection(value)} className={'h-8 rounded-md border px-3 ' + (direction === value ? 'border-[#145369] bg-[#145369] text-white' : 'border-slate-300 dark:border-[#2d3a4b]')}>{value === 'income' ? '收入' : '支出'}</button>)}</div>
+        <label className="grid min-w-0 gap-1">交易金额 *<input aria-label="交易金额" required type="number" min="0.01" step="0.01" value={direction === 'income' ? draft.incomeAmount : draft.expenseAmount} onChange={event => onChange({ ...draft, incomeAmount: direction === 'income' ? event.target.value : '', expenseAmount: direction === 'expense' ? event.target.value : '' })} className={inputClass} /></label>
+        {fields.map(field => <label key={field.key} className="grid min-w-0 gap-1">{field.label}{field.required ? ' *' : ''}<input required={field.required} type={field.type || 'text'} min={field.type === 'number' ? '0' : undefined} step={field.type === 'number' ? '0.01' : undefined} value={draft[field.key]} onChange={event => onChange({ ...draft, [field.key]: event.target.value })} className={inputClass} /></label>)}
+        <label className="grid min-w-0 gap-1">回单标记<select value={draft.receiptStatus} onChange={event => onChange({ ...draft, receiptStatus: event.target.value })} className={inputClass}>{[...new Set(['待上传', '已上传', '无需回单', draft.receiptStatus])].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label className="grid min-w-0 gap-1 sm:col-span-2">交易摘要<input value={draft.summary} onChange={event => onChange({ ...draft, summary: event.target.value })} className={inputClass} /></label>
+      </fieldset>
+      <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className="h-8 rounded-md border border-slate-300 px-3 text-xs hover:bg-slate-50 dark:border-[#2d3a4b] dark:hover:bg-[#222c3a]">取消</button><button type="submit" disabled={saving} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-60">{saving ? '保存中...' : editing ? '保存修改' : '登记流水'}</button></footer>
+    </form>
+  </DocumentDialog>;
 }

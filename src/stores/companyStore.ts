@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { invoke } from '../lib/tauri'
+import { completeCompanyProfileInput, validateCompanyProfileReceipt } from '../lib/companyProfileWorkflow.js'
 import {
   loadWorkspaceSelection,
   saveSelectedCompanyId,
@@ -34,6 +35,8 @@ export interface Company {
   updated_at: string
 }
 
+export type CompanyUpdateInput = Pick<Company, 'code' | 'name'> & Partial<Pick<Company, 'tax_id' | 'tax_type' | 'industry' | 'accounting_system' | 'province' | 'city' | 'district' | 'enterprise_type' | 'service_start' | 'service_end' | 'enable_year' | 'enable_month' | 'contact' | 'phone' | 'email' | 'address'>> & { expected_company?: Company }
+
 interface CompanyState {
   companies: Company[]
   selectedCompanyId: string | null
@@ -58,25 +61,7 @@ interface CompanyState {
     enable_year?: number
     enable_month?: number
   }) => Promise<Company>
-  updateCompany: (
-    id: string,
-    input: {
-      code: string
-      name: string
-      tax_id?: string
-      tax_type?: string
-      industry?: string
-      accounting_system?: string
-      province?: string
-      city?: string
-      district?: string
-      enterprise_type?: string
-      service_start?: string
-      service_end?: string
-      enable_year?: number
-      enable_month?: number
-    },
-  ) => Promise<Company>
+  updateCompany: (id: string, input: CompanyUpdateInput) => Promise<Company>
   deleteCompany: (id: string) => Promise<void>
   deactivateCompany: (id: string) => Promise<Company>
   activateCompany: (id: string) => Promise<Company>
@@ -136,7 +121,11 @@ export const useCompanyStore = create<CompanyState>((set, get) => ({
   updateCompany: async (id, input) => {
     set({ isLoading: true, error: null })
     try {
-      const result = await invoke<Company>('update_company', { id, input })
+      const original = input.expected_company || get().companies.find(row => row.id === id)
+      if (!original || original.id !== id) throw new Error('未读取当前企业资料原定义，请刷新后重试')
+      const request = completeCompanyProfileInput(original, input)
+      const result = await invoke<Company>('update_company', { id, input: request })
+      validateCompanyProfileReceipt(original, request, result)
       set((state) => ({
         companies: state.companies.map((c) => (c.id === id ? result : c)),
         isLoading: false,

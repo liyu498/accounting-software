@@ -1,4 +1,5 @@
 import type { SheetData } from 'write-excel-file/browser'
+import {downloadOriginalBytes} from './exportArtifactWorkflow.js'
 
 interface SheetMerge {
   s: { r: number; c: number }
@@ -14,9 +15,11 @@ interface ExportXlsxOptions {
   orientation?: 'portrait' | 'landscape'
   stickyRowsCount?: number
   showGridLines?: boolean
+  columnFormats?: Record<number, string>
+  deferDownload?: boolean
 }
 
-type BuildXlsxSheetDataOptions = Pick<ExportXlsxOptions, 'sheetRows' | 'columnWidths' | 'merges'>
+type BuildXlsxSheetDataOptions = Pick<ExportXlsxOptions, 'sheetRows' | 'columnWidths' | 'merges' | 'columnFormats'>
 
 function isTableHeader(row: Array<string | number>, previousRow?: Array<string | number>) {
   return row.length >= 4 && previousRow?.length === 0
@@ -41,7 +44,7 @@ function isMergedCovered(merges: SheetMerge[], rowIndex: number, columnIndex: nu
   )
 }
 
-export function buildXlsxSheetData({ sheetRows, columnWidths, merges = [] }: BuildXlsxSheetDataOptions) {
+export function buildXlsxSheetData({ sheetRows, columnWidths, merges = [], columnFormats = {} }: BuildXlsxSheetDataOptions) {
   const columnCount = Math.max(columnWidths.length, ...sheetRows.map((row) => row.length), 1)
   const headerRowIndex = sheetRows.findIndex((row, index) => isTableHeader(row, sheetRows[index - 1]))
   const tableEndIndex = headerRowIndex < 0
@@ -65,7 +68,7 @@ export function buildXlsxSheetData({ sheetRows, columnWidths, merges = [] }: Bui
       return {
         value,
         type: typeof value === 'number' ? Number : String,
-        format: typeof value === 'number' ? '#,##0.00' : undefined,
+        format: typeof value === 'number' ? columnFormats[columnIndex] || '#,##0.00' : undefined,
         columnSpan: merge ? merge.e.c - merge.s.c + 1 : undefined,
         height: titleRow ? 26 : headerRow ? 22 : undefined,
         wrap: true,
@@ -117,15 +120,19 @@ export async function exportRowsToXlsx({
   orientation,
   stickyRowsCount,
   showGridLines,
+  columnFormats,
+  deferDownload = false,
 }: ExportXlsxOptions) {
   const writeXlsxFile = (await import('write-excel-file/browser')).default
-  const workbook = buildXlsxSheetData({ sheetRows, columnWidths, merges })
+  const workbook = buildXlsxSheetData({ sheetRows, columnWidths, merges, columnFormats })
 
-  await writeXlsxFile(workbook.data, {
+  const blob = await writeXlsxFile(workbook.data, {
     sheet: sheetName.slice(0, 31),
     columns: workbook.columns,
     orientation: orientation === 'landscape' ? 'landscape' : undefined,
     stickyRowsCount,
     showGridLines,
-  }).toFile(fileName)
+  }).toBlob()
+  if (!deferDownload) downloadOriginalBytes(new Uint8Array(await blob.arrayBuffer()),fileName,'Excel')
+  return blob
 }

@@ -30,9 +30,20 @@ export default {
           900: "var(--color-gray-900)",
         },
         surface: {
+          canvas: "var(--bg-canvas)",
+          sidebar: "var(--bg-sidebar)",
           primary: "var(--color-surface-primary)",
           secondary: "var(--color-surface-secondary)",
           tertiary: "var(--color-surface-tertiary)",
+          elevated: "var(--bg-elevated)",
+        },
+        brand: {
+          primary: "var(--brand-primary)",
+          hover: "var(--brand-hover)",
+          active: "var(--brand-active)",
+          soft: "var(--brand-soft)",
+          text: "var(--brand-text)",
+          border: "var(--brand-border)",
         },
         text: {
           primary: "var(--color-text-primary)",
@@ -44,13 +55,21 @@ export default {
       },
       fontFamily: {
         sans: [
+          "Noto Sans SC",
+          "PingFang SC",
+          "Microsoft YaHei",
           "-apple-system",
           "BlinkMacSystemFont",
           "Segoe UI",
-          "Roboto",
-          "Helvetica Neue",
-          "Arial",
           "sans-serif",
+        ],
+        mono: [
+          "JetBrains Mono",
+          "SF Mono",
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "monospace",
         ],
       },
       spacing: {
@@ -58,9 +77,8 @@ export default {
         88: "22rem",
       },
       boxShadow: {
-        card: "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)",
-        elevated:
-          "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+        card: "0 1px 2px 0 rgb(15 23 42 / 0.04)",
+        elevated: "0 8px 24px -6px rgb(15 23 42 / 0.10), 0 2px 6px -2px rgb(15 23 42 / 0.05)",
       },
     },
   },

@@ -115,5 +115,7 @@ test("voucher list exposes a guarded merge-to-draft action", () => {
   assert.match(workspace, /合并为草稿/);
   assert.match(workspace, /selectedDraftIds\.length < 2/);
   assert.match(workspace, /replaceVoucherTags/);
-  assert.match(workspace, /copyLocalVoucherAttachmentAssociations/);
+  assert.match(workspace, /copyAttachmentAssociations/);
+  assert.match(workspace, /savedMerge=merged/);
+  assert.match(workspace, /attachmentCopySources:selectedDraftIds/);
 });

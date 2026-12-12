@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { invoke } from '../lib/tauri'
+import { invoke, isTauri } from '../lib/tauri'
+import { validateCompanyAccounts } from '../lib/companyAccountMapping.js'
 
 export interface CompanyAccount {
   id: string
@@ -43,6 +44,17 @@ const toCommandInput = (input: CompanyAccountInput) => ({
   bank_name: input.bankName, account_number: input.accountNumber, subject_code: input.subjectCode,
   opening_balance: input.openingBalance, attachment_note: input.attachmentNote, status: input.status,
 })
+
+export const companyAccountApi = {
+  getAll: async (companyId: string): Promise<CompanyAccount[]> => {
+    if (isTauri) return invoke<CompanyAccount[]>('get_company_accounts', { companyId })
+    const rows = JSON.parse(localStorage.getItem('accounting-preview-company-accounts-v2') || '[]')
+    if (!Array.isArray(rows)) throw new Error('浏览器账户档案无效')
+    return validateCompanyAccounts(rows.filter(row => row?.company_id === companyId), companyId)
+  },
+  create: (input: CompanyAccountInput) => invoke<CompanyAccount>('create_company_account', { input: toCommandInput(input) }),
+  update: (id: string, input: CompanyAccountInput) => invoke<CompanyAccount>('update_company_account', { id, input: toCommandInput(input) }),
+}
 
 export const useCompanyAccountStore = create<CompanyAccountState>((set) => ({
   companyAccounts: [], isLoading: false, error: null,

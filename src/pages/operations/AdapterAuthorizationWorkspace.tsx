@@ -173,7 +173,7 @@ function displayDate(value: string | null) {
 }
 
 function inputClass() {
-  return "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
+  return "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
 }
 
 export function TaxAdapterWorkspace() {
@@ -359,6 +359,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
     try {
       const response = await automationApi.upsertAdapterAuthorization({
         companyId,
+        expectedOriginal: editorRecord ?? null,
         adapterType: profile.type,
         adapterCode,
         region: draft.region.trim() || undefined,
@@ -399,6 +400,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
     try {
       const response = await automationApi.upsertAdapterAuthorization({
         companyId: record.companyId,
+        expectedOriginal: record,
         adapterType: record.adapterType,
         adapterCode: record.adapterCode,
         region: record.region || undefined,
@@ -504,15 +506,15 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
   };
 
   return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
       <section
         data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
+        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#141b23]"
       >
         <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <Landmark className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <Landmark className="h-4 w-4 text-[#145369] dark:text-sky-400" />
               <h1 className="text-base font-semibold">{profile.title}</h1>
             </div>
             <p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">
@@ -520,7 +522,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
+            <OperationalExportActions sourceResource="settings"
               title={`${profile.title}清单`}
               companyName={selectedCompany?.name}
               exportHeaders={exportHeaders}
@@ -538,7 +540,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
             <button
               type="button"
               onClick={() => navigate(profile.sourcePath)}
-              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-[#67c6df] dark:hover:bg-sky-950/30"
             >
               <Building2 className="h-3.5 w-3.5" />
               {profile.sourceAction}
@@ -547,7 +549,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
               type="button"
               onClick={openCreate}
               disabled={!companyId}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
               新增渠道
@@ -631,7 +633,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
                     setPage(1);
                   }}
                   placeholder="搜索渠道、地区、账号或能力范围"
-                  className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
+                  className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
                 />
               </label>
             </div>
@@ -774,7 +776,7 @@ function AuthorizationList({
                       type="button"
                       aria-label="连接验证"
                       onClick={() => onConnect(record)}
-                      className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+                      className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-[#67c6df] dark:hover:bg-sky-950/30"
                     >
                       <Cable className="h-3.5 w-3.5" />
                     </button>
@@ -839,7 +841,7 @@ function AuthorizationList({
               <button
                 type="button"
                 onClick={() => onConnect(record)}
-                className="h-7 border border-sky-300 px-2 text-xs text-sky-700 dark:border-sky-800 dark:text-sky-300"
+                className="h-7 border border-sky-300 px-2 text-xs text-sky-700 dark:border-sky-800 dark:text-[#67c6df]"
               >
                 连接验证
               </button>
@@ -897,7 +899,7 @@ function AuthorizationEditor({
     >
       <form
         onSubmit={onSubmit}
-        className="max-h-full w-full overflow-y-auto border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-3xl"
+        className="max-h-full w-full overflow-y-auto border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#141b23] sm:max-w-3xl"
       >
         <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <h2 className="text-base font-semibold">
@@ -1027,7 +1029,7 @@ function AuthorizationEditor({
                 }))
               }
               placeholder="如：流水导入、回单归档、对账准备"
-              className="w-full resize-y border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
+              className="w-full resize-y border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
             />
           </Field>
           <Field label="风险或复核提示" className="sm:col-span-2">
@@ -1041,7 +1043,7 @@ function AuthorizationEditor({
                 }))
               }
               placeholder="如：待管理员在受控流程中复核授权范围"
-              className="w-full resize-y border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
+              className="w-full resize-y border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
             />
           </Field>
         </div>
@@ -1056,7 +1058,7 @@ function AuthorizationEditor({
           <button
             type="submit"
             disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
+            className="h-8 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? "正在保存" : editing ? "保存修改" : "保存配置"}
           </button>
@@ -1099,11 +1101,11 @@ function ConnectionEditor({
     >
       <form
         onSubmit={onSubmit}
-        className="max-h-full w-full overflow-y-auto border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-2xl"
+        className="max-h-full w-full overflow-y-auto border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#141b23] sm:max-w-2xl"
       >
         <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <Cable className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+            <Cable className="h-4 w-4 text-[#145369] dark:text-sky-400" />
             <h2 className="text-base font-semibold">连接验证</h2>
           </div>
           <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
@@ -1204,7 +1206,7 @@ function ConnectionEditor({
           <button
             type="submit"
             disabled={saving || verifying}
-            className="h-8 border border-[#1f65a7] px-3 text-xs font-medium text-[#1f65a7] disabled:opacity-60 dark:border-sky-600 dark:text-sky-300"
+            className="h-8 border border-[#145369] px-3 text-xs font-medium text-[#145369] disabled:opacity-60 dark:border-sky-600 dark:text-[#67c6df]"
           >
             {saving ? "正在保存" : "保存连接"}
           </button>
@@ -1212,7 +1214,7 @@ function ConnectionEditor({
             type="button"
             onClick={onVerify}
             disabled={!config || saving || verifying || !draft.isEnabled}
-            className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-60"
           >
             <ShieldCheck className="h-3.5 w-3.5" />
             {verifying ? "正在验证" : "执行连接验证"}

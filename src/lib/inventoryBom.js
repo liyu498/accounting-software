@@ -2,12 +2,6 @@ function text(value) {
   return String(value ?? "").trim();
 }
 
-function enabledItem(items, itemId) {
-  return items.find(
-    (item) => item.id === itemId && String(item.status || "启用") === "启用",
-  );
-}
-
 export function validateInventoryBomGraph(existingBoms, candidate) {
   const records = [
     ...existingBoms.filter((bom) => bom.id !== candidate.id),
@@ -23,7 +17,7 @@ export function validateInventoryBomGraph(existingBoms, candidate) {
     if (components.includes(parentItemId)) {
       throw new Error("物料清单不能引用自身");
     }
-    graph.set(parentItemId, components.filter(Boolean));
+    graph.set(parentItemId, [...(graph.get(parentItemId) || []), ...components.filter(Boolean)]);
   }
 
   const visiting = new Set();
@@ -57,10 +51,14 @@ export function normalizeInventoryBomDraft(draft, items) {
   if (!['启用', '停用'].includes(status)) {
     throw new Error("物料清单状态只能为启用或停用");
   }
+  for (const date of [effectiveDate, expirationDate].filter(Boolean)) {
+    const parsed = new Date(date + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) throw new Error('BOM 日期须为有效日历日期');
+  }
   if (expirationDate && expirationDate < effectiveDate) {
     throw new Error("失效日期不能早于生效日期");
   }
-  if (!enabledItem(items, parentItemId)) {
+  if (!items.some(item => item.id === parentItemId && (status === '停用' || item.status === '启用'))) {
     throw new Error("成品必须选择当前账套已启用的存货档案");
   }
   if (!Array.isArray(draft.lines) || draft.lines.length === 0) {
@@ -72,7 +70,7 @@ export function normalizeInventoryBomDraft(draft, items) {
     const componentItemId = text(line.componentItemId);
     const quantity = Number(line.quantity);
     const lossPercent = Number(line.lossRate || 0);
-    if (!enabledItem(items, componentItemId)) {
+    if (!items.some(item => item.id === componentItemId && (status === '停用' || item.status === '启用'))) {
       throw new Error(`第 ${index + 1} 行组件必须选择已启用的存货档案`);
     }
     if (componentItemId === parentItemId) {

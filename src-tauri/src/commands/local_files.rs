@@ -15,10 +15,62 @@ const LOCAL_FILE_SELECT: &str = r#"
     FROM local_file_records
 "#;
 
+async fn require_legacy_attachment(
+    connection: &mut sqlx::SqliteConnection,
+    id: &str,
+) -> Result<(), String> {
+    let managed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM attachment_original_links WHERE record_id=?")
+            .bind(id)
+            .fetch_one(connection)
+            .await
+            .map_err(|e| e.to_string())?;
+    if managed != 0 {
+        return Err("该附件由原件台账管理，请使用经过实体和账期核验的附件操作".into());
+    }
+    Ok(())
+}
+
 fn trimmed_optional(value: Option<String>) -> Option<String> {
     value
         .map(|item| item.trim().to_string())
         .filter(|item| !item.is_empty())
+}
+
+async fn require_legacy_attachment_admin(
+    pool: &crate::db::DbPool,
+    token: &str,
+) -> Result<(), String> {
+    let user = super::auth::validate_session_token(token)?;
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id=?")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if role != "admin" {
+        return Err("旧附件元数据接口仅管理员可用，请使用已分类的原件台账接口".into());
+    }
+    Ok(())
+}
+
+async fn protect_attachment_metadata(
+    pool: &crate::db::DbPool,
+    token: &str,
+    id: &str,
+    company: &str,
+) -> Result<(), String> {
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT record_kind FROM local_file_records WHERE id=? AND company_id=? AND deleted_at IS NULL",
+    )
+    .bind(id.trim())
+    .bind(company.trim())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if kind.as_deref() == Some("attachment") {
+        require_legacy_attachment_admin(pool, token).await?;
+    }
+    Ok(())
 }
 
 fn validate_create_input(input: &CreateLocalFileRecordInput) -> Result<(), String> {
@@ -186,6 +238,7 @@ async fn update_local_file_record_record(
         .begin()
         .await
         .map_err(|error| format!("创建文件登记更新事务失败: {error}"))?;
+    require_legacy_attachment(&mut transaction, &current.id).await?;
     sqlx::query(
         r#"UPDATE local_file_records
            SET status = ?, related_document = COALESCE(?, related_document),
@@ -237,6 +290,7 @@ async fn delete_local_file_record_record(
         .begin()
         .await
         .map_err(|error| format!("创建文件登记删除事务失败: {error}"))?;
+    require_legacy_attachment(&mut transaction, &current.id).await?;
     let result = sqlx::query(
         "UPDATE local_file_records SET deleted_at = datetime('now'), updated_at = datetime('now'), operator = ? WHERE id = ? AND company_id = ? AND deleted_at IS NULL",
     )
@@ -295,6 +349,9 @@ async fn copy_local_voucher_attachments_record(
         .await
         .map_err(|error| format!("创建附件复制事务失败: {error}"))?;
     for source in &sources {
+        require_legacy_attachment(&mut transaction, &source.id).await?;
+    }
+    for source in &sources {
         sqlx::query(
             r#"INSERT INTO local_file_records
                (id, record_kind, company_id, period, module_name, operation, file_name,
@@ -348,10 +405,23 @@ pub async fn get_local_file_records(
     company_id: String,
     period: String,
     record_kind: String,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<Vec<LocalFileRecord>, String> {
     if !matches!(record_kind.as_str(), "import" | "attachment") {
         return Err("文件登记类型无效".to_string());
+    }
+    if record_kind == "attachment" {
+        return Ok(super::attachment_originals::get_attachment_records(
+            company_id,
+            Some(period),
+            auth_token,
+            db,
+        )
+        .await?
+        .into_iter()
+        .map(|r| r.record)
+        .collect());
     }
     sqlx::query_as(&format!(
         "{LOCAL_FILE_SELECT} WHERE company_id = ? AND period = ? AND record_kind = ? AND deleted_at IS NULL ORDER BY created_at DESC"
@@ -371,6 +441,9 @@ pub async fn create_local_file_record(
     db: State<'_, Database>,
 ) -> Result<LocalFileRecord, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    if input.record_kind == "attachment" {
+        require_legacy_attachment_admin(db.pool(), &auth_token).await?;
+    }
     create_local_file_record_record(db.pool(), input, &actor).await
 }
 
@@ -381,6 +454,7 @@ pub async fn update_local_file_record(
     db: State<'_, Database>,
 ) -> Result<LocalFileRecord, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    protect_attachment_metadata(db.pool(), &auth_token, &input.id, &input.company_id).await?;
     update_local_file_record_record(db.pool(), input, &actor).await
 }
 
@@ -391,6 +465,7 @@ pub async fn delete_local_file_record(
     db: State<'_, Database>,
 ) -> Result<bool, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    protect_attachment_metadata(db.pool(), &auth_token, &input.id, &input.company_id).await?;
     delete_local_file_record_record(db.pool(), input, &actor).await
 }
 
@@ -401,6 +476,7 @@ pub async fn copy_local_voucher_attachments(
     db: State<'_, Database>,
 ) -> Result<Vec<LocalFileRecord>, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
+    require_legacy_attachment_admin(db.pool(), &auth_token).await?;
     copy_local_voucher_attachments_record(db.pool(), input, &actor).await
 }
 

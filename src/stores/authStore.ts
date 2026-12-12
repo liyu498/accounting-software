@@ -26,6 +26,7 @@ interface User {
 
 interface AuthState {
   isAuthenticated: boolean;
+  isInitialized: boolean;
   user: User | null;
   token: string | null;
   isLoading: boolean;
@@ -38,20 +39,24 @@ interface AuthState {
 if (isTauri) {
   localStorage.removeItem("auth_token");
 }
+let authRequestVersion = 0;
 
 export const useAuthStore = create<AuthState>((set) => ({
   isAuthenticated: !isTauri,
+  isInitialized: !isTauri,
   user: !isTauri ? DEV_USER : null,
   token: !isTauri ? "dev-browser-token" : sessionStorage.getItem("auth_token"),
   isLoading: false,
   error: null,
 
   login: async (username, password) => {
+    const request=++authRequestVersion;
     set({ isLoading: true, error: null });
 
     if (!isTauri) {
       set({
         isAuthenticated: true,
+        isInitialized: true,
         token: "dev-browser-token",
         user: { ...DEV_USER, username },
         isLoading: false,
@@ -74,10 +79,13 @@ export const useAuthStore = create<AuthState>((set) => ({
         error: string | null;
       }>("login", { request: { username, password } });
 
+      if(request!==authRequestVersion)return false;
+
       if (result.success && result.token && result.user) {
         sessionStorage.setItem("auth_token", result.token);
         set({
           isAuthenticated: true,
+          isInitialized: true,
           token: result.token,
           user: {
             id: result.user.id,
@@ -98,22 +106,26 @@ export const useAuthStore = create<AuthState>((set) => ({
       });
       return false;
     } catch (error) {
+      if(request!==authRequestVersion)return false;
       set({ isLoading: false, error: String(error) });
       return false;
     }
   },
 
   logout: () => {
+    authRequestVersion+=1;
     sessionStorage.removeItem("auth_token");
     localStorage.removeItem("auth_token");
     invoke("logout").catch(() => {});
-    set({ isAuthenticated: false, user: null, token: null });
+    set({ isAuthenticated: false, isInitialized: true, isLoading: false, user: null, token: null });
   },
 
   checkAuth: async () => {
+    const request=++authRequestVersion;
     if (!isTauri) {
       set({
         isAuthenticated: true,
+        isInitialized: true,
         user: DEV_USER,
         token: "dev-browser-token",
       });
@@ -122,7 +134,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
     const token = sessionStorage.getItem("auth_token");
     if (!token) {
-      set({ isAuthenticated: false, user: null, token: null });
+      set({ isAuthenticated: false, isInitialized: true, user: null, token: null });
       return;
     }
 
@@ -139,9 +151,12 @@ export const useAuthStore = create<AuthState>((set) => ({
         } | null;
       }>("check", { token });
 
+      if(request!==authRequestVersion||sessionStorage.getItem('auth_token')!==token)return;
+
       if (result.is_authenticated && result.user) {
         set({
           isAuthenticated: true,
+          isInitialized: true,
           token,
           user: {
             id: result.user.id,
@@ -155,12 +170,13 @@ export const useAuthStore = create<AuthState>((set) => ({
       } else {
         sessionStorage.removeItem("auth_token");
         localStorage.removeItem("auth_token");
-        set({ isAuthenticated: false, user: null, token: null });
+        set({ isAuthenticated: false, isInitialized: true, user: null, token: null });
       }
     } catch {
+      if(request!==authRequestVersion||sessionStorage.getItem('auth_token')!==token)return;
       sessionStorage.removeItem("auth_token");
       localStorage.removeItem("auth_token");
-      set({ isAuthenticated: false, user: null, token: null });
+      set({ isAuthenticated: false, isInitialized: true, user: null, token: null });
     }
   },
 }));

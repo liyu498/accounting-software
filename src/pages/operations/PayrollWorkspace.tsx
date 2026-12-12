@@ -1,757 +1,104 @@
-import {
-  CircleDollarSign,
-  FilePenLine,
-  FileText,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  UsersRound,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import {
-  employeeApi,
-  payrollApi,
-  type Employee,
-  type PayrollRecord,
-} from "../../lib/api";
-import {
-  loadBrowserPreviewOpenPeriod,
-  previewPeriodLabel,
-} from "../../lib/browserPreviewPeriod";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { buildVoucherSourcePath } from "../../lib/voucherSourceWorkflow.js";
-import { useCompanyStore } from "../../stores/companyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { FilePenLine, FilePlus2, Plus, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { EmployeePicker, PersonnelFeedback, PersonnelForm, PersonnelHeader, PersonnelSearch, PersonnelSummary, PersonnelVoucherLinks, personnelButton, personnelCell, personnelInput, personnelMoney, personnelPath } from '../../components/operations/PersonnelWorkspaceParts'
+import { employeeApi, payrollApi, type Employee, type PayrollRecord } from '../../lib/api'
+import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { payrollFigures, personnelBatchLinks, sumPersonnelMoney, validateEmployees, validatePayroll } from '../../lib/personnelWorkflow.js'
+import { isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { buildVoucherSourcePath } from '../../lib/voucherSourceWorkflow.js'
+import { useCompanyStore } from '../../stores/companyStore'
+import { usePeriodStore } from '../../stores/periodStore'
 
-type PayrollDraft = {
-  employeeId: string;
-  baseSalary: string;
-  bonus: string;
-  taxAmount: string;
-  socialPersonal: string;
-};
-type PayrollScope = "all" | "pending" | "completed";
-
-const emptyPayrollDraft: PayrollDraft = {
-  employeeId: "",
-  baseSalary: "",
-  bonus: "",
-  taxAmount: "",
-  socialPersonal: "",
-};
-const scopes: Array<{ id: PayrollScope; label: string }> = [
-  { id: "all", label: "本期薪酬表" },
-  { id: "pending", label: "待确认" },
-  { id: "completed", label: "已完成" },
-];
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-  }).format(value);
-}
-function payrollStatus(record: PayrollRecord) {
-  return record.status === "已生成凭证"
-    ? "已完成"
-    : record.status === "异常"
-      ? "异常"
-      : "待确认";
-}
-function payrollStatusClass(record: PayrollRecord) {
-  return record.status === "已生成凭证"
-    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300"
-    : record.status === "异常"
-      ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300"
-      : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300";
-}
-
+type PayrollDraft = { employeeId: string; baseSalary: string; bonus: string; socialPersonal: string; taxAmount: string }
+const emptyDraft = (employeeId = ''): PayrollDraft => ({ employeeId, baseSalary: '', bonus: '0', socialPersonal: '0', taxAmount: '0' })
 export function PayrollWorkspace() {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const periods = usePeriodStore((state) => state.periods);
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
-  const currentPeriod = periods.find((period) => period.id === currentPeriodId);
-  const browserPreviewPeriod = isTauri
-    ? undefined
-    : loadBrowserPreviewOpenPeriod(selectedCompanyId);
-  const period =
-    previewPeriodLabel(currentPeriod) ||
-    previewPeriodLabel(browserPreviewPeriod);
-  const [records, setRecords] = useState<PayrollRecord[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [scope, setScope] = useState<PayrollScope>("all");
-  const [keyword, setKeyword] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editingRecord, setEditingRecord] = useState<PayrollRecord | null>(
-    null,
-  );
-  const [showEditor, setShowEditor] = useState(false);
-  const [draft, setDraft] = useState<PayrollDraft>(emptyPayrollDraft);
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  useEffect(() => {
-    if (companyId) void fetchPeriods(companyId);
-  }, [companyId, fetchPeriods]);
-
-  const refresh = useCallback(async () => {
-    if (!companyId || !period) {
-      setRecords([]);
-      setEmployees([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const [payrollResult, employeeResult] = await Promise.all([
-      payrollApi.getPayrollRecords({ companyId, period }),
-      employeeApi.getEmployees(companyId),
-    ]);
-    if (payrollResult.success) setRecords(payrollResult.data || []);
-    if (employeeResult.success) setEmployees(employeeResult.data || []);
-    const errors = [
-      !payrollResult.success && payrollResult.error,
-      !employeeResult.success && employeeResult.error,
-    ].filter(Boolean);
-    setNotice(errors.length ? `读取薪酬资料失败：${errors.join("；")}` : null);
-    setLoading(false);
-  }, [companyId, period]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const activeEmployees = useMemo(
-    () => employees.filter((employee) => employee.employmentStatus === "在职"),
-    [employees],
-  );
-  const missingEmployeeIds = useMemo(
-    () =>
-      new Set(
-        activeEmployees
-          .filter(
-            (employee) =>
-              !records.some((record) => record.employeeId === employee.id),
-          )
-          .map((employee) => employee.id),
-      ),
-    [activeEmployees, records],
-  );
-  const waitingEmployees = useMemo(
-    () =>
-      activeEmployees.filter((employee) => missingEmployeeIds.has(employee.id)),
-    [activeEmployees, missingEmployeeIds],
-  );
-  const filteredRecords = useMemo(() => {
-    const normalizedKeyword = keyword.trim().toLowerCase();
-    return records.filter((record) => {
-      const state = payrollStatus(record);
-      const inScope =
-        scope === "all" ||
-        (scope === "pending" && state === "待确认") ||
-        (scope === "completed" && state === "已完成");
-      return (
-        inScope &&
-        (!normalizedKeyword ||
-          [record.employeeName, record.period, state]
-            .join(" ")
-            .toLowerCase()
-            .includes(normalizedKeyword))
-      );
-    });
-  }, [keyword, records, scope]);
-  const payrollPage = useMemo(
-    () => paginateOperationalRows(filteredRecords, page, pageSize),
-    [filteredRecords, page, pageSize],
-  );
-  const exportHeaders = [
-    "人员",
-    "账期",
-    "基本工资",
-    "奖金",
-    "个人社保",
-    "个税",
-    "实发工资",
-    "状态",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRecords.map((record) => [
-        record.employeeName,
-        record.period,
-        formatCurrency(record.baseSalary),
-        formatCurrency(record.bonus),
-        formatCurrency(record.socialPersonal),
-        formatCurrency(record.taxAmount),
-        formatCurrency(record.netSalary),
-        payrollStatus(record),
-      ]),
-    [filteredRecords],
-  );
-  const metrics = useMemo(
-    () => ({
-      gross: records.reduce(
-        (sum, record) => sum + record.baseSalary + record.bonus,
-        0,
-      ),
-      net: records.reduce((sum, record) => sum + record.netSalary, 0),
-      tax: records.reduce((sum, record) => sum + record.taxAmount, 0),
-    }),
-    [records],
-  );
-  const linkedVoucherId =
-    records.find((record) => record.voucherId)?.voucherId || null;
-
-  const openCreate = (employeeId = "") => {
-    if (linkedVoucherId) {
-      setNotice("该账期工资批次已生成凭证，不能再新增薪酬行。");
-      return;
-    }
-    setEditingRecord(null);
-    setDraft({ ...emptyPayrollDraft, employeeId });
-    setShowEditor(true);
-  };
-  const openEdit = (record: PayrollRecord) => {
-    if (record.voucherId || record.status === "已生成凭证") {
-      setNotice("该账期工资批次已生成凭证，不能再修改薪酬行。");
-      return;
-    }
-    setEditingRecord(record);
-    setDraft({
-      employeeId: record.employeeId,
-      baseSalary: String(record.baseSalary),
-      bonus: String(record.bonus),
-      taxAmount: String(record.taxAmount),
-      socialPersonal: String(record.socialPersonal),
-    });
-    setShowEditor(true);
-  };
+  const navigate = useNavigate(); const [params] = useSearchParams(); const targetId = params.get('employeeId') || ''
+  const selectedCompanyId = useCompanyStore(state => state.selectedCompanyId)
+  const company = useCompanyStore(state => state.companies.find(row => row.id === state.selectedCompanyId))
+  const companyId = selectedCompanyId || (isTauri ? null : 'browser-preview-company')
+  const { periods, currentPeriodId, fetchPeriods } = usePeriodStore()
+  const currentPeriod = periods.find(row => row.id === currentPeriodId && row.company_id === companyId)
+  const period = previewPeriodLabel(currentPeriod) || (!isTauri ? previewPeriodLabel(loadBrowserPreviewOpenPeriod(selectedCompanyId)) : undefined)
+  useEffect(() => { if (companyId && !periods.some(row => row.company_id === companyId)) void fetchPeriods(companyId) }, [companyId, fetchPeriods, periods])
+  const queryScope = JSON.stringify([companyId, period, targetId])
+  const { rows, ready, loading, error, refresh, captureScope, isCurrent } = useScopedCollection<{ employees: Employee[]; records: PayrollRecord[] }>(queryScope, async () => {
+    const employeeResponse = await employeeApi.getEmployees(companyId!)
+    if (!employeeResponse.success) throw new Error(employeeResponse.error || '读取人员失败')
+    const employees = validateEmployees(employeeResponse.data, companyId)
+    const response = await payrollApi.getPayrollRecords({ companyId: companyId!, period: period! })
+    if (!response.success) throw new Error(response.error || '读取薪酬失败')
+    return [{ employees, records: validatePayroll(response.data, { companyId, period, employees }) }]
+  }, Boolean(companyId && period))
+  const employees = rows[0]?.employees || []; const records = rows[0]?.records || []
+  const person = (id: string) => employees.find(row => row.id === id)!
+  const links = personnelBatchLinks(records); const batchLocked = links.length > 0 || records.some(row => row.status === '已生成凭证')
+  const writable = ready && currentPeriod?.status === 'open' && !batchLocked
+  const [keyword, setKeyword] = useState(''); const [status, setStatus] = useState('all')
+  const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(20)
+  const [viewing, setViewing] = useState<PayrollRecord | null>(null); const [editing, setEditing] = useState<PayrollRecord | null | undefined>(undefined)
+  const [draft, setDraft] = useState<PayrollDraft>(() => emptyDraft()); const [editorScope, setEditorScope] = useState('')
+  const [saving, setSaving] = useState(false); const [notice, setNotice] = useState<string | null>(null)
+  useEffect(() => { setViewing(null); setEditing(undefined); setSaving(false); setNotice(null); setKeyword(''); setPage(1) }, [queryScope])
+  const filtered = useMemo(() => records.filter(row => (!targetId || row.employeeId === targetId) && (status === 'all' || (status === 'linked' ? Boolean(row.voucherId) : !row.voucherId)) && [person(row.employeeId).employeeCode, row.employeeName, person(row.employeeId).department].join(' ').toLowerCase().includes(keyword.trim().toLowerCase())), [employees, records, targetId, status, keyword])
+  const pagination = paginateOperationalRows(filtered, page, pageSize)
+  const total = (field: keyof PayrollRecord) => sumPersonnelMoney(filtered.map(row => row[field]))
+  const gross = sumPersonnelMoney(filtered.map(row => payrollFigures(row).gross)); const deductions = sumPersonnelMoney(filtered.map(row => payrollFigures(row).deductions))
+  const available = employees.filter(row => row.employmentStatus !== '停用' && (!row.entryDate || row.entryDate.slice(0, 7) <= period!) && !records.some(record => record.employeeId === row.id))
+  const waiting = available.filter(row => row.employmentStatus === '在职' && (!targetId || row.id === targetId))
+  const exportHeaders = ['人员编码', '姓名', '部门', '账期', '基本工资', '奖金', '应发合计', '个人社保', '登记个税', '扣款合计', '实发工资', '登记状态', '凭证号']
+  const exportRows = filtered.map(row => [person(row.employeeId).employeeCode, row.employeeName, person(row.employeeId).department || '', row.period, row.baseSalary, row.bonus, payrollFigures(row).gross, row.socialPersonal, row.taxAmount, payrollFigures(row).deductions, row.netSalary, row.status, row.voucherNumber || '未关联'])
+  const openEdit = (row: PayrollRecord | null, employeeId = '') => {
+    if (!writable || saving) return
+    setEditorScope(queryScope); setEditing(row); setNotice(null)
+    setDraft(row ? { employeeId: row.employeeId, baseSalary: String(row.baseSalary), bonus: String(row.bonus), socialPersonal: String(row.socialPersonal), taxAmount: String(row.taxAmount) } : emptyDraft(employeeId || targetId))
+  }
   const saveRecord = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !period) {
-      setNotice("请先在顶部选择账期，再维护薪酬行。");
-      return;
-    }
-    const values = {
-      baseSalary: Number(draft.baseSalary),
-      bonus: Number(draft.bonus || 0),
-      taxAmount: Number(draft.taxAmount || 0),
-      socialPersonal: Number(draft.socialPersonal || 0),
-    };
-    if (
-      !draft.employeeId ||
-      !Number.isFinite(values.baseSalary) ||
-      values.baseSalary < 0 ||
-      Object.values(values).some(
-        (value) => !Number.isFinite(value) || value < 0,
-      )
-    ) {
-      setNotice("请选择人员，并填写有效的工资、奖金、个税和个人社保金额。");
-      return;
-    }
-    setSaving(true);
-    const input = {
-      companyId,
-      employeeId: draft.employeeId,
-      period,
-      ...values,
-    };
-    const result = editingRecord
-      ? await payrollApi.updatePayrollRecord({ ...input, id: editingRecord.id })
-      : await payrollApi.createPayrollRecord(input);
-    setSaving(false);
-    if (!result.success) {
-      setNotice(
-        `${editingRecord ? "更新" : "新增"}薪酬行失败：${result.error || "未知错误"}`,
-      );
-      return;
-    }
-    setShowEditor(false);
-    setNotice(
-      editingRecord
-        ? "薪酬行已更新。"
-        : "薪酬行已新增，待复核个税、社保和发放状态。",
-    );
-    await refresh();
-  };
-
-  const actions = (record: PayrollRecord) => (
-    <div className="flex flex-wrap justify-end gap-2">
-      <button
-        type="button"
-        onClick={() => navigate("/social-security")}
-        className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-      >
-        <ShieldCheck className="h-3.5 w-3.5" />
-        核对社保
-      </button>
-      <button
-        type="button"
-        onClick={() => openEdit(record)}
-        disabled={Boolean(record.voucherId) || record.status === "已生成凭证"}
-        className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-      >
-        <FilePenLine className="h-3.5 w-3.5" />
-        编辑
-      </button>
-    </div>
-  );
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <CircleDollarSign className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">薪酬计算与发放核对</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              按当前账期维护工资、奖金、个税和个人社保，并汇总生成一张可追溯的工资凭证草稿。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="薪酬计算与发放核对"
-              companyName={selectedCompany?.name}
-              periodLabel={period}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                linkedVoucherId
-                  ? navigate(`/vouchers/detail/${linkedVoucherId}`)
-                  : period &&
-                    navigate(
-                      buildVoucherSourcePath({
-                        kind: "payroll_batch",
-                        id: period,
-                      }),
-                    )
-              }
-              disabled={!companyId || !period || records.length === 0}
-              className="inline-flex h-8 items-center gap-1 border border-emerald-300 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              {linkedVoucherId ? "查看工资凭证" : "生成工资凭证"}
-            </button>
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreate()}
-              disabled={!companyId || !period || Boolean(linkedVoucherId)}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新增薪酬行
-            </button>
-          </div>
-        </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-          <Metric label="本期应发" value={formatCurrency(metrics.gross)} />
-          <Metric
-            label="本期实发"
-            value={formatCurrency(metrics.net)}
-            tone="text-emerald-600 dark:text-emerald-400"
-          />
-          <Metric
-            label="代扣个税"
-            value={formatCurrency(metrics.tax)}
-            tone="text-amber-600 dark:text-amber-400"
-          />
-          <Metric
-            label="待建薪酬"
-            value={`${waitingEmployees.length} 人`}
-            tone={
-              waitingEmployees.length
-                ? "text-rose-600 dark:text-rose-400"
-                : "text-slate-900 dark:text-slate-100"
-            }
-          />
-        </div>
-        <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="flex flex-wrap gap-1">
-            {scopes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setScope(item.id);
-                  setPage(1);
-                }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <label className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value);
-                setPage(1);
-              }}
-              placeholder="搜索人员或薪酬状态"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-        </div>
-        {notice && (
-          <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-            {notice}
-          </div>
-        )}
-        {!companyId && <Placeholder message="请选择账套后查看或维护薪酬表。" />}
-        {companyId && !period && (
-          <Placeholder message="请选择账期后读取本期薪酬数据。" />
-        )}
-        {companyId && period && loading && (
-          <Placeholder message="正在读取薪酬资料..." />
-        )}
-        {companyId && period && !loading && (
-          <>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">人员</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      基本工资
-                    </th>
-                    <th className="px-4 py-3 text-right font-medium">奖金</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      个人社保
-                    </th>
-                    <th className="px-4 py-3 text-right font-medium">个税</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      实发工资
-                    </th>
-                    <th className="px-4 py-3 font-medium">状态</th>
-                    <th className="px-4 py-3 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {payrollPage.rows.map((record) => (
-                    <tr
-                      key={record.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="px-4 py-3">
-                        <p className="font-medium">{record.employeeName}</p>
-                        <p className="mt-0.5 text-slate-500 dark:text-slate-400">
-                          {record.period}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {formatCurrency(record.baseSalary)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {formatCurrency(record.bonus)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {formatCurrency(record.socialPersonal)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-amber-700 dark:text-amber-300">
-                        {formatCurrency(record.taxAmount)}
-                      </td>
-                      <td className="px-4 py-3 text-right font-medium tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {formatCurrency(record.netSalary)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex border px-2 py-0.5 text-xs ${payrollStatusClass(record)}`}
-                        >
-                          {payrollStatus(record)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">{actions(record)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {payrollPage.rows.map((record) => (
-                <article
-                  key={record.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-medium">
-                        {record.employeeName}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {record.period}
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex border px-2 py-0.5 text-xs ${payrollStatusClass(record)}`}
-                    >
-                      {payrollStatus(record)}
-                    </span>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <Info
-                      label="应发"
-                      value={formatCurrency(record.baseSalary + record.bonus)}
-                    />
-                    <Info
-                      label="实发"
-                      value={formatCurrency(record.netSalary)}
-                    />
-                    <Info
-                      label="个人社保"
-                      value={formatCurrency(record.socialPersonal)}
-                    />
-                    <Info
-                      label="个税"
-                      value={formatCurrency(record.taxAmount)}
-                    />
-                  </div>
-                  <div className="mt-3">{actions(record)}</div>
-                </article>
-              ))}
-            </div>
-            {filteredRecords.length === 0 && (
-              <Placeholder message="当前筛选没有薪酬行。" />
-            )}
-            <OperationalPagination
-              page={payrollPage}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-            {waitingEmployees.length > 0 && (
-              <section className="border-t border-slate-200 p-3 dark:border-slate-800">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium">待建薪酬人员</p>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      下列在职人员尚未建立 {period} 薪酬行。
-                    </p>
-                  </div>
-                  <UsersRound className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {waitingEmployees.map((employee) => (
-                    <button
-                      key={employee.id}
-                      type="button"
-                      onClick={() => openCreate(employee.id)}
-                      className="border border-amber-300 px-2.5 py-1.5 text-xs text-amber-800 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-200 dark:hover:bg-amber-950/30"
-                    >
-                      {employee.name} · 新建薪酬
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
-          </>
-        )}
-      </section>
-      {showEditor && (
-        <PayrollEditor
-          activeEmployees={activeEmployees}
-          draft={draft}
-          editing={Boolean(editingRecord)}
-          saving={saving}
-          onChange={setDraft}
-          onClose={() => setShowEditor(false)}
-          onSubmit={saveRecord}
-        />
-      )}
-    </main>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-      <p className={`mt-1 text-lg font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-0.5 truncate text-slate-800 dark:text-slate-200">
-        {value}
-      </p>
-    </div>
-  );
-}
-function Placeholder({ message }: { message: string }) {
-  return (
-    <div className="p-7 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function PayrollEditor({
-  activeEmployees,
-  draft,
-  editing,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  activeEmployees: Employee[];
-  draft: PayrollDraft;
-  editing: boolean;
-  saving: boolean;
-  onChange: (draft: PayrollDraft) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const fields: Array<{
-    key: Exclude<keyof PayrollDraft, "employeeId">;
-    label: string;
-    required?: boolean;
-  }> = [
-    { key: "baseSalary", label: "基本工资", required: true },
-    { key: "bonus", label: "奖金" },
-    { key: "taxAmount", label: "个人所得税" },
-    { key: "socialPersonal", label: "个人社保" },
-  ];
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="薪酬行编辑"
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full max-w-lg border border-slate-300 bg-white shadow-xl dark:border-slate-700 dark:bg-[#111827]"
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {editing ? "编辑薪酬行" : "新增薪酬行"}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              实发工资由基本工资、奖金、个税和个人社保自动计算。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-          >
-            取消
-          </button>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
-            <span>人员 *</span>
-            <select
-              required
-              value={draft.employeeId}
-              disabled={editing}
-              onChange={(event) =>
-                onChange({ ...draft, employeeId: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] disabled:opacity-60 dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            >
-              <option value="">选择在职人员</option>
-              {activeEmployees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.name} · {employee.employeeCode}
-                </option>
-              ))}
-            </select>
-          </label>
-          {fields.map((field) => (
-            <label
-              key={field.key}
-              className="grid gap-1 text-xs text-slate-600 dark:text-slate-300"
-            >
-              <span>
-                {field.label}
-                {field.required ? " *" : ""}
-              </span>
-              <input
-                required={field.required}
-                type="number"
-                min="0"
-                step="0.01"
-                value={draft[field.key]}
-                onChange={(event) =>
-                  onChange({ ...draft, [field.key]: event.target.value })
-                }
-                className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-              />
-            </label>
-          ))}
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving || activeEmployees.length === 0}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:opacity-60"
-          >
-            {saving ? "保存中..." : editing ? "保存修改" : "保存薪酬行"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
+    event.preventDefault()
+    if (!writable || !companyId || !period || saving || editing === undefined || editorScope !== queryScope) return
+    const values = { baseSalary: draft.baseSalary.trim() === '' ? NaN : Number(draft.baseSalary), bonus: Number(draft.bonus || 0), socialPersonal: Number(draft.socialPersonal || 0), taxAmount: Number(draft.taxAmount || 0) }
+    const employeeId = editing?.employeeId || draft.employeeId
+    try {
+      const figures = payrollFigures(values)
+      if (figures.net < 0 || figures.gross >= 1e11) throw new Error('扣款不能超过应发金额，应发金额须小于一千亿元')
+      if (!employees.some(row => row.id === employeeId) || (!editing && !available.some(row => row.id === employeeId))) throw new Error('请选择本期尚未登记工资的有效人员')
+    } catch (failure) { setNotice(String(failure)); return }
+    const input = { companyId, period, employeeId, ...values }; const expected = captureScope(); setSaving(true)
+    const response = editing ? await payrollApi.updatePayrollRecord({ ...input, id: editing.id }) : await payrollApi.createPayrollRecord(input)
+    if (!isCurrent(expected)) return
+    setSaving(false)
+    if (!response.success) { setNotice(`保存薪酬失败：${response.error}`); return }
+    setEditing(undefined); setNotice('薪酬行已保存。'); await refresh()
+  }
+  const identity = (row: PayrollRecord) => <><button type="button" aria-label={'查看工资 ' + person(row.employeeId).employeeCode + ' ' + row.employeeName} onClick={() => setViewing(row)} className="break-words text-left font-medium text-blue-700 dark:text-blue-300">{row.employeeName}</button><p className="mt-1 break-words text-slate-600 dark:text-slate-400">{person(row.employeeId).employeeCode} · {person(row.employeeId).department || '未分配'}</p></>
+  const voucher = (row: PayrollRecord) => row.voucherId ? <Link to={'/vouchers/detail/' + encodeURIComponent(row.voucherId)} className="break-all text-blue-700 dark:text-blue-300">{row.voucherNumber || '查看凭证'}</Link> : <span>{row.status === '已生成凭证' ? '关联标识缺失' : row.status}</span>
+  const action = (row: PayrollRecord) => <button type="button" title="编辑薪酬行" aria-label={'编辑工资 ' + person(row.employeeId).employeeCode} disabled={!writable || saving} onClick={() => openEdit(row)} className={personnelButton + ' w-8 px-0'}><FilePenLine className="h-3.5 w-3.5" /></button>
+  const draftFigures = (() => { try { return draft.baseSalary.trim() ? payrollFigures({ baseSalary: Number(draft.baseSalary), bonus: Number(draft.bonus || 0), socialPersonal: Number(draft.socialPersonal || 0), taxAmount: Number(draft.taxAmount || 0) }) : null } catch { return null } })()
+  return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
+      <PersonnelHeader title="薪酬表" context={[company?.name, period, currentPeriod?.status === 'closed' ? '已结账' : ''].filter(Boolean).join(' · ')} actions={<><OperationalExportActions sourceResource="payroll" title="薪酬表" companyName={company?.name} periodLabel={period} exportHeaders={exportHeaders} exportRows={exportRows} disabled={!ready} onNotice={setNotice} /><PersonnelVoucherLinks ids={links} noun="工资" />{!links.length && <button type="button" disabled={!writable || !records.length || !records.some(row => payrollFigures(row).gross > 0) || records.some(row => row.netSalary < 0)} onClick={() => navigate(buildVoucherSourcePath({ kind: 'payroll_batch', id: period! }))} className={personnelButton}><FilePlus2 className="h-3.5 w-3.5" />生成工资凭证</button>}<button type="button" onClick={() => void refresh()} disabled={saving} className={personnelButton}><RefreshCw className="h-3.5 w-3.5" />刷新</button><button type="button" disabled={!writable || saving || !available.length} onClick={() => openEdit(null)} className={personnelButton + ' bg-[#145369] text-white'}><Plus className="h-3.5 w-3.5" />新增薪酬行</button></>} />
+      <PersonnelSummary ready={ready} items={[["筛选应发", personnelMoney(gross)], ["筛选扣款", personnelMoney(deductions)], ["筛选实发", personnelMoney(total('netSalary'))], ["在职未登记", waiting.length]]} />
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 text-xs dark:border-[#26303d]"><PersonnelSearch value={keyword} onChange={value => { setKeyword(value); setPage(1) }} /><select aria-label="薪酬凭证范围" value={status} onChange={event => { setStatus(event.target.value); setPage(1) }} className={personnelInput + ' max-w-36'}><option value="all">全部记录</option><option value="unlinked">未制证</option><option value="linked">已关联凭证</option></select>{targetId && <Link to="/payroll" className="underline">清除人员筛选</Link>}<span>单位：元</span></div>
+      <PersonnelFeedback error={error} notice={editing === undefined ? notice : null} ready={ready} loading={loading} emptyScope={!companyId || !period} />
+      {ready && <div className="@container min-w-0">
+        <table aria-label="工资分组核算表" className="hidden w-full table-fixed text-left text-xs @[62rem]:table"><colgroup>{[15, 9, 7, 9, 9, 8, 9, 10, 9, 5].map((width, index) => <col key={index} style={{ width: width + '%' }} />)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr><th rowSpan={2} className={personnelCell}>人员 / 部门</th><th colSpan={3} className={personnelCell + ' text-center'}>应发项目</th><th colSpan={3} className={personnelCell + ' text-center'}>个人扣款</th><th rowSpan={2} className={personnelCell + ' text-right'}>实发工资</th><th rowSpan={2} className={personnelCell}>凭证 / 状态</th><th rowSpan={2} className={personnelCell}>操作</th></tr><tr>{['基本工资', '奖金', '应发合计', '个人社保', '登记个税', '扣款合计'].map(label => <th key={label} scope="col" className={personnelCell + ' text-right font-medium'}>{label}</th>)}</tr></thead><tbody>{pagination.rows.map(row => <tr key={row.id}><th scope="row" className={personnelCell + ' text-left font-normal'}>{identity(row)}</th>{[row.baseSalary, row.bonus, payrollFigures(row).gross, row.socialPersonal, row.taxAmount, payrollFigures(row).deductions, row.netSalary].map((amount, index) => <td key={index} className={personnelCell + ' break-all text-right tabular-nums ' + (index === 6 ? 'font-semibold' : '')}>{personnelMoney(amount)}</td>)}<td className={personnelCell}>{voucher(row)}</td><td className={personnelCell}>{action(row)}</td></tr>)}</tbody><tfoot className="bg-slate-50 font-semibold dark:bg-[#18202a]"><tr><th className={personnelCell}>筛选合计</th>{[total('baseSalary'), total('bonus'), gross, total('socialPersonal'), total('taxAmount'), deductions, total('netSalary')].map((amount, index) => <td key={index} className={personnelCell + ' break-all text-right tabular-nums'}>{personnelMoney(amount)}</td>)}<td colSpan={2} className={personnelCell}>{filtered.length} 人</td></tr></tfoot></table>
+        <div className="divide-y divide-slate-200 @[62rem]:hidden dark:divide-[#26303d]">{pagination.rows.map(row => <article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex items-start justify-between gap-3"><h2 className="text-sm font-normal">{identity(row)}</h2><div className="text-right"><p className="text-slate-600 dark:text-slate-400">实发工资</p><p className="mt-1 text-base font-semibold tabular-nums">{personnelMoney(row.netSalary)}</p></div></div><dl className="mt-4 grid grid-cols-3 gap-x-3 gap-y-4">{[['基本工资', row.baseSalary], ['奖金', row.bonus], ['应发合计', payrollFigures(row).gross], ['个人社保', row.socialPersonal], ['登记个税', row.taxAmount], ['扣款合计', payrollFigures(row).deductions]].map(([label, amount]) => <div key={String(label)} className="min-w-0"><dt className="text-slate-600 dark:text-slate-400">{label}</dt><dd className="mt-1 break-all tabular-nums">{personnelMoney(Number(amount))}</dd></div>)}</dl><div className="mt-4 flex items-center justify-between gap-2">{voucher(row)}{action(row)}</div></article>)}</div>
+        {!filtered.length && <p className="p-6 text-center text-sm">当前筛选没有薪酬记录。</p>}
+        <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} />
+        {waiting.length > 0 && <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">在职未登记人员 · {waiting.length} 人</summary><ul className="mt-2 divide-y divide-slate-200 dark:divide-[#26303d]">{waiting.map(row => <li key={row.id} className="flex items-center justify-between gap-3 py-2"><span>{row.employeeCode} · {row.name} · {row.department || '未分配'}</span><button type="button" disabled={!writable || saving} title="登记此人员薪酬" aria-label={'登记工资 ' + row.employeeCode} onClick={() => openEdit(null, row.id)} className={personnelButton + ' w-8 px-0'}><Plus className="h-3.5 w-3.5" /></button></li>)}</ul></details>}
+      </div>}
+      <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className="mt-2 leading-6 text-slate-600 dark:text-slate-400">应发＝基本工资＋奖金；实发＝应发－个人社保－登记个税。这里不自动计算个税或发起银行发薪。已结账或批次存在凭证关联时，薪酬行保持只读。</p></details>
+    </section>
+    {viewing && viewing.companyId === companyId && viewing.period === period && ready && <DocumentDialog title="工资条" onClose={() => setViewing(null)} width="max-w-2xl"><div className="p-4"><div className="flex flex-wrap justify-between gap-3 border-b border-slate-200 pb-3 dark:border-[#26303d]"><h2 className="font-semibold">{viewing.employeeName} · {person(viewing.employeeId).employeeCode}</h2><span className="text-sm">{viewing.period} · 单位：元</span></div><dl className="mt-4 grid gap-4 sm:grid-cols-2">{[['基本工资', viewing.baseSalary], ['奖金', viewing.bonus], ['应发合计', payrollFigures(viewing).gross], ['个人社保', viewing.socialPersonal], ['登记个税', viewing.taxAmount], ['扣款合计', payrollFigures(viewing).deductions]].map(([label, amount]) => <div key={String(label)} className="flex items-start justify-between gap-3 text-sm"><dt className="text-slate-600 dark:text-slate-400">{label}</dt><dd className="break-all tabular-nums">{personnelMoney(Number(amount))}</dd></div>)}</dl><div className="mt-5 flex justify-between gap-3 border-t border-slate-200 pt-4 dark:border-[#26303d]"><span>实发工资</span><strong className="tabular-nums">{personnelMoney(viewing.netSalary)}</strong></div><p className="mt-4 text-xs">任职：{person(viewing.employeeId).employmentStatus} · {person(viewing.employeeId).department || '未分配'}</p><div className="mt-3 flex flex-wrap items-center gap-2 text-xs">{voucher(viewing)}<Link to={personnelPath('/social-security', viewing.employeeId)} className={personnelButton}>核对该人员社保</Link></div></div></DocumentDialog>}
+    {editing !== undefined && editorScope === queryScope && <PersonnelForm title={editing ? '编辑薪酬行' : '新增薪酬行'} label="薪酬行编辑" draft={draft} saving={saving} notice={notice} onClose={() => setEditing(undefined)} onSubmit={saveRecord} submitLabel={editing ? '保存修改' : '保存薪酬行'}>
+      <EmployeePicker employees={editing ? employees.filter(row => row.id === editing.employeeId) : available} value={draft.employeeId} disabled={Boolean(editing)} onChange={employeeId => setDraft({ ...draft, employeeId })} />
+      {([['baseSalary', '基本工资'], ['bonus', '奖金'], ['socialPersonal', '个人社保'], ['taxAmount', '登记个税']] as const).map(([key, label]) => <label key={key} className="grid min-w-0 gap-1">{label}<input aria-label={label} required={key === 'baseSalary'} type="number" min="0" max="99999999999.99" step="0.01" value={draft[key]} onChange={event => setDraft({ ...draft, [key]: event.target.value })} className={personnelInput} /></label>)}
+      <dl className="grid grid-cols-3 gap-3 border-t border-slate-200 pt-3 sm:col-span-2 dark:border-[#26303d]">{[['应发合计', draftFigures?.gross], ['扣款合计', draftFigures?.deductions], ['实发工资', draftFigures?.net]].map(([label, amount]) => <div key={String(label)} className="min-w-0"><dt>{label}</dt><dd className="mt-1 break-all font-semibold tabular-nums">{typeof amount === 'number' ? personnelMoney(amount) : '—'}</dd></div>)}</dl>
+    </PersonnelForm>}
+  </main>
 }

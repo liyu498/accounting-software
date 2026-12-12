@@ -1,785 +1,102 @@
-import {
-  Building2,
-  FilePenLine,
-  FileText,
-  Landmark,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  UsersRound,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import {
-  employeeApi,
-  socialSecurityApi,
-  type Employee,
-  type SocialSecurityRecord,
-} from "../../lib/api";
-import {
-  loadBrowserPreviewOpenPeriod,
-  previewPeriodLabel,
-} from "../../lib/browserPreviewPeriod";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { buildVoucherSourcePath } from "../../lib/voucherSourceWorkflow.js";
-import { useCompanyStore } from "../../stores/companyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { FilePenLine, FilePlus2, Plus, RefreshCw } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { EmployeePicker, PersonnelFeedback, PersonnelForm, PersonnelHeader, PersonnelSearch, PersonnelSummary, PersonnelVoucherLinks, personnelButton, personnelCell, personnelInput, personnelMoney, personnelPath } from '../../components/operations/PersonnelWorkspaceParts'
+import { employeeApi, socialSecurityApi, type Employee, type SocialSecurityRecord } from '../../lib/api'
+import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { personnelBatchLinks, sumPersonnelMoney, validateEmployees, validateSocial } from '../../lib/personnelWorkflow.js'
+import { isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { buildVoucherSourcePath } from '../../lib/voucherSourceWorkflow.js'
+import { useCompanyStore } from '../../stores/companyStore'
+import { usePeriodStore } from '../../stores/periodStore'
 
-type SocialScope = "all" | "pending" | "exceptions";
-type SocialDraft = {
-  employeeId: string;
-  city: string;
-  contributionBase: string;
-  companyAmount: string;
-  personalAmount: string;
-  fundAmount: string;
-};
-
-const emptyDraft: SocialDraft = {
-  employeeId: "",
-  city: "",
-  contributionBase: "",
-  companyAmount: "",
-  personalAmount: "",
-  fundAmount: "",
-};
-const scopes: Array<{ id: SocialScope; label: string }> = [
-  { id: "all", label: "缴费明细" },
-  { id: "pending", label: "待确认" },
-  { id: "exceptions", label: "异常/待补" },
-];
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-  }).format(value);
-}
-function recordStatus(record: SocialSecurityRecord) {
-  return record.status || "待确认";
-}
-function statusClass(status: string) {
-  if (status === "已通过" || status === "已生成凭证")
-    return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300";
-  if (status === "异常")
-    return "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300";
-  return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300";
-}
-
+type SocialDraft = { employeeId: string; city: string; contributionBase: string; companyAmount: string; personalAmount: string; fundAmount: string }
+const emptyDraft = (employeeId = ''): SocialDraft => ({ employeeId, city: '', contributionBase: '', companyAmount: '', personalAmount: '', fundAmount: '' })
 export function SocialSecurityWorkspace() {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const periods = usePeriodStore((state) => state.periods);
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
-  const currentPeriod = periods.find((period) => period.id === currentPeriodId);
-  const browserPreviewPeriod = isTauri
-    ? undefined
-    : loadBrowserPreviewOpenPeriod(selectedCompanyId);
-  const period =
-    previewPeriodLabel(currentPeriod) ||
-    previewPeriodLabel(browserPreviewPeriod);
-  const [records, setRecords] = useState<SocialSecurityRecord[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [scope, setScope] = useState<SocialScope>("all");
-  const [keyword, setKeyword] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editingRecord, setEditingRecord] =
-    useState<SocialSecurityRecord | null>(null);
-  const [showEditor, setShowEditor] = useState(false);
-  const [draft, setDraft] = useState<SocialDraft>(emptyDraft);
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  useEffect(() => {
-    if (companyId) void fetchPeriods(companyId);
-  }, [companyId, fetchPeriods]);
-  const refresh = useCallback(async () => {
-    if (!companyId || !period) {
-      setRecords([]);
-      setEmployees([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const [socialResult, employeeResult] = await Promise.all([
-      socialSecurityApi.getSocialSecurityRecords({ companyId, period }),
-      employeeApi.getEmployees(companyId),
-    ]);
-    if (socialResult.success) setRecords(socialResult.data || []);
-    if (employeeResult.success) setEmployees(employeeResult.data || []);
-    const errors = [
-      !socialResult.success && socialResult.error,
-      !employeeResult.success && employeeResult.error,
-    ].filter(Boolean);
-    setNotice(errors.length ? `读取社保资料失败：${errors.join("；")}` : null);
-    setLoading(false);
-  }, [companyId, period]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const activeEmployees = useMemo(
-    () => employees.filter((employee) => employee.employmentStatus === "在职"),
-    [employees],
-  );
-  const missingEmployees = useMemo(
-    () =>
-      activeEmployees.filter(
-        (employee) =>
-          !records.some((record) => record.employeeId === employee.id),
-      ),
-    [activeEmployees, records],
-  );
-  const filteredRecords = useMemo(() => {
-    const normalizedKeyword = keyword.trim().toLowerCase();
-    return records.filter((record) => {
-      const status = recordStatus(record);
-      const inScope =
-        scope === "all" ||
-        (scope === "pending" && status === "待确认") ||
-        (scope === "exceptions" &&
-          (status === "异常" || !record.city || record.contributionBase <= 0));
-      return (
-        inScope &&
-        (!normalizedKeyword ||
-          [record.employeeName, record.city, status]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase()
-            .includes(normalizedKeyword))
-      );
-    });
-  }, [keyword, records, scope]);
-  const socialSecurityPage = useMemo(
-    () => paginateOperationalRows(filteredRecords, page, pageSize),
-    [filteredRecords, page, pageSize],
-  );
-  const exportHeaders = [
-    "人员",
-    "账期",
-    "缴费城市",
-    "缴费基数",
-    "单位金额",
-    "个人金额",
-    "公积金",
-    "状态",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRecords.map((record) => [
-        record.employeeName,
-        record.period,
-        record.city || "待补",
-        formatCurrency(record.contributionBase),
-        formatCurrency(record.companyAmount),
-        formatCurrency(record.personalAmount),
-        formatCurrency(record.fundAmount),
-        recordStatus(record),
-      ]),
-    [filteredRecords],
-  );
-  const metrics = useMemo(
-    () => ({
-      base: records.reduce((sum, record) => sum + record.contributionBase, 0),
-      company: records.reduce((sum, record) => sum + record.companyAmount, 0),
-      personal: records.reduce((sum, record) => sum + record.personalAmount, 0),
-    }),
-    [records],
-  );
-  const linkedVoucherId =
-    records.find((record) => record.voucherId)?.voucherId || null;
-
-  const openCreate = (employeeId = "") => {
-    if (linkedVoucherId) {
-      setNotice("该账期社保公积金批次已生成凭证，不能再新增缴费资料。");
-      return;
-    }
-    setEditingRecord(null);
-    setDraft({ ...emptyDraft, employeeId });
-    setShowEditor(true);
-  };
-  const openEdit = (record: SocialSecurityRecord) => {
-    if (record.voucherId || record.status === "已生成凭证") {
-      setNotice("该账期社保公积金批次已生成凭证，不能再修改缴费资料。");
-      return;
-    }
-    setEditingRecord(record);
-    setDraft({
-      employeeId: record.employeeId,
-      city: record.city || "",
-      contributionBase: String(record.contributionBase),
-      companyAmount: String(record.companyAmount),
-      personalAmount: String(record.personalAmount),
-      fundAmount: String(record.fundAmount),
-    });
-    setShowEditor(true);
-  };
+  const navigate = useNavigate(); const [params] = useSearchParams(); const targetId = params.get('employeeId') || ''
+  const selectedCompanyId = useCompanyStore(state => state.selectedCompanyId)
+  const company = useCompanyStore(state => state.companies.find(row => row.id === state.selectedCompanyId))
+  const companyId = selectedCompanyId || (isTauri ? null : 'browser-preview-company')
+  const { periods, currentPeriodId, fetchPeriods } = usePeriodStore()
+  const currentPeriod = periods.find(row => row.id === currentPeriodId && row.company_id === companyId)
+  const period = previewPeriodLabel(currentPeriod) || (!isTauri ? previewPeriodLabel(loadBrowserPreviewOpenPeriod(selectedCompanyId)) : undefined)
+  useEffect(() => { if (companyId && !periods.some(row => row.company_id === companyId)) void fetchPeriods(companyId) }, [companyId, fetchPeriods, periods])
+  const queryScope = JSON.stringify([companyId, period, targetId])
+  const { rows, ready, loading, error, refresh, captureScope, isCurrent } = useScopedCollection<{ employees: Employee[]; records: SocialSecurityRecord[] }>(queryScope, async () => {
+    const employeeResponse = await employeeApi.getEmployees(companyId!)
+    if (!employeeResponse.success) throw new Error(employeeResponse.error || '读取人员失败')
+    const employees = validateEmployees(employeeResponse.data, companyId)
+    const response = await socialSecurityApi.getSocialSecurityRecords({ companyId: companyId!, period: period! })
+    if (!response.success) throw new Error(response.error || '读取社保失败')
+    return [{ employees, records: validateSocial(response.data, { companyId, period, employees }) }]
+  }, Boolean(companyId && period))
+  const employees = rows[0]?.employees || []; const records = rows[0]?.records || []
+  const person = (id: string) => employees.find(row => row.id === id)!
+  const links = personnelBatchLinks(records); const batchLocked = links.length > 0 || records.some(row => row.status === '已生成凭证')
+  const writable = ready && currentPeriod?.status === 'open' && !batchLocked
+  const [keyword, setKeyword] = useState(''); const [status, setStatus] = useState('all'); const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(20)
+  const [viewing, setViewing] = useState<SocialSecurityRecord | null>(null); const [editing, setEditing] = useState<SocialSecurityRecord | null | undefined>(undefined)
+  const [draft, setDraft] = useState<SocialDraft>(() => emptyDraft()); const [editorScope, setEditorScope] = useState('')
+  const [saving, setSaving] = useState(false); const [notice, setNotice] = useState<string | null>(null)
+  useEffect(() => { setViewing(null); setEditing(undefined); setSaving(false); setNotice(null); setKeyword(''); setPage(1) }, [queryScope])
+  const filtered = useMemo(() => records.filter(row => (!targetId || row.employeeId === targetId) && (status === 'all' || (status === 'pending' && !row.voucherId) || (status === 'incomplete' && (!row.city || row.contributionBase === 0))) && [row.employeeName, person(row.employeeId).employeeCode, person(row.employeeId).department, row.city].join(' ').toLowerCase().includes(keyword.trim().toLowerCase())), [employees, records, targetId, status, keyword])
+  const pagination = paginateOperationalRows(filtered, page, pageSize)
+  const available = employees.filter(row => row.employmentStatus !== '停用' && (!row.entryDate || row.entryDate.slice(0, 7) <= period!) && !records.some(record => record.employeeId === row.id))
+  const waiting = available.filter(row => row.employmentStatus === '在职' && (!targetId || row.id === targetId))
+  const unitTotal = (row: SocialSecurityRecord) => sumPersonnelMoney([row.companyAmount, row.fundAmount])
+  const unitSum = sumPersonnelMoney(filtered.flatMap(row => [row.companyAmount, row.fundAmount])); const personalSum = sumPersonnelMoney(filtered.map(row => row.personalAmount))
+  const exportHeaders = ['人员编码', '姓名', '部门', '账期', '缴费城市', '缴费基数', '单位社保', '单位公积金', '单位承担合计', '个人社保', '登记状态', '凭证号']
+  const exportRows = filtered.map(row => [person(row.employeeId).employeeCode, row.employeeName, person(row.employeeId).department || '', row.period, row.city || '', row.contributionBase, row.companyAmount, row.fundAmount, unitTotal(row), row.personalAmount, row.status, row.voucherNumber || '未关联'])
+  const openEdit = (row: SocialSecurityRecord | null, employeeId = '') => {
+    if (!writable || saving) return
+    setEditorScope(queryScope); setEditing(row); setNotice(null)
+    setDraft(row ? { employeeId: row.employeeId, city: row.city || '', contributionBase: String(row.contributionBase), companyAmount: String(row.companyAmount), personalAmount: String(row.personalAmount), fundAmount: String(row.fundAmount) } : emptyDraft(employeeId || targetId))
+  }
   const saveRecord = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !period) {
-      setNotice("请先在顶部选择账期，再维护社保缴费资料。");
-      return;
-    }
-    const values = {
-      contributionBase: Number(draft.contributionBase),
-      companyAmount: Number(draft.companyAmount),
-      personalAmount: Number(draft.personalAmount),
-      fundAmount: Number(draft.fundAmount),
-    };
-    if (
-      !draft.employeeId ||
-      Object.values(values).some(
-        (value) => !Number.isFinite(value) || value < 0,
-      )
-    ) {
-      setNotice("请选择人员，并填写有效的缴费基数和金额。");
-      return;
-    }
-    setSaving(true);
-    const result = editingRecord
-      ? await socialSecurityApi.updateSocialSecurityRecord({
-          id: editingRecord.id,
-          companyId,
-          city: draft.city.trim() || undefined,
-          ...values,
-        })
-      : await socialSecurityApi.createSocialSecurityRecord({
-          companyId,
-          employeeId: draft.employeeId,
-          period,
-          city: draft.city.trim() || undefined,
-          ...values,
-        });
-    setSaving(false);
-    if (!result.success) {
-      setNotice(
-        `${editingRecord ? "更新" : "新增"}社保缴费资料失败：${result.error || "未知错误"}`,
-      );
-      return;
-    }
-    setShowEditor(false);
-    setNotice(
-      editingRecord
-        ? "社保缴费资料已更新。"
-        : "社保缴费资料已新增，待核对基数与工资表。",
-    );
-    await refresh();
-  };
-  const actions = (record: SocialSecurityRecord) => (
-    <div className="flex flex-wrap justify-end gap-2">
-      <button
-        type="button"
-        onClick={() => navigate("/payroll")}
-        className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-      >
-        <Landmark className="h-3.5 w-3.5" />
-        核对薪酬
-      </button>
-      <button
-        type="button"
-        onClick={() => openEdit(record)}
-        disabled={Boolean(record.voucherId) || record.status === "已生成凭证"}
-        className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-      >
-        <FilePenLine className="h-3.5 w-3.5" />
-        编辑
-      </button>
-    </div>
-  );
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">社保公积金缴费核对</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              按当前账期维护缴费资料，并汇总单位社保和公积金生成一张可追溯凭证草稿。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="社保公积金缴费清单"
-              companyName={selectedCompany?.name}
-              periodLabel={period}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() =>
-                linkedVoucherId
-                  ? navigate(`/vouchers/detail/${linkedVoucherId}`)
-                  : period &&
-                    navigate(
-                      buildVoucherSourcePath({
-                        kind: "social_security_batch",
-                        id: period,
-                      }),
-                    )
-              }
-              disabled={!companyId || !period || records.length === 0}
-              className="inline-flex h-8 items-center gap-1 border border-emerald-300 px-3 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              {linkedVoucherId ? "查看社保凭证" : "生成社保凭证"}
-            </button>
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreate()}
-              disabled={!companyId || !period || Boolean(linkedVoucherId)}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新增缴费资料
-            </button>
-          </div>
-        </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-          <Metric label="缴费基数" value={formatCurrency(metrics.base)} />
-          <Metric
-            label="单位缴费"
-            value={formatCurrency(metrics.company)}
-            tone="text-emerald-600 dark:text-emerald-400"
-          />
-          <Metric
-            label="个人缴费"
-            value={formatCurrency(metrics.personal)}
-            tone="text-amber-600 dark:text-amber-400"
-          />
-          <Metric
-            label="待建资料"
-            value={`${missingEmployees.length} 人`}
-            tone={
-              missingEmployees.length
-                ? "text-rose-600 dark:text-rose-400"
-                : "text-slate-900 dark:text-slate-100"
-            }
-          />
-        </div>
-        <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="flex flex-wrap gap-1">
-            {scopes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setScope(item.id);
-                  setPage(1);
-                }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <label className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value);
-                setPage(1);
-              }}
-              placeholder="搜索人员、城市或状态"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-        </div>
-        {notice && (
-          <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-            {notice}
-          </div>
-        )}
-        {!companyId && (
-          <Placeholder message="请选择账套后查看或维护社保缴费资料。" />
-        )}
-        {companyId && !period && (
-          <Placeholder message="请选择账期后读取本期缴费资料。" />
-        )}
-        {companyId && period && loading && (
-          <Placeholder message="正在读取社保缴费资料..." />
-        )}
-        {companyId && period && !loading && (
-          <>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">人员</th>
-                    <th className="px-4 py-3 font-medium">缴费城市</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      缴费基数
-                    </th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      单位金额
-                    </th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      个人金额
-                    </th>
-                    <th className="px-4 py-3 text-right font-medium">公积金</th>
-                    <th className="px-4 py-3 font-medium">状态</th>
-                    <th className="px-4 py-3 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {socialSecurityPage.rows.map((record) => (
-                    <tr
-                      key={record.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="px-4 py-3 font-medium">
-                        {record.employeeName}
-                      </td>
-                      <td className="px-4 py-3">{record.city || "待补"}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {formatCurrency(record.contributionBase)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {formatCurrency(record.companyAmount)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {formatCurrency(record.personalAmount)}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">
-                        {formatCurrency(record.fundAmount)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(recordStatus(record))}`}
-                        >
-                          {recordStatus(record)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">{actions(record)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {socialSecurityPage.rows.map((record) => (
-                <article
-                  key={record.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-medium">
-                        {record.employeeName}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {record.city || "待补缴费城市"}
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(recordStatus(record))}`}
-                    >
-                      {recordStatus(record)}
-                    </span>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <Info
-                      label="缴费基数"
-                      value={formatCurrency(record.contributionBase)}
-                    />
-                    <Info
-                      label="单位缴费"
-                      value={formatCurrency(record.companyAmount)}
-                    />
-                    <Info
-                      label="个人缴费"
-                      value={formatCurrency(record.personalAmount)}
-                    />
-                    <Info
-                      label="公积金"
-                      value={formatCurrency(record.fundAmount)}
-                    />
-                  </div>
-                  <div className="mt-3">{actions(record)}</div>
-                </article>
-              ))}
-            </div>
-            {filteredRecords.length === 0 && (
-              <Placeholder message="当前筛选没有社保缴费资料。" />
-            )}
-            <OperationalPagination
-              page={socialSecurityPage}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-            {missingEmployees.length > 0 && (
-              <section className="border-t border-slate-200 p-3 dark:border-slate-800">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium">待建缴费资料人员</p>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      下列在职人员尚未建立 {period} 社保公积金资料。
-                    </p>
-                  </div>
-                  <UsersRound className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {missingEmployees.map((employee) => (
-                    <button
-                      key={employee.id}
-                      type="button"
-                      onClick={() => openCreate(employee.id)}
-                      className="border border-amber-300 px-2.5 py-1.5 text-xs text-amber-800 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-200 dark:hover:bg-amber-950/30"
-                    >
-                      {employee.name} · 新建缴费资料
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
-          </>
-        )}
-      </section>
-      <section className="mt-3 grid gap-3 lg:grid-cols-2">
-        <QuickLink
-          icon={<Building2 className="h-4 w-4" />}
-          title="人员档案"
-          description="先补齐证件、部门、岗位和入职资料，保证缴费人员口径一致。"
-          onClick={() => navigate("/employees")}
-        />
-        <QuickLink
-          icon={<Landmark className="h-4 w-4" />}
-          title="薪酬表"
-          description="按工资、个税和个人社保金额核对本期实发工资。"
-          onClick={() => navigate("/payroll")}
-        />
-      </section>
-      {showEditor && (
-        <SocialSecurityEditor
-          activeEmployees={activeEmployees}
-          draft={draft}
-          editing={Boolean(editingRecord)}
-          saving={saving}
-          onChange={setDraft}
-          onClose={() => setShowEditor(false)}
-          onSubmit={saveRecord}
-        />
-      )}
-    </main>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-      <p className={`mt-1 text-lg font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-0.5 truncate text-slate-800 dark:text-slate-200">
-        {value}
-      </p>
-    </div>
-  );
-}
-function Placeholder({ message }: { message: string }) {
-  return (
-    <div className="p-7 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function QuickLink({
-  icon,
-  title,
-  description,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="border border-slate-200 bg-white p-3 text-left hover:border-[#1f65a7] dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-500"
-    >
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <span className="text-[#1f65a7] dark:text-sky-400">{icon}</span>
-        {title}
-      </div>
-      <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
-        {description}
-      </p>
-    </button>
-  );
-}
-function SocialSecurityEditor({
-  activeEmployees,
-  draft,
-  editing,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  activeEmployees: Employee[];
-  draft: SocialDraft;
-  editing: boolean;
-  saving: boolean;
-  onChange: (draft: SocialDraft) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const fields: Array<{
-    key: Exclude<keyof SocialDraft, "employeeId">;
-    label: string;
-    required?: boolean;
-  }> = [
-    { key: "city", label: "缴费城市" },
-    { key: "contributionBase", label: "缴费基数", required: true },
-    { key: "companyAmount", label: "单位缴费", required: true },
-    { key: "personalAmount", label: "个人缴费", required: true },
-    { key: "fundAmount", label: "公积金", required: true },
-  ];
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="社保缴费编辑"
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full max-w-lg border border-slate-300 bg-white shadow-xl dark:border-slate-700 dark:bg-[#111827]"
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {editing ? "编辑缴费资料" : "新增缴费资料"}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              登记本地缴费资料，实际申报和缴费仍需在合规渠道人工确认。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-          >
-            取消
-          </button>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
-            <span>人员 *</span>
-            <select
-              required
-              value={draft.employeeId}
-              disabled={editing}
-              onChange={(event) =>
-                onChange({ ...draft, employeeId: event.target.value })
-              }
-              className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] disabled:opacity-60 dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            >
-              <option value="">选择在职人员</option>
-              {activeEmployees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {employee.name} · {employee.employeeCode}
-                </option>
-              ))}
-            </select>
-          </label>
-          {fields.map((field) => (
-            <label
-              key={field.key}
-              className="grid gap-1 text-xs text-slate-600 dark:text-slate-300"
-            >
-              <span>
-                {field.label}
-                {field.required ? " *" : ""}
-              </span>
-              <input
-                required={field.required}
-                type={field.key === "city" ? "text" : "number"}
-                min={field.key === "city" ? undefined : "0"}
-                step={field.key === "city" ? undefined : "0.01"}
-                value={draft[field.key]}
-                onChange={(event) =>
-                  onChange({ ...draft, [field.key]: event.target.value })
-                }
-                className="h-8 border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-              />
-            </label>
-          ))}
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving || activeEmployees.length === 0}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:opacity-60"
-          >
-            {saving ? "保存中..." : editing ? "保存修改" : "保存缴费资料"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
+    event.preventDefault()
+    if (!writable || !companyId || !period || saving || editing === undefined || editorScope !== queryScope) return
+    const values = { contributionBase: draft.contributionBase.trim() === '' ? NaN : Number(draft.contributionBase), companyAmount: draft.companyAmount.trim() === '' ? NaN : Number(draft.companyAmount), personalAmount: draft.personalAmount.trim() === '' ? NaN : Number(draft.personalAmount), fundAmount: draft.fundAmount.trim() === '' ? NaN : Number(draft.fundAmount) }
+    const employeeId = editing?.employeeId || draft.employeeId
+    try {
+      validateSocial([{ ...values, id: 'draft', companyId, period, employeeId, employeeName: person(employeeId)?.name }], { companyId, period, employees })
+      if (!editing && !available.some(row => row.id === employeeId)) throw new Error('请选择本期尚未登记缴费的有效人员')
+    } catch (failure) { setNotice(String(failure)); return }
+    const expected = captureScope(); setSaving(true)
+    const input = { companyId, city: draft.city.trim() || undefined, ...values }
+    const response = editing ? await socialSecurityApi.updateSocialSecurityRecord({ ...input, id: editing.id }) : await socialSecurityApi.createSocialSecurityRecord({ ...input, employeeId, period })
+    if (!isCurrent(expected)) return
+    setSaving(false)
+    if (!response.success) { setNotice(`保存缴费资料失败：${response.error}`); return }
+    setEditing(undefined); setNotice('缴费资料已保存。'); await refresh()
+  }
+  const identity = (row: SocialSecurityRecord) => <><button type="button" aria-label={'查看缴费 ' + person(row.employeeId).employeeCode + ' ' + row.employeeName} onClick={() => setViewing(row)} className="break-words text-left font-medium text-blue-700 dark:text-blue-300">{row.employeeName}</button><p className="mt-1 text-slate-600 dark:text-slate-400">{person(row.employeeId).employeeCode} · {person(row.employeeId).department || '未分配'}</p></>
+  const voucher = (row: SocialSecurityRecord) => row.voucherId ? <Link to={'/vouchers/detail/' + encodeURIComponent(row.voucherId)} className="break-all text-blue-700 dark:text-blue-300">{row.voucherNumber || '查看凭证'}</Link> : <span>{row.status === '已生成凭证' ? '关联标识缺失' : row.status}</span>
+  const action = (row: SocialSecurityRecord) => <button type="button" title="编辑缴费资料" aria-label={'编辑缴费 ' + person(row.employeeId).employeeCode} disabled={!writable || saving} onClick={() => openEdit(row)} className={personnelButton + ' w-8 px-0'}><FilePenLine className="h-3.5 w-3.5" /></button>
+  return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
+      <PersonnelHeader title="社保公积金" context={[company?.name, period, currentPeriod?.status === 'closed' ? '已结账' : ''].filter(Boolean).join(' · ')} actions={<><OperationalExportActions sourceResource="payroll" title="社保公积金明细" companyName={company?.name} periodLabel={period} exportHeaders={exportHeaders} exportRows={exportRows} disabled={!ready} onNotice={setNotice} /><PersonnelVoucherLinks ids={links} noun="社保" />{!links.length && <button type="button" disabled={!writable || !records.length || !records.some(row => unitTotal(row) > 0)} onClick={() => navigate(buildVoucherSourcePath({ kind: 'social_security_batch', id: period! }))} className={personnelButton}><FilePlus2 className="h-3.5 w-3.5" />生成社保凭证</button>}<button type="button" onClick={() => void refresh()} disabled={saving} className={personnelButton}><RefreshCw className="h-3.5 w-3.5" />刷新</button><button type="button" disabled={!writable || saving || !available.length} onClick={() => openEdit(null)} className={personnelButton + ' bg-[#145369] text-white'}><Plus className="h-3.5 w-3.5" />新增缴费资料</button></>} />
+      <PersonnelSummary ready={ready} items={[["单位承担", personnelMoney(unitSum)], ["个人社保", personnelMoney(personalSum)], ["缴费人数", filtered.length], ["在职未登记", waiting.length]]} />
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 text-xs dark:border-[#26303d]"><PersonnelSearch value={keyword} onChange={value => { setKeyword(value); setPage(1) }} /><select aria-label="缴费资料范围" value={status} onChange={event => { setStatus(event.target.value); setPage(1) }} className={personnelInput + ' max-w-36'}><option value="all">全部记录</option><option value="pending">未制证</option><option value="incomplete">城市 / 基数待补</option></select>{targetId && <Link to="/social-security" className="underline">清除人员筛选</Link>}<span>单位：元</span></div>
+      <PersonnelFeedback error={error} notice={editing === undefined ? notice : null} ready={ready} loading={loading} emptyScope={!companyId || !period} />
+      {ready && <div className="@container min-w-0">
+        <table aria-label="缴费承担方核对表" className="hidden w-full table-fixed text-left text-xs @[60rem]:table"><colgroup>{[18, 10, 12, 11, 11, 12, 11, 10, 5].map((width, index) => <col key={index} style={{ width: width + '%' }} />)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr><th rowSpan={2} className={personnelCell}>人员 / 部门</th><th rowSpan={2} className={personnelCell}>缴费城市</th><th rowSpan={2} className={personnelCell + ' text-right'}>缴费基数</th><th colSpan={3} className={personnelCell + ' text-center'}>单位承担</th><th rowSpan={2} className={personnelCell + ' text-right'}>个人社保</th><th rowSpan={2} className={personnelCell}>凭证 / 状态</th><th rowSpan={2} className={personnelCell}>操作</th></tr><tr>{['社保', '公积金', '合计'].map(label => <th key={label} scope="col" className={personnelCell + ' text-right font-medium'}>{label}</th>)}</tr></thead><tbody>{pagination.rows.map(row => <tr key={row.id}><th scope="row" className={personnelCell + ' text-left font-normal'}>{identity(row)}</th><td className={personnelCell}>{row.city || '未登记'}</td>{[row.contributionBase, row.companyAmount, row.fundAmount, unitTotal(row), row.personalAmount].map((amount, index) => <td key={index} className={personnelCell + ' break-all text-right tabular-nums'}>{personnelMoney(amount)}</td>)}<td className={personnelCell}>{voucher(row)}</td><td className={personnelCell}>{action(row)}</td></tr>)}</tbody><tfoot className="bg-slate-50 font-semibold dark:bg-[#18202a]"><tr><th colSpan={2} className={personnelCell}>筛选合计</th>{[sumPersonnelMoney(filtered.map(row => row.contributionBase)), sumPersonnelMoney(filtered.map(row => row.companyAmount)), sumPersonnelMoney(filtered.map(row => row.fundAmount)), unitSum, personalSum].map((amount, index) => <td key={index} className={personnelCell + ' break-all text-right tabular-nums'}>{personnelMoney(amount)}</td>)}<td colSpan={2} className={personnelCell}>{filtered.length} 人</td></tr></tfoot></table>
+        <div className="divide-y divide-slate-200 @[60rem]:hidden dark:divide-[#26303d]">{pagination.rows.map(row => <article key={row.id} className="min-w-0 p-3 text-xs"><h2 className="text-sm font-normal">{identity(row)}</h2><p className="mt-2 text-slate-600 dark:text-slate-400">{row.city || '城市未登记'} · 基数 {personnelMoney(row.contributionBase)}</p><div className="mt-3 grid grid-cols-2 gap-4"><section className="min-w-0"><h3 className="font-semibold">单位承担</h3><dl className="mt-2 space-y-2">{[['社保', row.companyAmount], ['公积金', row.fundAmount], ['合计', unitTotal(row)]].map(([label, amount]) => <div key={String(label)} className="flex flex-wrap justify-between gap-1"><dt>{label}</dt><dd className="break-all tabular-nums">{personnelMoney(Number(amount))}</dd></div>)}</dl></section><section className="min-w-0 border-l border-slate-200 pl-4 dark:border-[#26303d]"><h3 className="font-semibold">个人承担</h3><p className="mt-2 text-slate-600 dark:text-slate-400">个人社保</p><p className="mt-2 break-all font-semibold tabular-nums">{personnelMoney(row.personalAmount)}</p></section></div><div className="mt-4 flex items-center justify-between gap-2">{voucher(row)}{action(row)}</div></article>)}</div>
+        {!filtered.length && <p className="p-6 text-center text-sm">当前筛选没有缴费记录。</p>}
+        <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} />
+        {waiting.length > 0 && <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">在职未登记人员 · {waiting.length} 人</summary><ul className="mt-2 divide-y divide-slate-200 dark:divide-[#26303d]">{waiting.map(row => <li key={row.id} className="flex items-center justify-between gap-3 py-2"><span>{row.employeeCode} · {row.name}</span><button type="button" disabled={!writable || saving} title="登记此人员缴费" aria-label={'登记缴费 ' + row.employeeCode} onClick={() => openEdit(null, row.id)} className={personnelButton + ' w-8 px-0'}><Plus className="h-3.5 w-3.5" /></button></li>)}</ul></details>}
+      </div>}
+      <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className="mt-2 leading-6 text-slate-600 dark:text-slate-400">单位承担＝单位社保＋单位公积金，个人社保单列核对。当前公积金字段对应单位承担，不包含未登记的个人公积金。本页仅登记金额，不推断缴费费率、不自动申报或扣款。已结账或批次存在凭证关联时只读。</p></details>
+    </section>
+    {viewing && viewing.companyId === companyId && viewing.period === period && ready && <DocumentDialog title="社保缴费详情" onClose={() => setViewing(null)} width="max-w-2xl"><div className="p-4"><h2 className="font-semibold">{viewing.employeeName} · {person(viewing.employeeId).employeeCode}</h2><p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{viewing.period} · {viewing.city || '城市未登记'} · {person(viewing.employeeId).employmentStatus}</p><dl className="mt-5 grid gap-4 sm:grid-cols-2">{[['缴费基数', viewing.contributionBase], ['单位社保', viewing.companyAmount], ['单位公积金', viewing.fundAmount], ['单位承担合计', unitTotal(viewing)], ['个人社保', viewing.personalAmount]].map(([label, amount]) => <div key={String(label)} className="flex flex-wrap items-start justify-between gap-3 text-sm"><dt className="text-slate-600 dark:text-slate-400">{label}</dt><dd className="break-all tabular-nums">{personnelMoney(Number(amount))}</dd></div>)}</dl><div className="mt-5 flex flex-wrap items-center gap-2 text-xs">{voucher(viewing)}<Link to={personnelPath('/payroll', viewing.employeeId)} className={personnelButton}>核对该人员薪酬</Link></div></div></DocumentDialog>}
+    {editing !== undefined && editorScope === queryScope && <PersonnelForm title={editing ? '编辑缴费资料' : '新增缴费资料'} label="社保缴费编辑" draft={draft} saving={saving} notice={notice} onClose={() => setEditing(undefined)} onSubmit={saveRecord} submitLabel={editing ? '保存修改' : '保存缴费资料'}>
+      <EmployeePicker employees={editing ? employees.filter(row => row.id === editing.employeeId) : available} value={draft.employeeId} disabled={Boolean(editing)} onChange={employeeId => setDraft({ ...draft, employeeId })} />
+      <label className="grid min-w-0 gap-1">缴费城市<input value={draft.city} onChange={event => setDraft({ ...draft, city: event.target.value })} className={personnelInput} /></label>
+      {([['contributionBase', '缴费基数'], ['companyAmount', '单位社保'], ['fundAmount', '单位公积金'], ['personalAmount', '个人社保']] as const).map(([key, label]) => <label key={key} className="grid min-w-0 gap-1">{label}<input aria-label={label} required type="number" min="0" max="99999999999.99" step="0.01" value={draft[key]} onChange={event => setDraft({ ...draft, [key]: event.target.value })} className={personnelInput} /></label>)}
+    </PersonnelForm>}
+  </main>
 }

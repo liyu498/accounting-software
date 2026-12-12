@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   BookTemplate,
   Calculator,
+  Keyboard,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -14,7 +15,14 @@ import {
   Tag,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
+import { VoucherAmountCell } from "../../components/operations/VoucherAmountCell";
+import { VoucherSheetTable } from "../../components/operations/VoucherSheetTable";
+import { VoucherAccountCombobox } from "../../components/operations/VoucherAccountCombobox";
+import { balanceVoucherEntry, evaluateVoucherAmount, negateVoucherAmount, voucherEntryTotals } from "../../lib/voucherAmountExpression.js";
+import { clearWorkspaceDraft, closeWorkspace, readWorkspaceDraft, saveWorkspaceDraft, workspaceKey, workspacePath, workspaceScope } from "../../lib/workspaceSession.js";
+import { useAuthStore } from "../../stores/authStore";
 import {
   Fragment,
   useCallback,
@@ -56,6 +64,7 @@ import {
 } from "../../lib/api";
 import { buildAiVoucherSuggestionPrefill } from "../../lib/aiVoucherSuggestionWorkflow.js";
 import { buildBankVoucherPrefill } from "../../lib/bankVoucherWorkflow.js";
+import { companyAccountApi } from "../../stores/companyAccountStore";
 import {
   buildBusinessVoucherPrefill,
   loadBrowserBusinessVoucherSource,
@@ -71,16 +80,19 @@ import {
   loadBrowserPreviewVoucherTemplates,
   loadBrowserPreviewVoucherTemplateTypes,
 } from "../../lib/browserPreviewVoucherTemplates.js";
-import { isTauri } from "../../lib/tauri";
+import { invoke, isTauri } from "../../lib/tauri";
+import {registerAttachmentFiles} from '../../lib/attachmentOriginals';
+import {MAX_ATTACHMENT_BYTES,prepareAttachmentFiles} from '../../lib/attachmentOriginalWorkflow.js';
+import {VoucherElectronicAttachments} from '../../components/operations/VoucherElectronicAttachments';
+import { updateForeignCurrencyDraft, validateForeignCurrencyEntry } from "../../lib/foreignCurrencyAmount.js";
+import { readTemplateReferences, readTemplateSettings, templateSettingsInput } from "../../lib/templateSettingsWorkflow.js";
 import {
   formatLocalFileSize,
-  recordLocalAttachment,
-  updateLocalAttachmentAssociation,
-  useLocalAttachmentRecords,
 } from "../../lib/localFileRegistry";
 import {
   createNextVoucherDraft,
   getMissingRequiredAuxiliaryCategories,
+  padVoucherEntryRows,
   hydrateAuxiliarySelections,
   resolveVoucherSubmitIntent,
   serializeAuxiliarySelections,
@@ -99,7 +111,6 @@ import {
   getSelectableVoucherTags,
   toggleVoucherTagId,
 } from "../../lib/voucherTagWorkflow.js";
-import { filterVoucherAttachments } from "../../lib/voucherAttachmentWorkflow.js";
 import { useAccountStore } from "../../stores/accountStore";
 import {
   useAuxiliaryStore,
@@ -134,6 +145,7 @@ type EntryDraft = {
   unit: string;
   currencyId: string;
   exchangeRate: string;
+  originalAmount?: string;
 };
 type VoucherDraft = {
   voucherDate: string;
@@ -259,8 +271,8 @@ function formatAuditTime(value: string | null) {
     : date.toLocaleString("zh-CN", { hour12: false });
 }
 
-function optionalNumber(value: string) {
-  if (!value.trim()) return undefined;
+function optionalNumber(value?: string) {
+  if (!value?.trim()) return undefined;
   const number = Number(value);
   return Number.isFinite(number) ? number : undefined;
 }
@@ -358,16 +370,17 @@ function voucherEntryPayload(entry: EntryDraft & { amount: number }) {
     unit: entry.unit.trim() || undefined,
     currency_id: entry.currencyId || undefined,
     exchange_rate: optionalNumber(entry.exchangeRate),
+    original_amount: optionalNumber(entry.originalAmount),
   };
 }
 
 function panelClassName() {
-  return "border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]";
+  return "rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]";
 }
 
 function tagColorClassName(colorName: string, selected: boolean) {
   if (!selected)
-    return "border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-300";
+    return "border-slate-300 bg-white text-slate-600 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-300";
   const classes: Record<string, string> = {
     蓝色:
       "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-600 dark:bg-sky-950/40 dark:text-sky-200",
@@ -426,6 +439,7 @@ function draftFromVoucher(voucher: Voucher): VoucherDraft {
           unitPrice: entry.unit_price == null ? "" : String(entry.unit_price),
           unit: entry.unit || "",
           currencyId: entry.currency_id || "",
+          originalAmount: entry.original_amount == null ? "" : String(entry.original_amount),
           exchangeRate:
             entry.exchange_rate == null ? "" : String(entry.exchange_rate),
           };
@@ -453,24 +467,42 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
   const fetchCompanies = useCompanyStore((state) => state.fetchCompanies);
   const periods = usePeriodStore((state) => state.periods);
   const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
+  const userId = useAuthStore((state) => state.user?.id);
+  const sessionKey = workspaceKey(workspaceScope(userId, selectedCompanyId, currentPeriodId), workspacePath(location.pathname, location.search));
+  const loadedSessionRef = useRef<string | null>(null);
+  const templateSessionRef = useRef({ key: sessionKey });
+  if (templateSessionRef.current.key !== sessionKey) templateSessionRef.current = { key: sessionKey };
+  const templateMountedRef = useRef(true);
+  useEffect(() => { templateMountedRef.current = true; return () => { templateMountedRef.current = false; } }, []);
+  const [dirty, setDirty] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showCalculator, setShowCalculator] = useState(false);
+  const [calculatorExpression, setCalculatorExpression] = useState('');
+  const templateSelectRef = useRef<HTMLSelectElement>(null);
   const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
   const voucherWords = usePeriodStore((state) => state.voucherWords);
   const fetchVoucherWords = usePeriodStore((state) => state.fetchVoucherWords);
-  const accounts = useAccountStore((state) => state.accounts);
+  const storedAccounts = useAccountStore((state) => state.accounts);
+  const accounts = useMemo(() => storedAccounts.filter(account => account.company_id === selectedCompanyId), [storedAccounts, selectedCompanyId]);
   const fetchAccounts = useAccountStore((state) => state.fetchAccounts);
-  const auxiliaryItems = useAuxiliaryStore((state) => state.items);
+  const storedAuxiliaryItems = useAuxiliaryStore((state) => state.items);
+  const auxiliaryItems = useMemo(()=>storedAuxiliaryItems.filter(row=>row.company_id===selectedCompanyId),[storedAuxiliaryItems,selectedCompanyId]);
+  const auxiliaryReadError = useAuxiliaryStore(state=>state.itemReadCompanyId===selectedCompanyId?state.itemReadError:null);
   const fetchAllAuxiliaryItems = useAuxiliaryStore(
     (state) => state.fetchAllItems,
   );
   const fetchAccountSetup = useAuxiliaryStore(
     (state) => state.fetchAccountSetup,
   );
-  const currencies = useCurrencyStore((state) => state.currencies);
+  const storedCurrencies = useCurrencyStore((state) => state.currencies);
+  const currencies = useMemo(() => storedCurrencies.filter(row => row.company_id === selectedCompanyId), [storedCurrencies, selectedCompanyId]);
+  const currencyReadError = useCurrencyStore(state => state.ownerCompanyId === selectedCompanyId ? state.error : null);
   const fetchCurrencies = useCurrencyStore((state) => state.fetchCurrencies);
   const storedTemplateTypes = useTemplateStore(
     (state) => state.voucherTemplateTypes,
   );
   const storedTemplates = useTemplateStore((state) => state.voucherTemplates);
+  const storedTemplateError = useTemplateStore((state) => state.error);
   const fetchTemplateWorkspace = useTemplateStore(
     (state) => state.fetchTemplateWorkspace,
   );
@@ -483,6 +515,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
   const storedBusinessTags = useBusinessTagStore(
     (state) => state.businessTags,
   );
+  const storedBusinessTagError = useBusinessTagStore(state => state.readCompanyId===selectedCompanyId?state.readError:null);
   const fetchBusinessTags = useBusinessTagStore(
     (state) => state.fetchBusinessTags,
   );
@@ -528,9 +561,12 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
   const [templateName, setTemplateName] = useState("");
   const [templateTypeId, setTemplateTypeId] = useState("");
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [previewTemplateError, setPreviewTemplateError] = useState<string | null>(null);
+  useEffect(() => { setSavingTemplate(false); setShowTemplateSave(false); setSelectedTemplateId(""); setTemplateTypeId(""); setPreviewTemplateError(null); }, [sessionKey]);
   const [previewBusinessTags, setPreviewBusinessTags] = useState<BusinessTag[]>(
     [],
   );
+  const [previewBusinessTagError,setPreviewBusinessTagError]=useState<string|null>(null);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [auxiliarySetups, setAuxiliarySetups] = useState<
     Record<string, AccountAuxiliarySetup | null>
@@ -538,18 +574,12 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
   const [pendingAttachments, setPendingAttachments] = useState<File[]>([]);
   const formRef = useRef<HTMLFormElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
-  const templateTypes = isTauri ? storedTemplateTypes : previewTemplateTypes;
-  const templates = isTauri ? storedTemplates : previewTemplates;
+  const templateTypes = (isTauri ? storedTemplateTypes : previewTemplateTypes).filter(row => row.company_id === selectedCompanyId);
+  const templates = (isTauri ? storedTemplates : previewTemplates).filter(row => row.template.company_id === selectedCompanyId);
+  const templateReadError = isTauri ? storedTemplateError : previewTemplateError;
   const businessTags = isTauri ? storedBusinessTags : previewBusinessTags;
-  const attachmentScope = {
-    companyId: selectedCompanyId || "未选择账套",
-    period: periodLabel,
-  };
-  const attachmentRecords = useLocalAttachmentRecords(attachmentScope);
-  const linkedAttachments = useMemo(
-    () => filterVoucherAttachments(attachmentRecords, loadedVoucher?.id || ""),
-    [attachmentRecords, loadedVoucher?.id],
-  );
+  const businessTagReadError = isTauri ? storedBusinessTagError : previewBusinessTagError;
+  useEffect(()=>setSaving(false),[sessionKey]);
 
   useEffect(() => {
     if (selectedCompanyId)
@@ -566,15 +596,24 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         isTauri ? fetchBusinessTags(selectedCompanyId) : Promise.resolve(),
       ]);
     if (selectedCompanyId && !isTauri) {
+      try {
       setPreviewTemplateTypes(
         loadBrowserPreviewVoucherTemplateTypes(selectedCompanyId),
       );
       setPreviewTemplates(
         loadBrowserPreviewVoucherTemplates(selectedCompanyId),
       );
-      setPreviewBusinessTags(
-        loadBrowserPreviewBusinessTags(selectedCompanyId),
-      );
+      setPreviewTemplateError(null);
+      } catch (error) {
+        setPreviewTemplateTypes([]); setPreviewTemplates([]); setPreviewTemplateError(String(error));
+      }
+      try {
+        setPreviewBusinessTags(loadBrowserPreviewBusinessTags(selectedCompanyId));
+        setPreviewBusinessTagError(null);
+      } catch(error) {
+        setPreviewBusinessTags([]);
+        setPreviewBusinessTagError(String(error));
+      }
     }
   }, [
     fetchAccounts,
@@ -595,6 +634,34 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     }
     setLoading(true);
     try {
+      const cached = readWorkspaceDraft(sessionKey);
+      if (cached) {
+        if (cached.loadedVoucher?.currency_revaluation_batch_id) {
+          navigate(`/vouchers/detail/${cached.loadedVoucher.id}`, { replace: true });
+          return;
+        }
+        setDraft(cached.draft);
+        setLoadedVoucher(cached.loadedVoucher);
+        setSourceInvoice(cached.sourceInvoice);
+        setSourceAutomationJob(cached.sourceAutomationJob);
+        setSourceBankTransaction(cached.sourceBankTransaction);
+        setSourceBusinessRecord(cached.sourceBusinessRecord);
+        setSelectedTagIds(cached.selectedTagIds);
+        setPendingAttachments(cached.pendingAttachments);
+        setExpandedEntries(cached.expandedEntries);
+        setDirty(cached.dirty);
+        return;
+      }
+      setDirty(false);
+      setDraft(emptyDraft());
+      setLoadedVoucher(null);
+      setSourceInvoice(null);
+      setSourceAutomationJob(null);
+      setSourceBankTransaction(null);
+      setSourceBusinessRecord(null);
+      setPendingAttachments([]);
+      setSelectedTagIds([]);
+      setExpandedEntries([]);
       if (mode === "edit") {
         setSourceInvoice(null);
         setSourceAutomationJob(null);
@@ -603,6 +670,10 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         if (!id) throw new Error("缺少待编辑凭证标识");
         const voucher = await getVoucher(id, selectedCompanyId);
         if (!voucher) throw new Error("未找到该凭证，或该凭证不属于当前账套");
+        if (voucher.currency_revaluation_batch_id) {
+          navigate(`/vouchers/detail/${voucher.id}`, { replace: true });
+          return;
+        }
         if (voucher.status !== "draft")
           throw new Error(
             "只有草稿凭证可以编辑；已审核凭证请先在凭证列表执行反审核。",
@@ -744,6 +815,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           const prefill = buildBankVoucherPrefill({
             record,
             accounts,
+            companyAccounts: record.companyAccountId ? await companyAccountApi.getAll(selectedCompanyId) : [],
             periodLabel,
           });
           setSourceInvoice(null);
@@ -935,6 +1007,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
             record,
             accounts,
             periodLabel,
+            companyAccounts: kind === "account_transfer" ? await companyAccountApi.getAll(selectedCompanyId) : [],
           });
           setSourceInvoice(null);
           setSourceAutomationJob(null);
@@ -994,6 +1067,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       setSourceBusinessRecord(null);
       setNotice(`读取凭证录入数据失败：${String(error)}`);
     } finally {
+      loadedSessionRef.current = sessionKey;
       setLoading(false);
     }
   }, [
@@ -1004,6 +1078,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     fetchVoucherTagIds,
     id,
     mode,
+    navigate,
     period?.end_date,
     periodLabel,
     routedNotice,
@@ -1011,21 +1086,23 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     voucherSource?.id,
     voucherSource?.kind,
     voucherWords,
+    sessionKey,
   ]);
 
   useEffect(() => {
     void load();
   }, [load]);
   useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (event.key === "F12") {
-        event.preventDefault();
-        if (!loading && !saving) formRef.current?.requestSubmit();
-      }
-    };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [loading, saving]);
+    if (!loading && loadedSessionRef.current === sessionKey) saveWorkspaceDraft(sessionKey, {
+      draft, loadedVoucher, sourceInvoice, sourceAutomationJob, sourceBankTransaction,
+      sourceBusinessRecord, selectedTagIds, pendingAttachments, expandedEntries, dirty,
+    }, dirty);
+  }, [sessionKey, loading, draft, loadedVoucher, sourceInvoice, sourceAutomationJob, sourceBankTransaction, sourceBusinessRecord, selectedTagIds, pendingAttachments, expandedEntries, dirty]);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   const enabledAccounts = useMemo(
     () =>
       accounts.filter(
@@ -1042,59 +1119,65 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     [businessTags, selectedCompanyId, selectedTagIds],
   );
   const totals = useMemo(() => {
-    const debit = draft.entries
-      .filter((entry) => entry.direction === "debit")
-      .reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
-    const credit = draft.entries
-      .filter((entry) => entry.direction === "credit")
-      .reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
-    return {
-      debit,
-      credit,
-      difference: Math.abs(debit - credit),
-      balanced: Math.abs(debit - credit) < 0.005,
-    };
+    try { return { ...voucherEntryTotals(draft.entries), invalid: false }; }
+    catch { return { debit: 0, credit: 0, difference: 0, balanced: false, invalid: true }; }
   }, [draft.entries]);
-  const updateEntry = (index: number, patch: Partial<EntryDraft>) =>
+  const visibleEntries: EntryDraft[] = useMemo(() => padVoucherEntryRows(draft.entries), [draft.entries]);
+  const updateEntry = (index: number, patch: Partial<EntryDraft>) => {
+    if (Object.entries(patch).every(([field, value]) => draft.entries[index]?.[field] === value)) return;
+    setDirty(true);
     setDraft((current) => ({
       ...current,
-      entries: current.entries.map((entry, entryIndex) =>
-        entryIndex === index ? { ...entry, ...patch } : entry,
+      entries: padVoucherEntryRows(current.entries, Math.max(6, index + 1)).map((entry: EntryDraft, entryIndex: number) =>
+        entryIndex === index ? (['currencyId', 'originalAmount', 'exchangeRate'].some(field => Object.prototype.hasOwnProperty.call(patch, field)) ? updateForeignCurrencyDraft(entry, patch) : { ...entry, ...patch }) : entry,
       ),
     }));
+  };
+  const negateRow = (index: number) => {
+    const entry = visibleEntries[index];
+    try { updateEntry(index, { amount: negateVoucherAmount(entry.amount), ...(entry.originalAmount ? { originalAmount: String(-Number(entry.originalAmount)) } : {}) }); }
+    catch (error) { setNotice(String(error)); }
+  };
   const stageAttachments = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
     if (files.length === 0) return;
-    setPendingAttachments((current) => {
-      const keys = new Set(
-        current.map((file) => `${file.name}:${file.size}:${file.lastModified}`),
-      );
-      return [
-        ...current,
-        ...files.filter(
-          (file) => !keys.has(`${file.name}:${file.size}:${file.lastModified}`),
-        ),
-      ];
+    const keys = new Set(pendingAttachments.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
+    const added = files.filter((file) => {
+      const key = `${file.name}:${file.size}:${file.lastModified}`;
+      if (keys.has(key)) return false;
+      keys.add(key);
+      return true;
     });
-    setNotice(`已暂存 ${files.length} 个电子附件，保存凭证后完成关联。`);
-  };
-  const applySelectedTemplate = () => {
-    const selectedTemplate = templates.find(
-      (item) => item.template.id === selectedTemplateId,
-    );
-    if (!selectedTemplate) {
-      setNotice("请选择要调用的凭证模板。");
-      return;
+    const next = [...pendingAttachments, ...added];
+    if (next.length > 20) { setNotice("每批最多暂存20份电子附件，现有暂存保持不变。"); return; }
+    if (next.some((file) => !file.size) || next.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES) {
+      setNotice("电子附件不能为空文件，每批合计不能超过100MiB；现有暂存保持不变。"); return;
     }
-    setDraft((current) =>
-      applyVoucherTemplateToDraft(current, selectedTemplate.entries),
-    );
-    setExpandedEntries([]);
-    setNotice(`已调用凭证模板“${selectedTemplate.template.name}”。`);
+    setPendingAttachments(next);
+    setNotice(added.length ? `已暂存 ${added.length} 个电子附件，保存凭证后归档并关联。` : "所选文件已暂存，没有重复添加。");
+  };
+  const applySelectedTemplate = async () => {
+    const stamp = templateSessionRef.current;
+    const active = () => templateMountedRef.current && templateSessionRef.current === stamp;
+    try {
+      if (!selectedCompanyId || !selectedTemplateId) throw new Error("请选择要调用的凭证模板。");
+      const fresh = await readTemplateSettings(selectedCompanyId, 'templates', invoke, { preview: !isTauri, storage: window.localStorage });
+      const selectedTemplate = fresh.templates.find(item => item.template.id === selectedTemplateId);
+      if (!selectedTemplate) throw new Error("模板已删除或不属于当前账套，请刷新后重试。");
+      const refs = await readTemplateReferences(selectedCompanyId, selectedTemplate.entries, invoke);
+      templateSettingsInput({ name: selectedTemplate.template.name, typeId: selectedTemplate.template.type_id, entries: selectedTemplate.entries }, selectedCompanyId, fresh.types, refs);
+      if (!active()) return;
+      setDirty(true);
+      setDraft(current => applyVoucherTemplateToDraft(current, selectedTemplate.entries));
+      setExpandedEntries([]);
+      setNotice(`已调用凭证模板“${selectedTemplate.template.name}”。`);
+    } catch (error) { if (active()) setNotice(`调用凭证模板失败：${String(error)}`); }
   };
   const saveCurrentAsTemplate = async () => {
     if (!selectedCompanyId) return;
+    const stamp = templateSessionRef.current;
+    const active = () => templateMountedRef.current && templateSessionRef.current === stamp;
     const name = templateName.trim();
     if (!name) {
       setNotice("请填写模板名称。");
@@ -1114,7 +1197,10 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     }
     setSavingTemplate(true);
     try {
-      let typeId = templateTypeId || templateTypes[0]?.id || "";
+      const fresh = await readTemplateSettings(selectedCompanyId, 'templates', invoke, { preview: !isTauri, storage: window.localStorage });
+      const refs = await readTemplateReferences(selectedCompanyId, entries, invoke);
+      if (!active()) return;
+      let typeId = templateTypeId || fresh.types[0]?.id || "";
       if (!typeId) {
         const type = isTauri
           ? await createVoucherTemplateType({
@@ -1128,9 +1214,12 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
               1,
             );
         typeId = type.id;
+        fresh.types.push(type);
+        if (!active()) return;
         if (!isTauri) setPreviewTemplateTypes([type]);
         setTemplateTypeId(typeId);
       }
+      templateSettingsInput({ name, typeId, entries }, selectedCompanyId, fresh.types, refs);
       const savedTemplate = isTauri
         ? await createVoucherTemplate({
             companyId: selectedCompanyId,
@@ -1144,6 +1233,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
             name,
             entries,
           });
+      if (!active()) return;
       if (!isTauri)
         setPreviewTemplates((current) => [...current, savedTemplate]);
       setSelectedTemplateId(savedTemplate.template.id);
@@ -1151,9 +1241,9 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       setTemplateName("");
       setNotice(`凭证模板“${name}”已保存。`);
     } catch (error) {
-      setNotice(`保存凭证模板失败：${String(error)}`);
+      if (active()) setNotice(`保存凭证模板失败：${String(error)}`);
     } finally {
-      setSavingTemplate(false);
+      if (active()) setSavingTemplate(false);
     }
   };
   const loadAuxiliarySetup = useCallback(
@@ -1196,63 +1286,70 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       );
     }
   };
-  const addEntry = () =>
+  const addEntry = () => {
+    setDirty(true);
     setDraft((current) => ({
       ...current,
-      entries: [
-        ...current.entries,
-        {
-          accountCode: "",
-          accountName: "",
-          direction: "debit",
-          amount: "",
-          summary: "",
-          auxiliaryType: "",
-          auxiliaryId: "",
-          auxiliarySelections: {},
-          docNumber: "",
-          quantity: "",
-          unitPrice: "",
-          unit: "",
-          currencyId: "",
-          exchangeRate: "",
-        },
-      ],
+      entries: padVoucherEntryRows(current.entries, Math.max(6, current.entries.length) + 1),
     }));
-  const removeEntry = (index: number) =>
+  };
+  const removeEntry = (index: number) => {
+    setDirty(true);
     setDraft((current) =>
       current.entries.length <= 2
         ? current
         : {
             ...current,
-            entries: current.entries.filter(
-              (_, entryIndex) => entryIndex !== index,
+            entries: padVoucherEntryRows(current.entries).filter(
+              (_: EntryDraft, entryIndex: number) => entryIndex !== index,
             ),
           },
     );
-  const autoBalance = () =>
-    setDraft((current) => {
-      if (totals.balanced) return current;
-      const targetDirection = totals.debit > totals.credit ? "credit" : "debit";
-      const lastEmpty = [...current.entries]
-        .reverse()
-        .findIndex(
-          (entry) =>
-            entry.direction === targetDirection &&
-            entry.accountCode &&
-            !Number(entry.amount),
-        );
-      if (lastEmpty < 0) return current;
-      const index = current.entries.length - lastEmpty - 1;
-      return {
-        ...current,
-        entries: current.entries.map((entry, entryIndex) =>
-          entryIndex === index
-            ? { ...entry, amount: String(totals.difference) }
-            : entry,
-        ),
-      };
-    });
+  };
+  const autoBalance = () => {
+    const index = draft.entries.reduce((target, entry, row) => entry.accountCode && !entry.amount.trim() ? row : target, -1);
+    if (index < 0) return setNotice('请选择一条空金额分录，或在金额栏按等号补平。');
+    balanceRow(index, draft.entries[index].direction);
+  };
+  const balanceRow = (index: number, direction: EntryDraft['direction']) => {
+    try { updateEntry(index, balanceVoucherEntry(draft.entries, index, direction)); }
+    catch (error) { setNotice(`无法补平：${String(error)}`); }
+  };
+  const swapRow = (index: number) => updateEntry(index, { direction: visibleEntries[index].direction === 'debit' ? 'credit' : 'debit' });
+  const changeSummary = (index: number, value: string) => updateEntry(index, {
+    summary: ['//', '、、'].includes(value) ? draft.entries[0].summary || draft.summary
+      : ['..', '。。'].includes(value) ? draft.entries[index - 1]?.summary || draft.summary : value,
+  });
+  const submit = (value: string) => {
+    const button = formRef.current?.querySelector<HTMLButtonElement>(`button[value="${value}"]`);
+    if (!loading && !saving && button && !button.disabled) formRef.current?.requestSubmit(button);
+  };
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') { setShowShortcuts(false); setShowCalculator(false); return; }
+      if (event.target instanceof HTMLElement && event.target.closest('[role="dialog"]')) return;
+      if (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') || event.key === 'F12') {
+        event.preventDefault(); submit(event.shiftKey || event.key === 'F12' ? 'save-and-new' : 'save');
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'q') {
+        event.preventDefault(); templateSelectRef.current?.focus();
+      } else if (event.key === 'F10') {
+        event.preventDefault(); navigate('/settings/account-codes?create=1');
+      } else if (event.key === 'Escape') {
+        setShowShortcuts(false); setShowCalculator(false);
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  });
+  const advanceEntry = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.nativeEvent.isComposing || event.key !== 'Enter' || !(event.target instanceof HTMLElement)) return;
+    if (!event.target.matches('[data-entry-field], .voucher-amount-input')) return;
+    event.preventDefault();
+    const fields = [...event.currentTarget.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-entry-field], .voucher-amount-input')].filter(field => field.getClientRects().length > 0);
+    const next = fields[fields.indexOf(event.target as HTMLInputElement) + (event.shiftKey ? -1 : 1)];
+    next?.focus();
+  };
   const toggleEntryDetails = (index: number) =>
     setExpandedEntries((current) =>
       current.includes(index)
@@ -1269,6 +1366,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       entries: current.entries.map((entry, entryIndex) => {
         if (entryIndex !== index) return entry;
         const next = { ...entry, [field]: value };
+        if (next.currencyId) return next;
         const quantity = Number(next.quantity);
         const unitPrice = Number(next.unitPrice);
         return quantity > 0 && unitPrice >= 0 && next.quantity && next.unitPrice
@@ -1305,10 +1403,10 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       (currencyItem) => currencyItem.is_base !== 1,
     );
     const inputClass =
-      "mt-1 h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:disabled:bg-slate-900 dark:disabled:text-slate-500";
+      "mt-1 h-8 w-full min-w-0 border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-[#2e3a4a] dark:bg-neutral-950 dark:text-slate-100 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500";
 
     return (
-      <div className="grid gap-3 bg-slate-50/80 p-3 sm:grid-cols-2 xl:grid-cols-6 dark:bg-[#0d1423]">
+      <div className="grid min-w-0 gap-3 bg-slate-50/80 p-3 sm:grid-cols-2 xl:grid-cols-6 dark:bg-[#18202a]">
         <label className="text-xs text-slate-600 dark:text-slate-300">
           单据号
           <input
@@ -1363,6 +1461,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         <label className="text-xs text-slate-600 dark:text-slate-300">
           币别
           <select
+            aria-label={`第${index + 1}行币别`}
             value={entry.currencyId}
             onChange={(event) => {
               const currencyId = event.target.value;
@@ -1374,6 +1473,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                 exchangeRate: selectedCurrency
                   ? String(selectedCurrency.exchange_rate)
                   : "",
+                originalAmount: "",
               });
             }}
             className={inputClass}
@@ -1387,11 +1487,24 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           </select>
         </label>
         <label className="text-xs text-slate-600 dark:text-slate-300">
+          原币金额
+          <input
+            aria-label={`第${index + 1}行原币金额`}
+            type="number"
+            step="0.000001"
+            disabled={!entry.currencyId}
+            value={entry.originalAmount ?? ""}
+            onChange={(event) => updateEntry(index, { originalAmount: event.target.value })}
+            className={inputClass}
+          />
+        </label>
+        <label className="text-xs text-slate-600 dark:text-slate-300">
           汇率
           <input
+            aria-label={`第${index + 1}行汇率`}
             type="number"
             min="0"
-            step="0.000001"
+            step="0.00000001"
             disabled={!entry.currencyId}
             value={entry.exchangeRate}
             onChange={(event) =>
@@ -1450,20 +1563,26 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
   };
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (businessTagReadError) return setNotice('标签读取失败，请重新读取实际标签后再保存凭证。');
+    if (auxiliaryReadError) return setNotice('辅助资料读取失败，请重新读取实际项目后再保存凭证。');
+    if (currencyReadError) return setNotice('币种资料读取失败，请恢复后重新读取再保存凭证。');
     const submitter = (event.nativeEvent as SubmitEvent)
       .submitter as HTMLButtonElement | null;
     const submitIntent = resolveVoucherSubmitIntent(submitter?.value);
     if (!selectedCompanyId || !currentPeriodId || !period)
       return setNotice("请先在顶部选择有效账套和账期。");
     const attachmentCount = Number(draft.attachmentCount || 0);
-    const entries = draft.entries
+    let normalizedEntries: EntryDraft[];
+    try { normalizedEntries = draft.entries.map(entry => ({ ...entry, amount: evaluateVoucherAmount(entry.amount) })); }
+    catch (error) { return setNotice(`金额算式有误：${String(error)}`); }
+    const entries = normalizedEntries
       .map((entry) => ({ ...entry, amount: Number(entry.amount) || 0 }))
-      .filter((entry) => entry.amount > 0);
+      .filter((entry) => entry.amount !== 0);
     if (
       !draft.voucherDate ||
       !draft.voucherNumber.trim() ||
       !draft.voucherWordId ||
-      !draft.summary.trim() ||
+      !(draft.summary.trim() || entries[0]?.summary.trim()) ||
       !Number.isInteger(attachmentCount) ||
       attachmentCount < 0 ||
       entries.length < 2 ||
@@ -1481,11 +1600,13 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     );
     if (invalidQuantityEntry)
       return setNotice("启用数量核算时，请完整填写大于零的数量、非负单价和单位。");
-    const invalidCurrencyEntry = entries.find(
-      (entry) => entry.currencyId && !(Number(entry.exchangeRate) > 0),
-    );
-    if (invalidCurrencyEntry)
-      return setNotice("选择外币后，请填写大于零的汇率。");
+    try {
+      entries.forEach((entry, index) => {
+        if (entry.currencyId && !currencies.some(row => row.id === entry.currencyId && row.is_base === 0)) throw new Error(`第${index + 1}行：币种尚未读取完成、已失效或不属于当前账套`);
+        try { validateForeignCurrencyEntry({ currency_id: entry.currencyId, original_amount: entry.originalAmount, exchange_rate: entry.exchangeRate, amount: entry.amount }); }
+        catch (error) { throw new Error(`第${index + 1}行：${String(error)}`); }
+      });
+    } catch (error) { return setNotice(String(error)); }
     const pendingAuxiliarySetup = entries.find(
       (entry) =>
         !Object.prototype.hasOwnProperty.call(
@@ -1519,15 +1640,18 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         `借贷金额尚未平衡，当前差额为 ${currency(totals.difference)}。`,
       );
     setSaving(true);
+    const saveScope = templateSessionRef.current;
+    const activeSave = () => templateMountedRef.current && templateSessionRef.current === saveScope;
+    let savedVoucher: Voucher | null = null;
     try {
-      let savedVoucher: Voucher;
+      if (pendingAttachments.length) await prepareAttachmentFiles(pendingAttachments);
       if (mode === "edit") {
         if (!loadedVoucher) throw new Error("未加载可编辑的草稿凭证");
         savedVoucher = await updateVoucher(
           {
             id: loadedVoucher.id,
             voucher_date: draft.voucherDate,
-            summary: draft.summary.trim(),
+            summary: draft.summary.trim() || entries[0].summary.trim(),
             reference_number: draft.referenceNumber.trim() || undefined,
             attachment_count: attachmentCount,
             version: loadedVoucher.version,
@@ -1542,7 +1666,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           voucher_word_id: draft.voucherWordId,
           voucher_date: draft.voucherDate,
           voucher_number: draft.voucherNumber.trim(),
-          summary: draft.summary.trim(),
+          summary: draft.summary.trim() || entries[0].summary.trim(),
           reference_number: draft.referenceNumber.trim() || undefined,
           attachment_count: attachmentCount,
           ai_suggestion_id: sourceAutomationJob?.id,
@@ -1566,26 +1690,11 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         );
       }
       if (pendingAttachments.length > 0) {
-        const createdAttachments = await Promise.all(
-          pendingAttachments.map((file) =>
-            recordLocalAttachment({
-              companyId: selectedCompanyId,
-              period: periodLabel,
-              sourceModule: "会计凭证",
-              file,
-            }),
-          ),
-        );
-        for (const attachment of createdAttachments) {
-          if (attachment)
-            await updateLocalAttachmentAssociation(
-              attachment.id,
-              savedVoucher.id,
-              selectedCompanyId,
-            );
-        }
-        setPendingAttachments([]);
+        await registerAttachmentFiles({companyId:selectedCompanyId,period:periodLabel},pendingAttachments,'vouchers',{kind:'voucher',id:savedVoucher.id});
+        if(activeSave())setPendingAttachments([]);
       }
+      clearWorkspaceDraft(sessionKey);
+      if(!activeSave())return;
       const completionDetails: string[] = [];
       if (pendingAttachments.length > 0)
         completionDetails.push(`关联 ${pendingAttachments.length} 个电子附件`);
@@ -1626,7 +1735,15 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         ? `凭证草稿已保存修改${completionNotice}`
         : `凭证草稿已保存，等待人工审核${completionNotice}`;
       setNotice(successNotice);
-      if (mode === "create" && submitIntent === "new") {
+      setDirty(false);
+      loadedSessionRef.current = null;
+      clearWorkspaceDraft(sessionKey);
+      if (submitIntent === "new") {
+        if (mode === 'edit') {
+          closeWorkspace(sessionKey);
+          navigate('/vouchers/new');
+          return;
+        }
         const nextVoucherNumber = await getNextVoucherNumber(
           currentPeriodId,
           selectedCompanyId,
@@ -1636,16 +1753,20 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         setSourceAutomationJob(null);
         setSourceBankTransaction(null);
         setSourceBusinessRecord(null);
+        if (location.search) closeWorkspace(sessionKey);
         setSearchParams({}, { replace: true });
         setSelectedTagIds([]);
         setNotice(`凭证草稿已保存${completionNotice}已准备下一张凭证。`);
+        loadedSessionRef.current = location.search ? null : sessionKey;
         return;
       }
       if (submitIntent === "close") {
+        closeWorkspace(sessionKey);
         navigate("/vouchers");
         return;
       }
       if (mode === "create") {
+        closeWorkspace(sessionKey);
         navigate(`/vouchers/edit/${savedVoucher.id}`, {
           replace: true,
           state: { voucherNotice: successNotice },
@@ -1654,136 +1775,49 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       }
       setLoadedVoucher(savedVoucher);
       setDraft(draftFromVoucher(savedVoucher));
+      loadedSessionRef.current = sessionKey;
     } catch (error) {
-      setNotice(`保存凭证失败：${String(error)}`);
+      if(savedVoucher){
+        clearWorkspaceDraft(sessionKey);
+        if(activeSave()){
+          const partialNotice=`凭证草稿 ${savedVoucher.voucher_number} 已保存，但标签、附件或后续关联未全部完成：${String(error)}。请核对现有草稿，勿重复新增；未归档文件须重新选择。`;
+          setDirty(false);setPendingAttachments([]);loadedSessionRef.current=null;
+          if(mode==='create'){
+            closeWorkspace(sessionKey);
+            navigate(`/vouchers/edit/${savedVoucher.id}`,{replace:true,state:{voucherNotice:partialNotice}});
+          }else{
+            setLoadedVoucher(savedVoucher);setDraft(draftFromVoucher(savedVoucher));loadedSessionRef.current=sessionKey;setNotice(partialNotice);
+          }
+        }
+      }else if(activeSave())setNotice(`保存凭证失败：${String(error)}`);
     } finally {
-      setSaving(false);
+      if(activeSave())setSaving(false);
     }
   };
 
   return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section className={panelClassName()}>
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <FilePlus2 className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">
-                {mode === "edit" ? "编辑会计凭证草稿" : "新增会计凭证草稿"}
-              </h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              录入凭证表头和分录后保存草稿；审核、反审核和过账仍在凭证列表受控执行。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => navigate("/vouchers")}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              返回列表
-            </button>
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              重新读取
-            </button>
-          </div>
-        </header>
-        {mode === "create" && sourceInvoice && (
-          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-start gap-2">
-              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-              <div className="min-w-0">
-                <p className="font-semibold">
-                  来源：{sourceInvoice.invoiceType === "output" ? "销项" : "进项"}发票 {sourceInvoice.invoiceNo}
-                </p>
-                <p className="mt-1 break-words text-sky-700 dark:text-sky-300">
-                  {sourceInvoice.invoiceDate} · {sourceInvoice.invoiceType === "output"
-                    ? sourceInvoice.buyerName || "购方待补"
-                    : sourceInvoice.sellerName || "销方待补"} · 含税金额 {currency(sourceInvoice.totalAmount)}
-                </p>
-              </div>
-            </div>
-            <p className="shrink-0 text-sky-700 dark:text-sky-300">
-              保存后关联发票，不自动审核或过账；请核对并选择会计科目。
-            </p>
-          </div>
-        )}
-        {mode === "create" && sourceAutomationJob && (
-          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-start gap-2">
-              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-              <div className="min-w-0">
-                <p className="font-semibold">
-                  来源：AI 凭证建议 {sourceAutomationJob.suggestionNo || sourceAutomationJob.id}
-                </p>
-                <p className="mt-1 break-words text-sky-700 dark:text-sky-300">
-                  {sourceAutomationJob.sourceModule} · {sourceAutomationJob.sourceFile || "未登记来源文件"} · 建议金额 {currency(sourceAutomationJob.suggestionAmount || 0)}
-                </p>
-              </div>
-            </div>
-            <p className="shrink-0 text-sky-700 dark:text-sky-300">
-              保存后原子回写建议关联；仍需在凭证列表人工审核。
-            </p>
-          </div>
-        )}
-        {mode === "create" && sourceBankTransaction && (
-          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-start gap-2">
-              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-              <div className="min-w-0">
-                <p className="font-semibold">来源：银行流水 {sourceBankTransaction.serialNo}</p>
-                <p className="mt-1 break-words text-sky-700 dark:text-sky-300">
-                  {sourceBankTransaction.transactionDate} · {sourceBankTransaction.counterparty || "对方待补"} · 流水金额 {currency(sourceBankTransaction.incomeAmount || sourceBankTransaction.expenseAmount)}
-                </p>
-              </div>
-            </div>
-            <p className="shrink-0 text-sky-700 dark:text-sky-300">
-              银行科目已尽量预填；请补充对方科目，保存后回写流水关联。
-            </p>
-          </div>
-        )}
-        {mode === "create" && sourceBusinessRecord && (() => {
-          const presentation = businessSourcePresentation(sourceBusinessRecord);
-          return (
-            <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50 px-4 py-3 text-xs text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 items-start gap-2">
-                <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
-                <div className="min-w-0">
-                  <p className="font-semibold">来源：{presentation.title}</p>
-                  <p className="mt-1 break-words text-sky-700 dark:text-sky-300">
-                    {presentation.detail} · 来源金额 {currency(presentation.amount)}
-                  </p>
-                </div>
-              </div>
-              <p className="shrink-0 text-sky-700 dark:text-sky-300">
-                保存后原子回写来源关联；仍需人工核对科目并审核凭证。
-              </p>
-            </div>
-          );
-        })()}
-        <div className="border-b border-slate-200 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-[#0d1423]">
-          <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-            <label className="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-300">
-              凭证模板
+    <main className="min-w-0 text-slate-900 dark:text-slate-100">
+      <section className="voucher-sheet mx-auto max-w-[1160px] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        {/* Top Action Toolbar */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-[#26303d] dark:bg-[#19212b]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 title="本页不会自动审核、过账或修改已结账账期凭证。" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {mode === "edit" ? "编辑会计凭证草稿" : "新增会计凭证草稿"}
+            </h1>
+            <span className="hidden h-4 w-px bg-slate-200 dark:bg-[#344254] sm:inline-block" />
+            <div className="flex min-w-0 items-center gap-1.5">
               <select
+                ref={templateSelectRef}
+                aria-label="凭证模板"
                 value={selectedTemplateId}
                 onChange={(event) => setSelectedTemplateId(event.target.value)}
-                className="mt-1 h-8 w-full min-w-0 border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+                className="h-7 max-w-[180px] rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
               >
-                <option value="">选择已保存模板</option>
+                <option value="">选择凭证模板</option>
                 {templateTypes.map((templateType) => (
                   <optgroup key={templateType.id} label={templateType.name}>
                     {templates
-                      .filter(
-                        (item) => item.template.type_id === templateType.id,
-                      )
+                      .filter((item) => item.template.type_id === templateType.id)
                       .map((item) => (
                         <option key={item.template.id} value={item.template.id}>
                           {item.template.name}
@@ -1792,13 +1826,11 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                   </optgroup>
                 ))}
               </select>
-            </label>
-            <div className="flex shrink-0 flex-wrap gap-2">
               <button
                 type="button"
                 disabled={!selectedTemplateId}
                 onClick={applySelectedTemplate}
-                className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"
               >
                 <BookTemplate className="h-3.5 w-3.5" />
                 调用模板
@@ -1810,617 +1842,610 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                   setTemplateName((current) => current || draft.summary.trim());
                   setShowTemplateSave((current) => !current);
                 }}
-                className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-white dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
               >
                 <Save className="h-3.5 w-3.5" />
                 保存为模板
               </button>
             </div>
           </div>
-          {showTemplateSave && (
-            <div className="mt-3 grid gap-2 border-t border-slate-200 pt-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] sm:items-end dark:border-slate-800">
-              <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
-                模板分类
-                <select
-                  value={templateTypeId}
-                  onChange={(event) => setTemplateTypeId(event.target.value)}
-                  className="mt-1 h-8 w-full min-w-0 border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                >
-                  {templateTypes.length === 0 && (
-                    <option value="">保存时自动创建“常用模板”</option>
-                  )}
-                  {templateTypes.map((templateType) => (
-                    <option key={templateType.id} value={templateType.id}>
-                      {templateType.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
-                模板名称
-                <input
-                  value={templateName}
-                  onChange={(event) => setTemplateName(event.target.value)}
-                  placeholder="例如：支付服务费"
-                  className="mt-1 h-8 w-full min-w-0 border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                />
-              </label>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowTemplateSave(false)}
-                  className="inline-flex h-8 items-center border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={savingTemplate}
-                  onClick={() => void saveCurrentAsTemplate()}
-                  className="inline-flex h-8 items-center bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:opacity-50 dark:bg-sky-600"
-                >
-                  {savingTemplate ? "保存中" : "确认保存"}
-                </button>
-              </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="金额计算器"
+              title="金额计算器"
+              onClick={() => { setShowCalculator(!showCalculator); setShowShortcuts(false); }}
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-300 dark:hover:bg-[#1c2430]"
+            >
+              <Calculator className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="键盘快捷操作"
+              title="键盘快捷操作"
+              aria-expanded={showShortcuts}
+              onClick={() => { setShowShortcuts(!showShortcuts); setShowCalculator(false); }}
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-300 dark:hover:bg-[#1c2430]"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => { if (!dirty || window.confirm('重新读取将放弃当前未保存的修改，是否继续？')) { clearWorkspaceDraft(sessionKey); void load(); } }}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重新读取
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/vouchers")}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回列表
+            </button>
+          </div>
+        </header>
+
+        {templateReadError && <p role="alert" className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">模板读取失败：{templateReadError}</p>}
+        {showTemplateSave && (
+          <div className="grid gap-2.5 border-b border-slate-200 bg-slate-50 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] sm:items-end dark:border-[#26303d] dark:bg-[#19212b]">
+            <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
+              模板分类
+              <select
+                value={templateTypeId}
+                onChange={(event) => setTemplateTypeId(event.target.value)}
+                className="mt-1 h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+              >
+                {templateTypes.length === 0 && <option value="">保存时自动创建“常用模板”</option>}
+                {templateTypes.map((templateType) => (
+                  <option key={templateType.id} value={templateType.id}>{templateType.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
+              模板名称
+              <input
+                value={templateName}
+                onChange={(event) => setTemplateName(event.target.value)}
+                placeholder="例如：支付服务费"
+                className="mt-1 h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+              />
+            </label>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setShowTemplateSave(false)} className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200">取消</button>
+              <button type="button" disabled={savingTemplate} onClick={() => void saveCurrentAsTemplate()} className="inline-flex h-8 items-center rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1e738e]">{savingTemplate ? "保存中" : "确认保存"}</button>
             </div>
-          )}
-        </div>
-        <div className="flex flex-col gap-1 border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200 sm:flex-row sm:items-center sm:justify-between">
-          <span>
-            范围：{company?.name || "未选择账套"} · {periodLabel}
-          </span>
-          <span>状态：{mode === "edit" ? "仅草稿可修改" : "保存为草稿"}</span>
-        </div>
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
-          本页不会自动审核、过账或修改已结账账期凭证。
-        </div>
+          </div>
+        )}
+
+        {mode === "create" && sourceInvoice && (
+          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-2">
+              <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
+              <span className="font-semibold">来源：{sourceInvoice.invoiceType === "output" ? "销项" : "进项"}发票 {sourceInvoice.invoiceNo}</span>
+              <span className="text-sky-700 dark:text-[#67c6df]">
+                {sourceInvoice.invoiceDate} · {sourceInvoice.invoiceType === "output" ? sourceInvoice.buyerName || "购方待补" : sourceInvoice.sellerName || "销方待补"} · {currency(sourceInvoice.totalAmount)}
+              </span>
+            </div>
+            <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">保存后关联发票，请核对科目后人工审核</span>
+          </div>
+        )}
+        {mode === "create" && sourceAutomationJob && (
+          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-2">
+              <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
+              <span className="font-semibold">来源：AI 凭证建议 {sourceAutomationJob.suggestionNo || sourceAutomationJob.id}</span>
+              <span className="text-sky-700 dark:text-[#67c6df]">{sourceAutomationJob.sourceModule} · 建议金额 {currency(sourceAutomationJob.suggestionAmount || 0)}</span>
+            </div>
+            <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">保存后回写建议关联，仍需人工审核</span>
+          </div>
+        )}
+        {mode === "create" && sourceBankTransaction && (
+          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-2">
+              <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
+              <span className="font-semibold">来源：银行流水 {sourceBankTransaction.serialNo}</span>
+              <span className="text-sky-700 dark:text-[#67c6df]">{sourceBankTransaction.transactionDate} · {sourceBankTransaction.counterparty || "对方待补"} · {currency(sourceBankTransaction.incomeAmount || sourceBankTransaction.expenseAmount)}</span>
+            </div>
+            <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">请补充对方科目，保存后关联流水</span>
+          </div>
+        )}
+        {mode === "create" && sourceBusinessRecord && (() => {
+          const presentation = businessSourcePresentation(sourceBusinessRecord);
+          return (
+            <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-2">
+                <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
+                <span className="font-semibold">来源：{presentation.title}</span>
+                <span className="text-sky-700 dark:text-[#67c6df]">{presentation.detail} · {currency(presentation.amount)}</span>
+              </div>
+              <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">保存后回写来源关联</span>
+            </div>
+          );
+        })()}
+
         <datalist id="voucher-summary-suggestions">
           {summarySuggestions.map((summary) => (
             <option key={summary} value={summary} />
           ))}
         </datalist>
-        {notice && (
-          <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300">
-            {notice}
+        {businessTagReadError && <p role="alert" className="break-words border-b border-rose-200 px-4 py-2 text-xs text-rose-700 dark:border-rose-900 dark:text-rose-300">标签读取失败：{businessTagReadError}</p>}
+        {auxiliaryReadError && <p role="alert" className="break-words border-b border-rose-200 px-4 py-2 text-xs text-rose-700 dark:border-rose-900 dark:text-rose-300">辅助资料读取失败：{auxiliaryReadError}</p>}
+        {currencyReadError && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 break-words border-b border-rose-200 px-4 py-2 text-xs text-rose-700 dark:border-rose-900 dark:text-rose-300">
+            <span>币种资料读取失败：{currencyReadError}</span>
+            <button type="button" aria-label="重新读取币种" title="重新读取币种" onClick={() => selectedCompanyId && void fetchCurrencies(selectedCompanyId)} className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-300 dark:border-[#344254]">
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
-        {loading ? (
-          <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-            正在读取凭证录入范围...
+        {notice && (
+          <div role="status" className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-700 dark:border-[#26303d] dark:bg-[#19212b] dark:text-slate-200">
+            <span>{notice}</span>
+            <button type="button" aria-label="关闭通知" title="关闭通知" onClick={() => setNotice(null)} className="shrink-0"><X className="h-3.5 w-3.5" /></button>
           </div>
+        )}
+
+        {loading ? (
+          <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">正在读取凭证录入范围...</div>
         ) : (
-          <form ref={formRef} onSubmit={(event) => void save(event)}>
-            <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 xl:grid-cols-6 dark:border-slate-800">
-              <label className="text-xs text-slate-600 dark:text-slate-300">
-                凭证日期
-                <input
-                  required
-                  type="date"
-                  value={draft.voucherDate}
-                  onChange={(event) =>
-                    setDraft({ ...draft, voucherDate: event.target.value })
-                  }
-                  className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100"
-                />
-              </label>
-              <label className="text-xs text-slate-600 dark:text-slate-300">
-                凭证字号
-                <input
-                  required
-                  value={draft.voucherNumber}
-                  onChange={(event) =>
-                    setDraft({ ...draft, voucherNumber: event.target.value })
-                  }
-                  className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100"
-                />
-              </label>
-              <label className="text-xs text-slate-600 dark:text-slate-300">
-                凭证字
-                <select
-                  required
-                  value={draft.voucherWordId}
-                  onChange={(event) =>
-                    setDraft({ ...draft, voucherWordId: event.target.value })
-                  }
-                  className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100"
-                >
-                  <option value="">选择凭证字</option>
-                  {voucherWords.map((word) => (
-                    <option key={word.id} value={word.id}>
-                      {word.word_name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-xs text-slate-600 dark:text-slate-300">
-                原始附件张数
-                <input
-                  required
-                  type="number"
-                  min="0"
-                  value={draft.attachmentCount}
-                  onChange={(event) =>
-                    setDraft({ ...draft, attachmentCount: event.target.value })
-                  }
-                  className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100"
-                />
-              </label>
-              <label className="text-xs text-slate-600 dark:text-slate-300 xl:col-span-2">
-                来源参考号
-                <input
-                  value={draft.referenceNumber}
-                  onChange={(event) =>
-                    setDraft({ ...draft, referenceNumber: event.target.value })
-                  }
-                  placeholder="发票、流水或业务单据编号"
-                  className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100"
-                />
-              </label>
-              <label className="text-xs text-slate-600 dark:text-slate-300 xl:col-span-6">
-                摘要
-                <input
-                  required
-                  list="voucher-summary-suggestions"
-                  value={draft.summary}
-                  onChange={(event) =>
-                    setDraft({ ...draft, summary: event.target.value })
-                  }
-                  placeholder="概括本次经济业务"
-                  className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100"
-                />
-              </label>
-            </div>
-            <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Paperclip className="h-3.5 w-3.5 text-[#1f65a7] dark:text-sky-400" />
-                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                      电子附件
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      已关联 {linkedAttachments.length} 个 · 待保存 {pendingAttachments.length} 个
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    保存名称、大小、格式与校验值并关联凭证；文件本体保留在本机，不上传外部存储。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => attachmentInputRef.current?.click()}
-                  className="inline-flex h-8 self-start items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30 sm:self-auto"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  选择本机文件
-                </button>
-                <input
-                  ref={attachmentInputRef}
-                  type="file"
-                  multiple
-                  accept=".pdf,.ofd,.jpg,.jpeg,.png,.xls,.xlsx,.csv,.zip"
-                  className="hidden"
-                  onChange={stageAttachments}
-                />
-              </div>
-              {(linkedAttachments.length > 0 || pendingAttachments.length > 0) && (
-                <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                  {linkedAttachments.map((attachment) => (
-                    <div key={attachment.id} className="min-w-0 border border-slate-200 px-3 py-2 text-xs dark:border-slate-800">
-                      <p className="truncate font-medium" title={attachment.fileName}>{attachment.fileName}</p>
-                      <p className="mt-1 text-slate-500 dark:text-slate-400">
-                        {attachment.fileFormat} · {formatLocalFileSize(attachment.fileSize)} · 已关联
-                      </p>
-                    </div>
-                  ))}
-                  {pendingAttachments.map((file, index) => (
-                    <div key={`${file.name}-${file.size}-${file.lastModified}`} className="flex min-w-0 items-start justify-between gap-2 border border-amber-200 bg-amber-50/50 px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-amber-950/20">
-                      <div className="min-w-0">
-                        <p className="truncate font-medium" title={file.name}>{file.name}</p>
-                        <p className="mt-1 text-amber-700 dark:text-amber-300">
-                          {formatLocalFileSize(file.size)} · 待保存
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setPendingAttachments((current) => current.filter((_, fileIndex) => fileIndex !== index))}
-                        className="shrink-0 text-rose-600 hover:text-rose-700 dark:text-rose-300"
-                        title="移除待保存附件"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-2">
-                  <Tag className="h-3.5 w-3.5 text-[#1f65a7] dark:text-sky-400" />
-                  <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                    业务标签（可选）
+          <form ref={formRef} onSubmit={(event) => void save(event)} onChangeCapture={() => setDirty(true)} onKeyDown={advanceEntry}>
+            <fieldset disabled={saving} className="contents" aria-label="会计凭证编辑内容">
+              {/* Classic Chinese Voucher Paper Header */}
+              <div className="px-5 pt-5 pb-3">
+                <div className="mb-4 text-center">
+                  <span className="inline-block border-b-2 border-double border-slate-700 px-4 pb-1 text-lg font-bold tracking-[0.35em] text-slate-900 dark:border-slate-300 dark:text-slate-100">
+                    记账凭证
                   </span>
-                  {selectedTagIds.length > 0 && (
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      已选 {selectedTagIds.length} 项
-                    </span>
-                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigate("/settings/tags")}
-                  className="self-start text-xs text-[#1f65a7] hover:underline dark:text-sky-300 sm:self-auto"
-                >
-                  前往标签档案
-                </button>
-              </div>
-              {selectableVoucherTags.length > 0 ? (
-                <div className="mt-2 flex min-w-0 flex-wrap gap-2">
-                  {selectableVoucherTags.map((tag) => {
-                    const selected = selectedTagIds.includes(tag.id);
-                    return (
-                      <button
-                        key={tag.id}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() =>
-                          setSelectedTagIds((current) =>
-                            toggleVoucherTagId(current, tag.id),
-                          )
-                        }
-                        className={`inline-flex min-h-8 max-w-full items-center gap-1.5 border px-2.5 text-xs ${tagColorClassName(tag.color_name, selected)}`}
-                      >
-                        <span className="truncate">{tag.name}</span>
-                        {tag.is_enabled !== 1 && (
-                          <span className="shrink-0 opacity-70">已停用</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                  当前账套暂无可用的凭证标签。
-                </p>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <div>
-                <h2 className="text-sm font-semibold">凭证分录</h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  从当前账套的启用明细科目中选择；必要时填写分录摘要。
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={autoBalance}
-                  disabled={totals.balanced}
-                  className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-                >
-                  <Calculator className="h-3.5 w-3.5" />
-                  补平空行
-                </button>
-                <button
-                  type="button"
-                  onClick={addEntry}
-                  className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  增加分录
-                </button>
-              </div>
-            </div>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="w-12 px-3 py-3">行</th>
-                    <th className="w-44 px-3 py-3">会计科目</th>
-                    <th className="w-24 px-3 py-3">方向</th>
-                    <th className="w-36 px-3 py-3 text-right">金额</th>
-                    <th className="px-3 py-3">分录摘要</th>
-                    <th className="w-16 px-3 py-3 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {draft.entries.map((entry, index) => (
-                    <Fragment key={index}>
-                    <tr>
-                      <td className="px-3 py-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleEntryDetails(index)}
-                          className="inline-flex items-center gap-1 text-slate-500 hover:text-[#1f65a7] dark:text-slate-400 dark:hover:text-sky-300"
-                          title={expandedEntries.includes(index) ? "收起高级字段" : "展开高级字段"}
-                        >
-                          {expandedEntries.includes(index) ? (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          )}
-                          {index + 1}
-                        </button>
-                      </td>
-                      <td className="px-3 py-2">
-                        <select
-                          required
-                          aria-label={`分录 ${index + 1} 会计科目`}
-                          value={entry.accountCode}
-                          onChange={(event) =>
-                            changeAccount(index, event.target.value)
-                          }
-                          className="h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                        >
-                          <option value="">选择明细科目</option>
-                          {enabledAccounts.map((account) => (
-                            <option key={account.code} value={account.code}>
-                              {account.code} · {account.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="px-3 py-2">
-                        <select
-                          aria-label={`分录 ${index + 1} 借贷方向`}
-                          value={entry.direction}
-                          onChange={(event) =>
-                            updateEntry(index, {
-                              direction: event.target
-                                .value as EntryDraft["direction"],
-                            })
-                          }
-                          className="h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                        >
-                          <option value="debit">借方</option>
-                          <option value="credit">贷方</option>
-                        </select>
-                      </td>
-                      <td className="px-3 py-2">
-                        <input
-                          required
-                          aria-label={`分录 ${index + 1} 金额`}
-                          min="0"
-                          step="0.01"
-                          inputMode="decimal"
-                          value={entry.amount}
-                          onChange={(event) =>
-                            updateEntry(index, { amount: event.target.value })
-                          }
-                          className="h-8 w-full border border-slate-300 bg-white px-2 text-right text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                        />
-                      </td>
-                      <td className="px-3 py-2">
-                        <input
-                          list="voucher-summary-suggestions"
-                          value={entry.summary}
-                          onChange={(event) =>
-                            updateEntry(index, { summary: event.target.value })
-                          }
-                          placeholder={draft.summary || "分录摘要"}
-                          className="h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                        />
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          aria-label={`删除分录 ${index + 1}`}
-                          disabled={draft.entries.length <= 2}
-                          onClick={() => removeEntry(index)}
-                          className="text-rose-600 disabled:opacity-40 dark:text-rose-300"
-                        >
-                          <Trash2 className="ml-auto h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                    {expandedEntries.includes(index) && (
-                      <tr>
-                        <td colSpan={6} className="p-0">
-                          {renderAdvancedEntryFields(entry, index)}
-                        </td>
-                      </tr>
-                    )}
-                    </Fragment>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-3 p-3 lg:hidden">
-              {draft.entries.map((entry, index) => (
-                <article
-                  key={index}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-semibold">分录 {index + 1}</p>
-                    <button
-                      type="button"
-                      disabled={draft.entries.length <= 2}
-                      onClick={() => removeEntry(index)}
-                      className="text-xs text-rose-600 disabled:opacity-40 dark:text-rose-300"
-                    >
-                      删除
-                    </button>
-                  </div>
-                  <div className="mt-3 grid gap-3">
-                    <label className="text-xs text-slate-600 dark:text-slate-300">
-                      会计科目
+                <div className="flex flex-wrap items-end justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <span>凭证字</span>
                       <select
                         required
-                        value={entry.accountCode}
-                        onChange={(event) =>
-                          changeAccount(index, event.target.value)
-                        }
-                        className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+                        aria-label="凭证字"
+                        value={draft.voucherWordId}
+                        onChange={(event) => setDraft({ ...draft, voucherWordId: event.target.value })}
+                        className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
                       >
-                        <option value="">选择明细科目</option>
-                        {enabledAccounts.map((account) => (
-                          <option key={account.code} value={account.code}>
-                            {account.code} · {account.name}
-                          </option>
+                        <option value="">选择</option>
+                        {voucherWords.map((word) => (
+                          <option key={word.id} value={word.id}>{word.word_name}</option>
                         ))}
                       </select>
                     </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <label className="text-xs text-slate-600 dark:text-slate-300">
-                        方向
-                        <select
-                          value={entry.direction}
-                          onChange={(event) =>
-                            updateEntry(index, {
-                              direction: event.target
-                                .value as EntryDraft["direction"],
-                            })
-                          }
-                          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                        >
-                          <option value="debit">借方</option>
-                          <option value="credit">贷方</option>
-                        </select>
-                      </label>
-                      <label className="text-xs text-slate-600 dark:text-slate-300">
-                        金额
-                        <input
-                          required
-                          inputMode="decimal"
-                          value={entry.amount}
-                          onChange={(event) =>
-                            updateEntry(index, { amount: event.target.value })
-                          }
-                          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-                        />
-                      </label>
-                    </div>
-                    <label className="text-xs text-slate-600 dark:text-slate-300">
-                      分录摘要
+                    <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <span>凭证字号</span>
                       <input
-                        list="voucher-summary-suggestions"
-                        value={entry.summary}
-                        onChange={(event) =>
-                          updateEntry(index, { summary: event.target.value })
-                        }
-                        className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+                        required
+                        aria-label="凭证字号"
+                        value={draft.voucherNumber}
+                        onChange={(event) => setDraft({ ...draft, voucherNumber: event.target.value })}
+                        className="h-8 w-32 rounded-md border border-slate-300 bg-white px-2 text-xs font-mono font-medium tabular-nums text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
                       />
                     </label>
-                    <div>
+                    <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <span>日期</span>
+                      <input
+                        required
+                        aria-label="凭证日期"
+                        type="date"
+                        value={draft.voucherDate}
+                        onChange={(event) => setDraft({ ...draft, voucherDate: event.target.value })}
+                        className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs tabular-nums text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <span>附单据</span>
+                      <input
+                        required
+                        aria-label="原始附件张数"
+                        type="number"
+                        min="0"
+                        value={draft.attachmentCount}
+                        onChange={(event) => setDraft({ ...draft, attachmentCount: event.target.value })}
+                        className="h-8 w-16 rounded-md border border-slate-300 bg-white px-2 text-center text-xs tabular-nums text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                      />
+                      <span>张</span>
+                    </label>
+                    <div className="hidden items-center gap-1.5 md:flex">
                       <button
                         type="button"
-                        onClick={() => toggleEntryDetails(index)}
-                        className="inline-flex h-8 items-center gap-1 text-xs text-[#1f65a7] dark:text-sky-300"
+                        onClick={autoBalance}
+                        disabled={totals.balanced}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-[#b7d5df] bg-[#e9f3f6]/70 px-2.5 text-xs font-medium text-[#145369] hover:bg-[#e9f3f6] disabled:opacity-45 dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]"
                       >
-                        {expandedEntries.includes(index) ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                        {expandedEntries.includes(index)
-                          ? "收起高级字段"
-                          : "单据、数量、外币与辅助核算"}
+                        <Calculator className="h-3 w-3" />
+                        补平空行
                       </button>
-                      {expandedEntries.includes(index) && (
-                        <div className="mt-2">
-                          {renderAdvancedEntryFields(entry, index)}
-                        </div>
-                      )}
+                      <button
+                        type="button"
+                        onClick={addEntry}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"
+                      >
+                        <Plus className="h-3 w-3" />
+                        增行
+                      </button>
                     </div>
                   </div>
-                </article>
-              ))}
-            </div>
-            <div className="grid gap-3 border-t border-slate-200 p-4 sm:grid-cols-4 dark:border-slate-800">
-              <Info label="借方合计" value={currency(totals.debit)} />
-              <Info label="贷方合计" value={currency(totals.credit)} />
-              <Info label="借贷差额" value={currency(totals.difference)} />
-              <Info
-                label="校验状态"
-                value={totals.balanced ? "借贷平衡" : "待补平"}
-              />
-              <div className="sm:col-span-4">
-                <Info
-                  label="金额大写"
-                  value={toChineseCurrencyUppercase(totals.debit)}
-                />
+                </div>
               </div>
-            </div>
-            <div className="grid gap-3 border-t border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2 xl:grid-cols-4 dark:border-slate-800 dark:bg-[#0d1423]">
-              <Info
-                label="制单人"
-                value={loadedVoucher ? loadedVoucher.created_by || "未记录" : "admin"}
-              />
-              <Info
-                label="制单时间"
-                value={
-                  loadedVoucher
-                    ? formatAuditTime(loadedVoucher.created_at)
-                    : "保存凭证后生成"
-                }
-              />
-              <Info
-                label="最后修改"
-                value={
-                  loadedVoucher
-                    ? `${loadedVoucher.modified_by || "未修改"} · ${formatAuditTime(loadedVoucher.modified_at)}`
-                    : "尚未保存"
-                }
-              />
-              <Info
-                label="审核信息"
-                value={
-                  loadedVoucher
-                    ? `${loadedVoucher.approved_by || "未审核"} · ${formatAuditTime(loadedVoucher.approved_at)}`
-                    : "未审核"
-                }
-              />
-            </div>
-            <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => navigate("/vouchers")}
-                className="inline-flex h-8 items-center border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                取消
-              </button>
-              {mode === "create" && (
-                <button
-                  type="submit"
-                  value="save-and-new"
-                  disabled={saving || !totals.balanced}
-                  className="inline-flex h-8 items-center gap-1 border border-[#1f65a7] px-3 text-xs font-medium text-[#1f65a7] hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-sky-500 dark:text-sky-300 dark:hover:bg-sky-950/30"
-                >
-                  <FilePlus2 className="h-3.5 w-3.5" />
-                  保存并新增
-                </button>
-              )}
-              <button
-                type="submit"
-                value="save-and-close"
-                disabled={saving || !totals.balanced}
-                className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                <Save className="h-3.5 w-3.5" />
-                保存并关闭
-              </button>
-              <button
-                type="submit"
-                value="save"
-                disabled={saving || !totals.balanced}
-                className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-700 dark:hover:bg-sky-600"
-              >
-                <Save className="h-3.5 w-3.5" />
-                {saving ? "保存中" : mode === "edit" ? "保存修改" : "保存草稿"}
-              </button>
-            </footer>
+
+              {/* Desktop Voucher Grid */}
+              <div className="hidden px-5 pb-3 md:block">
+                <VoucherSheetTable debit={totals.debit} credit={totals.credit}>
+                  {visibleEntries.map((entry, index) => (
+                    <Fragment key={index}>
+                      <tr className="border-b border-slate-200 dark:border-[#26303d]">
+                        <td className="border-r border-slate-300 text-center dark:border-[#344254]">
+                          <button
+                            type="button"
+                            onClick={() => toggleEntryDetails(index)}
+                            title="辅助核算、数量与外币"
+                            aria-label={`分录 ${index + 1} 高级字段`}
+                            className="flex h-12 w-full items-center justify-center gap-0.5 text-slate-500 hover:text-[#145369] dark:text-slate-400 dark:hover:text-[#67c6df]"
+                          >
+                            {expandedEntries.includes(index) ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                            {index + 1}
+                          </button>
+                        </td>
+                        <td className="border-r border-slate-300 dark:border-[#344254]">
+                          <input
+                            data-entry-field
+                            aria-label={`分录 ${index + 1} 摘要`}
+                            list="voucher-summary-suggestions"
+                            value={entry.summary}
+                            onChange={(event) => changeSummary(index, event.target.value)}
+                            placeholder={draft.summary || ''}
+                            className="h-12 w-full min-w-0 bg-transparent px-2.5 text-sm outline-none focus:ring-2 focus:ring-inset focus:ring-[#145369] dark:focus:ring-[#67c6df]"
+                          />
+                        </td>
+                        <td className="border-r border-slate-300 dark:border-[#344254]">
+                          <VoucherAccountCombobox
+                            label={`分录 ${index + 1} 会计科目`}
+                            value={entry.accountCode}
+                            accountName={entry.accountName}
+                            options={enabledAccounts}
+                            onChange={(code) => changeAccount(index, code)}
+                          />
+                        </td>
+                        {(['debit', 'credit'] as const).map((direction) => (
+                          <td key={direction} className="p-0">
+                            <VoucherAmountCell
+                              label={`分录 ${index + 1} ${direction === 'debit' ? '借方' : '贷方'}金额`}
+                              value={entry.direction === direction ? entry.amount : ''}
+                              onChange={(amount) => {
+                                if (amount || entry.direction === direction) updateEntry(index, { direction, amount });
+                              }}
+                              onBalance={() => balanceRow(index, direction)}
+                              onSwap={() => swapRow(index)}
+                              onNegate={() => {
+                                if (entry.direction === direction) negateRow(index);
+                              }}
+                            />
+                          </td>
+                        ))}
+                        <td>
+                          <button
+                            type="button"
+                            aria-label={`删除分录 ${index + 1}`}
+                            disabled={draft.entries.length <= 2}
+                            onClick={() => removeEntry(index)}
+                            title="删除分录"
+                            className="flex h-8 w-full items-center justify-center text-rose-600 hover:text-rose-700 disabled:opacity-30 dark:text-rose-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                      {expandedEntries.includes(index) && (
+                        <tr>
+                          <td colSpan={6}>{renderAdvancedEntryFields(entry, index)}</td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  ))}
+                </VoucherSheetTable>
+              </div>
+
+              {/* Mobile Voucher Entries */}
+              <div className="space-y-3 p-3 md:hidden">
+                {draft.entries.map((entry, index) => (
+                  <article key={index} className="rounded-md border border-slate-200 p-3 dark:border-[#26303d]">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold">分录 {index + 1}</p>
+                      <button type="button" disabled={draft.entries.length <= 2} onClick={() => removeEntry(index)} className="text-xs text-rose-600 disabled:opacity-40 dark:text-rose-300">删除</button>
+                    </div>
+                    <div className="mt-2.5 grid gap-2.5">
+                      <label className="text-xs text-slate-600 dark:text-slate-300">
+                        会计科目
+                        <VoucherAccountCombobox compact label={`分录 ${index + 1} 会计科目`} value={entry.accountCode} accountName={entry.accountName} options={enabledAccounts} onChange={(code) => changeAccount(index, code)} />
+                      </label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="text-xs text-slate-600 dark:text-slate-300">
+                          方向
+                          <select value={entry.direction} onChange={(event) => updateEntry(index, { direction: event.target.value as EntryDraft["direction"] })} className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100">
+                            <option value="debit">借方</option>
+                            <option value="credit">贷方</option>
+                          </select>
+                        </label>
+                        <label className="text-xs text-slate-600 dark:text-slate-300">
+                          金额
+                          <input
+                            inputMode="decimal"
+                            value={entry.amount}
+                            onChange={(event) => updateEntry(index, { amount: event.target.value })}
+                            onBlur={() => { try { updateEntry(index, { amount: evaluateVoucherAmount(entry.amount) }); } catch (error) { setNotice(String(error)); } }}
+                            onKeyDown={(event) => {
+                              if (event.nativeEvent.isComposing) return;
+                              if (event.key === '~') { event.preventDefault(); negateRow(index); }
+                              if (event.key === '=') { event.preventDefault(); balanceRow(index, entry.direction); }
+                              if (event.key === ' ') { event.preventDefault(); swapRow(index); }
+                            }}
+                            className={`mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100 ${Number(entry.amount) < 0 ? 'voucher-red-amount' : ''}`}
+                          />
+                        </label>
+                      </div>
+                      <label className="text-xs text-slate-600 dark:text-slate-300">
+                        分录摘要
+                        <input list="voucher-summary-suggestions" value={entry.summary} onChange={(event) => changeSummary(index, event.target.value)} className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" />
+                      </label>
+                      <div>
+                        <button type="button" onClick={() => toggleEntryDetails(index)} className="inline-flex h-7 items-center gap-1 text-xs text-[#145369] dark:text-[#67c6df]">
+                          {expandedEntries.includes(index) ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                          {expandedEntries.includes(index) ? "收起高级字段" : "单据、数量、外币与辅助核算"}
+                        </button>
+                        {expandedEntries.includes(index) && <div className="mt-2">{renderAdvancedEntryFields(entry, index)}</div>}
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {/* Balance Status + Compact Metadata Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-5 py-2.5 text-xs dark:border-[#26303d]">
+                <div className="flex flex-wrap items-center gap-4">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    借方 <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">{currency(totals.debit)}</strong>
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    贷方 <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">{currency(totals.credit)}</strong>
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    差额 <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">{currency(totals.difference)}</strong>
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                      totals.invalid
+                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                        : totals.balanced
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                    }`}
+                  >
+                    {totals.invalid ? "金额算式有误" : totals.balanced ? "借贷平衡" : "待补平"}
+                  </span>
+                  <span className="sr-only">
+                    金额大写：{totals.invalid ? "金额算式有误" : totals.balanced ? toChineseCurrencyUppercase(totals.debit) : "待借贷平衡后显示"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  制单：{loadedVoucher ? loadedVoucher.created_by || "未记录" : "当前操作员"} · 快捷键：= 补平 · Space 换向 · ~ 红字
+                </div>
+              </div>
+
+              {/* Secondary Collapsible Sections (Below the Sheet) */}
+              <div className="divide-y divide-slate-200 border-t border-slate-200 bg-slate-50/50 dark:divide-[#26303d] dark:border-[#26303d] dark:bg-[#19212b]/40">
+                <details className="px-5 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">补充信息（来源参考号、总摘要与制单记录）</summary>
+                  <div className="grid gap-3 py-3 sm:grid-cols-2">
+                    <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
+                      来源参考号
+                      <input
+                        value={draft.referenceNumber}
+                        onChange={(event) => setDraft({ ...draft, referenceNumber: event.target.value })}
+                        placeholder="发票、流水或业务单据编号"
+                        className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                      />
+                    </label>
+                    <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
+                      摘要
+                      <input
+                        list="voucher-summary-suggestions"
+                        value={draft.summary}
+                        onChange={(event) => setDraft({ ...draft, summary: event.target.value })}
+                        placeholder="概括本次经济业务"
+                        className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                      />
+                    </label>
+                  </div>
+                  <dl className="grid gap-2 border-t border-slate-200/80 py-2.5 text-[11px] text-slate-500 dark:border-[#26303d] dark:text-slate-400 sm:grid-cols-2 lg:grid-cols-4">
+                    <div><dt>制单人</dt><dd className="mt-0.5 text-slate-800 dark:text-slate-200">{loadedVoucher ? loadedVoucher.created_by || "未记录" : "当前操作员"}</dd></div>
+                    <div><dt>制单时间</dt><dd className="mt-0.5 text-slate-800 dark:text-slate-200">{loadedVoucher ? formatAuditTime(loadedVoucher.created_at) : "保存凭证后生成"}</dd></div>
+                    <div><dt>最后修改</dt><dd className="mt-0.5 text-slate-800 dark:text-slate-200">{loadedVoucher ? `${loadedVoucher.modified_by || "未记录"} · ${formatAuditTime(loadedVoucher.modified_at)}` : "保存凭证后生成"}</dd></div>
+                    <div><dt>审核信息</dt><dd className="mt-0.5 text-slate-800 dark:text-slate-200">{loadedVoucher ? `${loadedVoucher.approved_by || "未审核"} · ${formatAuditTime(loadedVoucher.approved_at)}` : "未审核"}</dd></div>
+                  </dl>
+                </details>
+
+                {loadedVoucher && (
+                  <VoucherElectronicAttachments
+                    companyId={selectedCompanyId || ''}
+                    period={periodLabel}
+                    voucherId={loadedVoucher.id}
+                    copySources={location.state?.attachmentCopySources || []}
+                  />
+                )}
+
+                <details className="px-5 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                    待归档电子附件（{pendingAttachments.length}）
+                  </summary>
+                  <div className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <Paperclip className="h-3.5 w-3.5 text-[#145369] dark:text-[#67c6df]" />
+                      <span>电子附件保存至本机附件库并关联当前凭证。</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => attachmentInputRef.current?.click()}
+                      className="inline-flex h-7 self-start items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 sm:self-auto"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      选择本机文件
+                    </button>
+                    <input
+                      ref={attachmentInputRef}
+                      type="file"
+                      multiple
+                      accept=".pdf,.ofd,.jpg,.jpeg,.png,.xls,.xlsx,.csv,.zip"
+                      className="hidden"
+                      onChange={stageAttachments}
+                    />
+                  </div>
+                  {pendingAttachments.length > 0 && (
+                    <div className="mt-2 grid gap-2 pb-2 sm:grid-cols-2 xl:grid-cols-3">
+                      {pendingAttachments.map((file, index) => (
+                        <div key={`${file.name}-${file.size}-${file.lastModified}`} className="flex min-w-0 items-start justify-between gap-2 rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-amber-950/20">
+                          <div className="min-w-0">
+                            <p className="truncate font-medium" title={file.name}>{file.name}</p>
+                            <p className="mt-0.5 text-amber-700 dark:text-amber-300">{formatLocalFileSize(file.size)} · 待保存</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPendingAttachments((current) => current.filter((_, fileIndex) => fileIndex !== index))}
+                            className="shrink-0 text-rose-600 hover:text-rose-700 dark:text-rose-300"
+                            title="移除待保存附件"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </details>
+
+                <details className="px-5 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
+                    业务标签（已选 {selectedTagIds.length}）
+                  </summary>
+                  <div className="py-2">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <Tag className="h-3.5 w-3.5 text-[#145369] dark:text-[#67c6df]" />
+                        业务标签（可选）
+                      </span>
+                      <button type="button" onClick={() => navigate("/settings/tags")} className="text-xs text-[#145369] hover:underline dark:text-[#67c6df]">
+                        前往标签档案
+                      </button>
+                    </div>
+                    {selectableVoucherTags.length > 0 ? (
+                      <div className="mt-2 flex min-w-0 flex-wrap gap-1.5">
+                        {selectableVoucherTags.map((tag) => {
+                          const selected = selectedTagIds.includes(tag.id);
+                          return (
+                            <button
+                              key={tag.id}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => {
+                                setDirty(true);
+                                setSelectedTagIds((current) => toggleVoucherTagId(current, tag.id));
+                              }}
+                              className={`inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-md border px-2.5 text-xs ${tagColorClassName(tag.color_name, selected)}`}
+                            >
+                              <span className="truncate">{tag.name}</span>
+                              {tag.is_enabled !== 1 && <span className="shrink-0 opacity-70">已停用</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">当前账套暂无可用的凭证标签。</p>
+                    )}
+                  </div>
+                </details>
+              </div>
+
+              <footer className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-5 py-3 dark:border-[#26303d] dark:bg-[#141b23]">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {loadedVoucher
+                    ? `最后修改：${loadedVoucher.modified_by || "未修改"} · 审核：${loadedVoucher.approved_by || "未审核"}`
+                    : "草稿保存后可在凭证清单审核"}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate("/vouchers")}
+                    className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    value="save-and-new"
+                    disabled={saving || !totals.balanced || Boolean(businessTagReadError || auxiliaryReadError || currencyReadError)}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-[#145369] bg-white px-3 text-xs font-medium text-[#145369] hover:bg-[#e9f3f6]/60 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#67c6df] dark:bg-[#141b23] dark:text-[#67c6df] dark:hover:bg-[#132b36]"
+                  >
+                    <FilePlus2 className="h-3.5 w-3.5" />
+                    保存并新增
+                  </button>
+                  <button
+                    type="submit"
+                    value="save-and-close"
+                    disabled={saving || !totals.balanced || Boolean(businessTagReadError || auxiliaryReadError || currencyReadError)}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    保存并关闭
+                  </button>
+                  <button
+                    type="submit"
+                    value="save"
+                    disabled={saving || !totals.balanced || Boolean(businessTagReadError || auxiliaryReadError || currencyReadError)}
+                    className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3.5 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {saving ? "保存中" : mode === "edit" ? "保存修改" : "保存草稿"}
+                  </button>
+                </div>
+              </footer>
+            </fieldset>
           </form>
         )}
       </section>
+      {(showShortcuts || showCalculator) && <>
+        <div className="fixed inset-0 z-40" onClick={() => { setShowShortcuts(false); setShowCalculator(false); }} />
+        <section role="dialog" aria-label={showShortcuts ? '键盘快捷操作' : '金额计算器'} className="animate-fade-in fixed right-5 top-28 z-50 max-h-[calc(100vh-9rem)] w-[min(360px,calc(100vw-2.5rem))] overflow-auto rounded-lg border border-slate-200 bg-white p-4 shadow-elevated dark:border-[#344254] dark:bg-[#1a232e]">
+          <header className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">{showShortcuts ? '键盘快捷操作' : '金额计算器'}</h2><button type="button" aria-label="关闭工具" onClick={() => { setShowShortcuts(false); setShowCalculator(false); }} className="h-7 rounded px-2 text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-[#222c3a]">关闭</button></header>
+          {showShortcuts ? <dl className="text-xs">{[
+            ['跳至下一格', 'Tab / Enter'], ['返回上一格', 'Shift + Tab'], ['切换科目选项', '↑ / ↓'], ['新增科目', 'F10'], ['补平当前金额', '='], ['借贷方向对调', '空格'], ['金额取反（红字）', '~'], ['复制首行摘要', '// 或 、、'], ['复制上一行摘要', '.. 或 。。'], ['选择凭证模板', 'Ctrl + Q'], ['保存草稿', 'Ctrl / ⌘ + S'], ['保存并新增', 'Ctrl / ⌘ + Shift + S / F12'],
+          ].map(([label, key]) => <div key={label} className="flex items-center justify-between gap-3 border-b border-slate-100 py-2 last:border-0 dark:border-[#26303d]"><dt>{label}</dt><dd className="text-right font-mono text-slate-600 dark:text-slate-300">{key}</dd></div>)}</dl>
+          : <div><input autoFocus aria-label="计算算式" value={calculatorExpression} onChange={event => setCalculatorExpression(event.target.value)} className="h-9 w-full rounded-md border border-slate-300 bg-transparent px-3 font-mono text-sm dark:border-[#344254]" /><output className="mt-3 block break-all text-right font-mono text-lg tabular-nums">{(() => { try { return evaluateVoucherAmount(calculatorExpression) || '0.00'; } catch { return '算式未完成'; } })()}</output></div>}
+        </section>
+      </>}
     </main>
   );
 }
 
 export function VoucherCreateWorkspace() {
-  return <VoucherEntryWorkspace mode="create" />;
+  return <ScopedVoucherEntryWorkspace mode="create" />;
 }
 export function VoucherEditWorkspace() {
-  return <VoucherEntryWorkspace mode="edit" />;
+  return <ScopedVoucherEntryWorkspace mode="edit" />;
+}
+
+function ScopedVoucherEntryWorkspace({ mode }: { mode: 'create' | 'edit' }) {
+  const location = useLocation();
+  const companyId = useCompanyStore(state => state.selectedCompanyId);
+  const periodId = usePeriodStore(state => state.currentPeriodId);
+  const userId = useAuthStore(state => state.user?.id);
+  const key = workspaceKey(workspaceScope(userId, companyId, periodId), workspacePath(location.pathname, location.search));
+  return <VoucherEntryWorkspace key={key} mode={mode} />;
 }

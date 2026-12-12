@@ -78,11 +78,8 @@ const ROLE_PERMISSIONS: Record<string, Record<string, Action[]>> = {
   },
 }
 
-export function usePermission() {
-  const { user } = useAuthStore()
-  const role = user?.role || 'viewer'
-
-  const hasPermission = (resource: Resource, action: Action): boolean => {
+export function userHasPermission(user: {role:string;permissions:Array<{resource:string;action:string}>}|null, resource: Resource, action: Action): boolean {
+    const role=user?.role||'viewer'
     const permissions = ROLE_PERMISSIONS[role]
     if (permissions) {
       const actions = permissions[resource]
@@ -91,7 +88,12 @@ export function usePermission() {
     return Boolean(user?.permissions.some(
       (permission) => permission.resource === resource && permission.action === action,
     ))
-  }
+}
+
+export function usePermission() {
+  const { user } = useAuthStore()
+  const role = user?.role || 'viewer'
+  const hasPermission = (resource: Resource, action: Action) => userHasPermission(user,resource,action)
 
   const canView = (resource: Resource): boolean => hasPermission(resource, 'view')
   const canCreate = (resource: Resource): boolean => hasPermission(resource, 'create')

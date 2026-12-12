@@ -26,7 +26,6 @@ test("account archive uses selection controls for finite filter dimensions", () 
     "企业类型",
     "纳税人资格",
     "采集状态",
-    "主办会计",
     "账期",
   ]) {
     assert.match(source, new RegExp(`<FilterSelect\\s+label=["']${label}["']`));

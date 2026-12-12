@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { invoke } from '../lib/tauri'
+import { validateAccountSubjects } from '../lib/companyAccountMapping.js'
 
 export interface AccountCode {
   code: string
@@ -20,6 +21,8 @@ interface AccountCodeState {
   accounts: AccountCode[]
   isLoading: boolean
   error: string | null
+  readCompanyId: string | null
+  readError: string | null
 
   fetchAccounts: (companyId: string) => Promise<void>
   fetchAccountsByType: (accountType: string, companyId: string) => Promise<AccountCode[]>
@@ -57,25 +60,30 @@ interface AccountCodeState {
       has_quantity?: number
       default_unit?: string
       has_auxiliary?: number
+      expected_account: AccountCode
     },
   ) => Promise<AccountCode>
 
-  toggleAccount: (code: string, companyId: string) => Promise<AccountCode>
-  deleteAccount: (code: string, companyId: string) => Promise<void>
+  toggleAccount: (code: string, companyId: string, expectedAccount: AccountCode) => Promise<AccountCode>
+  deleteAccount: (code: string, companyId: string, expectedAccount: AccountCode) => Promise<void>
 }
 
+let readSequence=0
 export const useAccountStore = create<AccountCodeState>((set, get) => ({
   accounts: [],
   isLoading: false,
   error: null,
+  readCompanyId: null,
+  readError: null,
 
   fetchAccounts: async (companyId) => {
-    set({ isLoading: true, error: null })
+    const request=++readSequence
+    set({ accounts:[], isLoading: true, error: null, readCompanyId:companyId,readError:null })
     try {
-      const result = await invoke<AccountCode[]>('get_account_codes', { companyId })
-      set({ accounts: result, isLoading: false })
+      const result = validateAccountSubjects(await invoke<AccountCode[]>('get_account_codes', { companyId }),companyId)
+      if(request===readSequence)set({ accounts: result, isLoading: false })
     } catch (error) {
-      set({ error: String(error), isLoading: false })
+      if(request===readSequence)set({ accounts:[], error: String(error), readError:String(error), isLoading: false })
     }
   },
 
@@ -121,66 +129,52 @@ export const useAccountStore = create<AccountCodeState>((set, get) => ({
   },
 
   createAccount: async (input) => {
-    set({ isLoading: true, error: null })
+    const request=readSequence
     try {
       const result = await invoke<AccountCode>('create_account_code', { input })
-      set((state) => ({
-        accounts: [...state.accounts, result].sort((a, b) =>
-          a.code.localeCompare(b.code),
-        ),
-        isLoading: false,
-      }))
+      if(request===readSequence&&get().readCompanyId===input.company_id)await get().fetchAccounts(input.company_id)
       return result
     } catch (error) {
-      set({ error: String(error), isLoading: false })
+      if(request===readSequence&&get().readCompanyId===input.company_id)set({ error: String(error) })
       throw error
     }
   },
 
   updateAccount: async (code, companyId, input) => {
-    set({ isLoading: true, error: null })
+    const request=readSequence
     try {
       const result = await invoke<AccountCode>('update_account_code', {
         code,
         companyId,
         input,
       })
-      set((state) => ({
-        accounts: state.accounts.map((a) =>
-          a.code === code ? result : a,
-        ),
-        isLoading: false,
-      }))
+      if(request===readSequence&&get().readCompanyId===companyId)await get().fetchAccounts(companyId)
       return result
     } catch (error) {
-      set({ error: String(error), isLoading: false })
+      if(request===readSequence&&get().readCompanyId===companyId)set({ error: String(error) })
       throw error
     }
   },
 
-  toggleAccount: async (code, companyId) => {
+  toggleAccount: async (code, companyId, expectedAccount) => {
+    const request=readSequence
     try {
-      const result = await invoke<AccountCode>('toggle_account_code', { code, companyId })
-      set((state) => ({
-        accounts: state.accounts.map((a) =>
-          a.code === code ? result : a,
-        ),
-      }))
+      const result = await invoke<AccountCode>('toggle_account_code', { code, companyId, expectedAccount, isEnabled:expectedAccount.is_enabled===1?0:1 })
+      if(request===readSequence&&get().readCompanyId===companyId)await get().fetchAccounts(companyId)
       return result
     } catch (error) {
-      set({ error: String(error) })
+      if(request===readSequence&&get().readCompanyId===companyId)set({ error: String(error) })
       throw error
     }
   },
 
-  deleteAccount: async (code, companyId) => {
+  deleteAccount: async (code, companyId, expectedAccount) => {
+    const request=readSequence
     try {
-      await invoke('delete_account_code', { code, companyId })
-      set((state) => ({
-        accounts: state.accounts.filter((a) => a.code !== code),
-      }))
+      await invoke('delete_account_code', { code, companyId, expectedAccount })
+      if(request===readSequence&&get().readCompanyId===companyId)await get().fetchAccounts(companyId)
     } catch (error) {
-      set({ error: String(error) })
+      if(request===readSequence&&get().readCompanyId===companyId)set({ error: String(error) })
       throw error
     }
   },

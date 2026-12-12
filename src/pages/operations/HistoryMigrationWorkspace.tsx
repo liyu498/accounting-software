@@ -119,7 +119,7 @@ function balance(debit: number, credit: number) {
 }
 
 function panelClassName() {
-  return "border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]";
+  return "border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#141b23]";
 }
 
 function EmptyState({ message }: { message: string }) {
@@ -153,7 +153,7 @@ function Metric({
   tone: MetricTone;
 }) {
   const colors = {
-    sky: "text-sky-700 dark:text-sky-300",
+    sky: "text-sky-700 dark:text-[#67c6df]",
     emerald: "text-emerald-700 dark:text-emerald-300",
     amber: "text-amber-600 dark:text-amber-400",
     rose: "text-rose-600 dark:text-rose-400",
@@ -557,12 +557,12 @@ function HistoryMigrationWorkspace({ view }: { view: HistoryView }) {
         ? "请选择科目后查看历史明细账。"
         : "当前范围没有可供核对的历史记录。";
   return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
       <section data-operational-export-root className={panelClassName()}>
         <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <FileSpreadsheet className="h-4 w-4 text-[#145369] dark:text-sky-400" />
               <h1 className="text-base font-semibold">{definition.title}</h1>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -570,7 +570,7 @@ function HistoryMigrationWorkspace({ view }: { view: HistoryView }) {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
+            <OperationalExportActions sourceResource="ledger"
               title={`${definition.title}清单`}
               companyName={company?.name}
               periodLabel={periodLabel}

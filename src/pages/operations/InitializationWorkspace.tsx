@@ -8,6 +8,8 @@ import {
   Landmark,
   Loader2,
   Plus,
+  Pencil,
+  Trash2,
   RefreshCw,
   Send,
   Settings2,
@@ -16,12 +18,18 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { ForeignOpeningWorkspace } from "./ForeignOpeningWorkspace";
 import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
+import { AccountingReportExportActions } from "../../components/operations/AccountingReportExportActions";
+import { LedgerAmount } from "../../components/operations/LedgerAnalysisTables";
 import { OperationalPagination } from "../../components/operations/OperationalPagination";
+import { AuxiliaryOpeningEditor } from "../../components/operations/AuxiliaryOpeningEditor";
+import { VoucherAccountCombobox } from "../../components/operations/VoucherAccountCombobox";
 import {
   automationApi,
   type TaxCalendarDay,
@@ -30,28 +38,30 @@ import {
 } from "../../lib/api";
 import {
   buildBrowserInitialBalanceFinalization,
-  hasBrowserInitialBalanceFinalization,
 } from "../../lib/browserInitialBalanceWorkflow.js";
 import {
   loadBrowserPreviewOpenPeriod,
   previewPeriodLabel,
 } from "../../lib/browserPreviewPeriod";
-import { isTauri } from "../../lib/tauri";
+import { invoke, isTauri } from "../../lib/tauri";
+import { initialBalanceProblem, initialBalanceTotals, initialBalanceExport } from "../../lib/initialBalancePresentation";
+import { assertForeignOpeningPreviewReconciled, readForeignOpeningPreview } from "../../lib/currencyOpeningWorkflow.js";
+import { ForeignOpeningDimensionsWorkspace } from './ForeignOpeningDimensionsWorkspace';
 import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { useAccountStore, type AccountCode } from "../../stores/accountStore";
+import type { AccountCode } from "../../stores/accountStore";
 import { useCompanyStore } from "../../stores/companyStore";
 import {
   usePeriodStore,
-  type TrialBalanceItem,
+  type InitialBalanceRow,
+  type InitialBalanceContext,
 } from "../../stores/periodStore";
 
-type BalanceScope = "all" | "debit" | "credit" | "dual";
+type BalanceScope = "all" | "debit" | "credit" | "invalid";
 type InitialBalanceDraft = {
   accountCode: string;
   accountName: string;
   openingDebit: string;
   openingCredit: string;
-  sourceNote: string;
 };
 type BrowserInitialBalance = {
   companyId: string;
@@ -117,14 +127,13 @@ const balanceScopes: Array<{ id: BalanceScope; label: string }> = [
   { id: "all", label: "全部科目" },
   { id: "debit", label: "有借方余额" },
   { id: "credit", label: "有贷方余额" },
-  { id: "dual", label: "借贷同时有余额" },
+  { id: "invalid", label: "异常资料" },
 ];
 const emptyBalanceDraft: InitialBalanceDraft = {
   accountCode: "",
   accountName: "",
   openingDebit: "",
   openingCredit: "",
-  sourceNote: "",
 };
 const emptyTaxTaskDraft: TaxTaskDraft = {
   taxType: "增值税及附加",
@@ -239,23 +248,6 @@ function saveBrowserInitialBalanceFinalizations(
   );
 }
 
-function balanceDirection(row: TrialBalanceItem) {
-  if (row.opening_debit > 0 && row.opening_credit > 0) return "借贷同时有余额";
-  if (row.opening_debit > 0) return "借方余额";
-  if (row.opening_credit > 0) return "贷方余额";
-  return "零余额";
-}
-
-function balanceDirectionClass(value: string) {
-  if (value === "借方余额")
-    return "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-300";
-  if (value === "贷方余额")
-    return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300";
-  if (value === "借贷同时有余额")
-    return "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300";
-  return "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300";
-}
-
 function statusClass(status: string) {
   if (status === "校验通过" || status === "已确认")
     return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300";
@@ -265,7 +257,7 @@ function statusClass(status: string) {
 }
 
 function panelClassName() {
-  return "border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]";
+  return "border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#141b23]";
 }
 
 function EmptyState({ message }: { message: string }) {
@@ -356,73 +348,60 @@ function BalanceEditor({
 }) {
   return (
     <form
+      aria-label="财务期初录入"
       onSubmit={onSubmit}
-      className="grid gap-3 border-b border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#0d1423] lg:grid-cols-6"
+      className="border-b border-slate-200 p-3 dark:border-[#2e3a4a]"
     >
-      <label className="text-xs text-slate-600 dark:text-slate-300 lg:col-span-2">
+      <fieldset disabled={saving} className="grid min-w-0 gap-3 sm:grid-cols-4">
+      <label className="min-w-0 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
         会计科目
-        <select
+        <VoucherAccountCombobox compact
+          label="期初余额科目"
           value={draft.accountCode}
-          onChange={(event) => {
+          options={accounts}
+          onChange={(code) => {
             const account = accounts.find(
-              (item) => item.code === event.target.value,
+              (item) => item.code === code,
             );
             onChange({
               ...draft,
-              accountCode: event.target.value,
+              accountCode: code,
               accountName: account?.name || draft.accountName,
             });
           }}
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-        >
-          <option value="">选择已启用科目</option>
-          {accounts.map((account) => (
-            <option key={account.code} value={account.code}>
-              {account.code} · {account.name}
-            </option>
-          ))}
-        </select>
+        />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300">
         借方期初
         <input
+          type="number" min="0" step="0.01" aria-label="财务借方期初"
           value={draft.openingDebit}
           onChange={(event) =>
             onChange({ ...draft, openingDebit: event.target.value })
           }
           inputMode="decimal"
           placeholder="0.00"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300">
         贷方期初
         <input
+          type="number" min="0" step="0.01" aria-label="财务贷方期初"
           value={draft.openingCredit}
           onChange={(event) =>
             onChange({ ...draft, openingCredit: event.target.value })
           }
           inputMode="decimal"
           placeholder="0.00"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
-      <label className="text-xs text-slate-600 dark:text-slate-300 lg:col-span-2">
-        来源说明
-        <input
-          value={draft.sourceNote}
-          onChange={(event) =>
-            onChange({ ...draft, sourceNote: event.target.value })
-          }
-          placeholder="例如：上年结转试算表"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
-        />
-      </label>
-      <div className="flex items-end gap-2 lg:col-span-6">
+      <div className="flex items-end gap-2 sm:col-span-4">
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:cursor-not-allowed disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+          className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}保存期初
         </button>
@@ -434,531 +413,228 @@ function BalanceEditor({
           取消
         </button>
       </div>
+      </fieldset>
     </form>
   );
 }
 
 export function InitialBalanceWorkspace() {
-  const { companyId, companyName, periodId, periodLabel, currentPeriod } =
-    useInitializationScope();
-  const accounts = useAccountStore((state) => state.accounts);
-  const fetchAccounts = useAccountStore((state) => state.fetchAccounts);
-  const fetchTrialBalance = usePeriodStore((state) => state.fetchTrialBalance);
-  const saveInitialBalance = usePeriodStore(
-    (state) => state.saveInitialBalance,
-  );
-  const validateInitialBalances = usePeriodStore(
-    (state) => state.validateInitialBalances,
-  );
-  const finalizeInitialBalances = usePeriodStore(
-    (state) => state.finalizeInitialBalances,
-  );
-  const [rows, setRows] = useState<TrialBalanceItem[]>([]);
+  const [params] = useSearchParams();
+  return params.get("view") === "foreign" ? <ForeignOpeningWorkspace /> : params.get("view") === "foreign-dimensions" ? <ForeignOpeningDimensionsWorkspace /> : <FinancialInitialBalanceWorkspace />;
+}
+
+function FinancialInitialBalanceWorkspace() {
+  const { companyId, companyName, periodId, periodLabel, currentPeriod } = useInitializationScope();
+  const company = useCompanyStore(state => state.companies.find(item => item.id === state.selectedCompanyId));
+  const getInitialBalances = usePeriodStore(state => state.getInitialBalances);
+  const saveInitialBalance = usePeriodStore(state => state.saveInitialBalance);
+  const deleteInitialBalance = usePeriodStore(state => state.deleteInitialBalance);
+  const validateInitialBalances = usePeriodStore(state => state.validateInitialBalances);
+  const finalizeInitialBalances = usePeriodStore(state => state.finalizeInitialBalances);
+  const [context, setContext] = useState<InitialBalanceContext | null>(null);
+  const [accounts, setAccounts] = useState<AccountCode[]>([]);
   const [scope, setScope] = useState<BalanceScope>("all");
   const [keyword, setKeyword] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [finalized, setFinalized] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState("");
   const [showEditor, setShowEditor] = useState(false);
   const [draft, setDraft] = useState<InitialBalanceDraft>(emptyBalanceDraft);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const request = useRef(0);
+  const scopeKey = String(companyId) + "|" + String(periodId);
+  const currentScope = useRef(scopeKey);
+  currentScope.current = scopeKey;
+  const openingLabel = company?.enable_year && company?.enable_month
+    ? String(company.enable_year) + "-" + String(company.enable_month).padStart(2, "0")
+    : periodLabel;
 
   const refresh = useCallback(async () => {
-    if (!companyId || !periodId || !periodLabel) {
-      setRows([]);
-      setFinalized(false);
-      setLoading(false);
-      return;
-    }
+    const version = ++request.current;
+    setContext(null);
+    setAccounts([]);
+    if (!companyId || !periodId || !periodLabel) { setLoading(false); return false; }
     setLoading(true);
-    if (!isTauri) {
-      const previewRows = loadBrowserInitialBalances()
-        .filter(
-          (row) => row.companyId === companyId && row.period === periodLabel,
-        )
-        .map((row) => ({
-          account_code: row.accountCode,
-          account_name: row.accountName,
-          account_type: "预览科目",
-          account_level: 1,
-          is_detail: true,
-          opening_debit: row.openingDebit,
-          opening_credit: row.openingCredit,
-          period_debit: 0,
-          period_credit: 0,
-          cumulative_debit: 0,
-          cumulative_credit: 0,
-          closing_debit: row.openingDebit,
-          closing_credit: row.openingCredit,
-        }));
-      setRows(previewRows);
-      setFinalized(
-        hasBrowserInitialBalanceFinalization(
-          loadBrowserInitialBalanceFinalizations(),
-          companyId,
-          periodLabel,
-        ),
-      );
-      setLoading(false);
-      return;
-    }
     try {
-      const result = await fetchTrialBalance(periodId);
-      setRows(result.items);
-      setNotice(null);
+      const options = await invoke<AccountCode[]>("get_account_codes", { companyId });
+      let data: InitialBalanceContext;
+      if (isTauri) {
+        data = await getInitialBalances(periodId, companyId);
+      } else {
+        const records = loadBrowserInitialBalances().filter(row => row.companyId === companyId && row.period === periodLabel);
+        const finalization = loadBrowserInitialBalanceFinalizations().find(row => row.companyId === companyId && row.period === periodLabel);
+        data = {
+          rows: records.map(row => {
+            const account = options.find(item => item.code === row.accountCode);
+            return { account_code: row.accountCode, account_name: account?.name || row.accountName,
+              account_type: account?.account_type || "", account_level: account?.level || 1,
+              is_detail: account?.is_detail === 1, is_enabled: account?.is_enabled === 1,
+              opening_debit: row.openingDebit, opening_credit: row.openingCredit, updated_at: row.updatedAt };
+          }),
+          finalized_at: finalization?.finalizedAt || null, finalized_by: finalization?.finalizedBy || null,
+          period_status: currentPeriod?.status || "open", opening_period_id: openingLabel === periodLabel ? periodId : "",
+          opening_period_label: openingLabel,
+        };
+      }
+      if (version !== request.current) return false;
+      setContext(data); setAccounts(options); return true;
     } catch (error) {
-      setRows([]);
-      setNotice(`读取期初余额失败：${String(error)}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [companyId, fetchTrialBalance, periodId, periodLabel]);
+      if (version === request.current) setNotice("读取期初资料失败：" + String(error));
+      return false;
+    } finally { if (version === request.current) setLoading(false); }
+  }, [companyId, periodId, periodLabel, getInitialBalances, openingLabel, currentPeriod?.status]);
 
   useEffect(() => {
-    if (companyId && isTauri) void fetchAccounts(companyId);
-  }, [companyId, fetchAccounts]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  useEffect(() => {
-    if (isTauri)
-      setFinalized(Boolean(currentPeriod?.initial_balances_finalized_at));
-  }, [companyId, currentPeriod?.initial_balances_finalized_at, periodId]);
-
-  const enabledAccounts = useMemo(
-    () =>
-      accounts.filter(
-        (account) => account.is_enabled === 1 && account.is_detail === 1,
-      ),
-    [accounts],
-  );
-  const visibleRows = useMemo(() => {
-    const query = keyword.trim().toLowerCase();
-    return rows.filter((row) => {
-      const matchesScope =
-        scope === "all" ||
-        (scope === "debit" && row.opening_debit > 0) ||
-        (scope === "credit" && row.opening_credit > 0) ||
-        (scope === "dual" && row.opening_debit > 0 && row.opening_credit > 0);
-      return (
-        matchesScope &&
-        (!query ||
-          `${row.account_code} ${row.account_name} ${row.account_type}`
-            .toLowerCase()
-            .includes(query))
-      );
-    });
-  }, [keyword, rows, scope]);
-  const balancePage = useMemo(
-    () => paginateOperationalRows(visibleRows, page, pageSize),
-    [page, pageSize, visibleRows],
-  );
-  const exportHeaders = [
-    "科目编码",
-    "科目名称",
-    "科目类型",
-    "借方期初",
-    "贷方期初",
-    "余额方向",
-  ];
-  const exportRows = useMemo(
-    () =>
-      visibleRows.map((row) => [
-        row.account_code,
-        row.account_name,
-        row.account_type,
-        currency(row.opening_debit),
-        currency(row.opening_credit),
-        balanceDirection(row),
-      ]),
-    [visibleRows],
-  );
-  const metrics = useMemo(
-    () => ({
-      debit: rows.reduce((sum, row) => sum + row.opening_debit, 0),
-      credit: rows.reduce((sum, row) => sum + row.opening_credit, 0),
-      difference: Math.abs(
-        rows.reduce(
-          (sum, row) => sum + row.opening_debit - row.opening_credit,
-          0,
-        ),
-      ),
-    }),
-    [rows],
-  );
-
-  const openEditor = () => {
-    if (finalized) {
-      setNotice("当前账期期初余额已确认，不能继续登记或修改。");
-      return;
-    }
-    setDraft(emptyBalanceDraft);
-    setShowEditor(true);
+    setShowEditor(false); setDraft(emptyBalanceDraft); setBusy(""); setNotice(""); setPage(1);
+  }, [scopeKey]);
+  useEffect(() => { void refresh(); return () => { request.current += 1; }; }, [refresh]);
+  const rows = useMemo(() => context?.rows || [], [context]);
+  const finalized = Boolean(context?.finalized_at);
+  const canEdit = Boolean(context && context.period_status === "open" && !finalized && context.opening_period_id === periodId);
+  const enabledAccounts = accounts.filter(account => account.is_enabled === 1 && account.is_detail === 1);
+  const metrics = initialBalanceTotals(rows);
+  const problems = rows.filter(row => initialBalanceProblem(row));
+  const visibleRows = rows.filter(row => {
+    const matches = scope === "all" || (scope === "debit" && row.opening_debit > 0)
+      || (scope === "credit" && row.opening_credit > 0) || (scope === "invalid" && Boolean(initialBalanceProblem(row)));
+    return matches && (row.account_code + " " + row.account_name).toLocaleLowerCase().includes(keyword.trim().toLocaleLowerCase());
+  });
+  const balancePage = paginateOperationalRows(visibleRows, page, pageSize);
+  const exported = initialBalanceExport(visibleRows);
+  const filteredTotals = initialBalanceTotals(visibleRows);
+  const amount = (value: number) => <LedgerAmount value={value} />;
+  const openEditor = (row?: InitialBalanceRow) => {
+    if (!canEdit || busy) return;
+    setDraft(row ? { accountCode: row.account_code, accountName: row.account_name,
+      openingDebit: String(row.opening_debit), openingCredit: String(row.opening_credit) } : emptyBalanceDraft);
+    setShowEditor(true); setNotice("");
+  };
+  const runChange = async (action: string, task: () => Promise<void>, success: string) => {
+    if (!canEdit || busy) return;
+    const target = scopeKey;
+    setBusy(action); setNotice("");
+    try {
+      await task();
+      if (target !== currentScope.current) return;
+      setShowEditor(false);
+      if (await refresh()) setNotice(success);
+    } catch (error) {
+      if (target === currentScope.current) setNotice(error instanceof DOMException && error.name === "AbortError" ? error.message : action + "失败：" + String(error));
+    } finally { if (target === currentScope.current) setBusy(""); }
   };
   const saveBalance = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!companyId || !periodId || !periodLabel)
-      return setNotice("请先在顶部选择账套和账期。");
-    if (finalized)
-      return setNotice("当前账期期初余额已确认，不能继续登记或修改。");
-    const openingDebit = numericValue(draft.openingDebit);
-    const openingCredit = numericValue(draft.openingCredit);
-    const selectedAccount = enabledAccounts.find(
-      (account) => account.code === draft.accountCode,
-    );
-    if (
-      !selectedAccount ||
-      !Number.isFinite(openingDebit) ||
-      !Number.isFinite(openingCredit) ||
-      openingDebit < 0 ||
-      openingCredit < 0 ||
-      (openingDebit > 0 && openingCredit > 0)
-    )
-      return setNotice(
-        "请选择已启用科目，并填写一项非负的借方或贷方期初余额。",
-      );
-    setSaving(true);
-    try {
-      if (!isTauri) {
+    if (!companyId || !periodId || !canEdit) return;
+    const selected = enabledAccounts.find(account => account.code === draft.accountCode);
+    if (!selected) { setNotice("请从目录中选择当前账套的已启用末级科目。"); return; }
+    const openingDebit = numericValue(draft.openingDebit), openingCredit = numericValue(draft.openingCredit);
+    const problem = initialBalanceProblem({ account_code: selected.code, account_name: selected.name,
+      is_detail: true, is_enabled: true, opening_debit: openingDebit, opening_credit: openingCredit });
+    if (problem) { setNotice(problem); return; }
+    await runChange("保存期初", async () => {
+      if (isTauri) await saveInitialBalance({ period_id: periodId, account_code: selected.code, opening_debit: openingDebit, opening_credit: openingCredit }, companyId);
+      else {
         const records = loadBrowserInitialBalances();
-        const next: BrowserInitialBalance = {
-          companyId,
-          period: periodLabel,
-          accountCode: selectedAccount.code,
-          accountName: selectedAccount.name,
-          openingDebit,
-          openingCredit,
-          sourceNote: draft.sourceNote.trim(),
-          updatedAt: new Date().toISOString(),
-        };
-        saveBrowserInitialBalances([
-          ...records.filter(
-            (row) =>
-              !(
-                row.companyId === companyId &&
-                row.period === periodLabel &&
-                row.accountCode === selectedAccount.code
-              ),
-          ),
-          next,
-        ]);
-      } else {
-        await saveInitialBalance({
-          period_id: periodId,
-          account_code: selectedAccount.code,
-          opening_debit: openingDebit,
-          opening_credit: openingCredit,
-        });
+        const existing = records.find(row => row.companyId === companyId && row.period === periodLabel && row.accountCode === selected.code);
+        saveBrowserInitialBalances([...records.filter(row => !(row.companyId === companyId && row.period === periodLabel && row.accountCode === selected.code)),
+          { companyId, period: periodLabel, accountCode: selected.code, accountName: selected.name,
+            openingDebit, openingCredit, sourceNote: existing?.sourceNote || "", updatedAt: new Date().toISOString() }]);
       }
-      setShowEditor(false);
-      setNotice("期初余额已保存，尚未生成凭证或执行关账。");
-      await refresh();
-    } catch (error) {
-      setNotice(`保存期初余额失败：${String(error)}`);
-    } finally {
-      setSaving(false);
-    }
+    }, "期初草稿已保存。尚未确认建账。");
   };
   const validate = async () => {
-    if (!periodId) return;
-    if (!isTauri) {
-      setNotice(
-        metrics.difference < 0.005
-          ? "浏览器预览试算平衡通过。"
-          : `浏览器预览借贷差额为 ${currency(metrics.difference)}。`,
-      );
-      return;
-    }
-    const result = await validateInitialBalances(periodId);
-    setNotice(result.message);
+    if (!companyId || !periodId || !context || busy) return;
+    const target = scopeKey;
+    setBusy("试算");
+    try {
+      if (!isTauri) assertForeignOpeningPreviewReconciled(localStorage,companyId,periodId,periodLabel,loadBrowserInitialBalances());
+      const result = isTauri ? await validateInitialBalances(periodId, companyId)
+        : { message: problems.length ? "存在异常期初资料，不能确认。" : metrics.difference < 0.005 ? "期初借贷试算平衡。" : "期初借贷不平衡，请核对登记金额。" };
+      if (target === currentScope.current) setNotice(result.message);
+    } catch (error) { if (target === currentScope.current) setNotice("试算失败：" + String(error)); }
+    finally { if (target === currentScope.current) setBusy(""); }
   };
   const finalize = async () => {
-    if (!companyId || !periodId || !periodLabel) return;
-    if (finalized) {
-      setNotice("当前账期期初余额已经确认。");
-      return;
-    }
-    if (
-      !window.confirm(
-        "确认锁定当前账期的期初余额吗？该操作不会自动生成凭证或关账。",
-      )
-    )
-      return;
-    try {
+    if (!companyId || !periodId || !canEdit || busy) return;
+    await runChange("确认期初", async () => {
       if (isTauri) {
-        await finalizeInitialBalances(periodId);
-      } else {
-        const finalization = buildBrowserInitialBalanceFinalization({
-          records: loadBrowserInitialBalances(),
-          companyId,
-          period: periodLabel,
-          finalizedBy: "admin",
-        }) as BrowserInitialBalanceFinalization;
-        const existing = loadBrowserInitialBalanceFinalizations();
-        saveBrowserInitialBalanceFinalizations([
-          ...existing.filter(
-            (item) =>
-              item.companyId !== companyId || item.period !== periodLabel,
-          ),
-          finalization,
-        ]);
+        const result = await validateInitialBalances(periodId, companyId);
+        if (!result.is_balanced) throw new Error(result.message);
       }
-      setFinalized(true);
-      setShowEditor(false);
-      setNotice("期初余额已确认。后续凭证和关账仍需在各自流程中人工处理。");
-      await refresh();
-    } catch (error) {
-      setNotice(`确认期初余额失败：${String(error)}`);
-    }
+      if (!window.confirm("确认锁定 " + periodLabel + " 的财务期初及已登记辅助、外币期初吗？确认后不能直接修改。")) throw new DOMException("已取消确认。", "AbortError");
+      if (isTauri) await finalizeInitialBalances(periodId, companyId);
+      else {
+        assertForeignOpeningPreviewReconciled(localStorage,companyId,periodId,periodLabel,loadBrowserInitialBalances());
+        const result = buildBrowserInitialBalanceFinalization({ records: loadBrowserInitialBalances(), companyId, period: periodLabel, finalizedBy: "浏览器预览" }) as BrowserInitialBalanceFinalization;
+        saveBrowserInitialBalanceFinalizations([...loadBrowserInitialBalanceFinalizations().filter(row => row.companyId !== companyId || row.period !== periodLabel), result]);
+      }
+    }, "财务期初已确认并锁定。");
   };
-
-  return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section className={panelClassName()} data-operational-export-root>
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Landmark className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">期初余额初始化</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              维护科目期初余额，完成借贷试算后再人工确认。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="期初余额清单"
-              companyName={companyName}
-              periodLabel={periodLabel}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => void validate()}
-              disabled={!periodId}
-              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-            >
-              <Calculator className="h-3.5 w-3.5" />
-              试算平衡
-            </button>
-            <button
-              type="button"
-              onClick={() => void finalize()}
-              disabled={!periodId || finalized || metrics.difference >= 0.005}
-              className="inline-flex h-8 items-center gap-1 border border-emerald-300 px-3 text-xs text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
-            >
-              <BadgeCheck className="h-3.5 w-3.5" />
-              {finalized ? "期初已确认" : "确认期初"}
-            </button>
-            <button
-              type="button"
-              onClick={openEditor}
-              disabled={
-                !companyId ||
-                !periodId ||
-                finalized ||
-                (isTauri && enabledAccounts.length === 0)
-              }
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              登记期初
-            </button>
-          </div>
-        </header>
-        <ScopeNotice companyName={companyName} periodLabel={periodLabel} />
-        {finalized && (
-          <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-200">
-            当前账期期初余额已确认锁定；如需调整，应先通过受控初始化流程解除锁定。
-          </div>
-        )}
-        {notice && (
-          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
-            {notice}
-          </div>
-        )}
-        {showEditor && (
-          <BalanceEditor
-            accounts={enabledAccounts}
-            draft={draft}
-            saving={saving}
-            onChange={setDraft}
-            onCancel={() => setShowEditor(false)}
-            onSubmit={(event) => void saveBalance(event)}
-          />
-        )}
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
-          <Metric
-            icon={ClipboardList}
-            label="已登记科目"
-            value={`${rows.length} 个`}
-            tone="sky"
-          />
-          <Metric
-            icon={Calculator}
-            label="借方期初"
-            value={currency(metrics.debit)}
-            tone="sky"
-          />
-          <Metric
-            icon={CircleAlert}
-            label="借贷差额"
-            value={currency(metrics.difference)}
-            tone={metrics.difference < 0.005 ? "emerald" : "rose"}
-          />
+  const remove = async (row: InitialBalanceRow) => {
+    if (!companyId || !periodId || !canEdit || busy || !window.confirm("删除 " + row.account_code + " " + row.account_name + " 的期初草稿及其辅助期初分配？会计凭证不受影响。")) return;
+    await runChange("删除期初", async () => {
+      if (isTauri) await deleteInitialBalance(periodId, companyId, row.account_code);
+      else {
+        if (readForeignOpeningPreview(localStorage,companyId,periodId).some(set=>set.account_code===row.account_code)) throw new Error("请先显式删除该科目的外币期初分配，再删除财务期初");
+        saveBrowserInitialBalances(loadBrowserInitialBalances().filter(item => !(item.companyId === companyId && item.period === periodLabel && item.accountCode === row.account_code)));
+      }
+    }, "期初草稿及对应辅助分配已删除。");
+  };
+  const actions = (row: InitialBalanceRow) => <div className="flex flex-wrap justify-end gap-1">
+    <button type="button" aria-label={"编辑期初 " + row.account_code} title="编辑期初" disabled={!canEdit || Boolean(busy) || !row.is_detail || !row.is_enabled} onClick={() => openEditor(row)} className="inline-flex h-8 w-8 items-center justify-center border border-slate-300 disabled:opacity-40 dark:border-[#2e3a4a]"><Pencil className="h-3.5 w-3.5" /></button>
+    <button type="button" aria-label={"删除期初 " + row.account_code} title="删除期初" disabled={!canEdit || Boolean(busy)} onClick={() => void remove(row)} className="inline-flex h-8 w-8 items-center justify-center border border-slate-300 text-red-700 disabled:opacity-40 dark:border-[#2e3a4a] dark:text-red-400"><Trash2 className="h-3.5 w-3.5" /></button>
+  </div>;
+  const button = "inline-flex h-8 items-center gap-1 border border-slate-300 px-2 text-xs disabled:opacity-40 dark:border-[#2e3a4a]";
+  return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#2e3a4a] dark:bg-neutral-950">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-[#2e3a4a]">
+        <h1 className="flex items-center gap-2 text-sm font-semibold"><Landmark className="h-4 w-4" />期初余额</h1>
+        <div className="flex flex-wrap gap-2">
+          <AccountingReportExportActions sourceResource="tax" title={finalized ? "期初余额（已确认）" : "期初余额草稿"} companyName={companyName} periodLabel={periodLabel} reportKind="ledger" exportHeaders={exported.headers} exportRows={exported.rows} disabled={!context || loading || Boolean(busy) || problems.length > 0} onNotice={setNotice} />
+          <Link to="/settings/initial-balances?view=foreign" className={button}>外币期初</Link>
+          <button type="button" className={button} disabled={loading || Boolean(busy)} onClick={() => { setNotice(""); void refresh(); }}><RefreshCw className="h-3.5 w-3.5" />刷新</button>
+          <button type="button" className={button} disabled={!context || loading || Boolean(busy)} onClick={() => void validate()}><Calculator className="h-3.5 w-3.5" />试算平衡</button>
+          <button type="button" className={button} disabled={!canEdit || loading || Boolean(busy) || metrics.difference >= 0.005 || problems.length > 0} onClick={() => void finalize()}><BadgeCheck className="h-3.5 w-3.5" />{finalized ? "期初已确认" : "确认期初"}</button>
+          <button type="button" className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs text-white hover:bg-blue-700 disabled:opacity-40" disabled={!canEdit || loading || Boolean(busy) || !enabledAccounts.length} onClick={() => openEditor()}><Plus className="h-3.5 w-3.5" />登记期初</button>
         </div>
-        <div className="flex flex-col gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap gap-2">
-            {balanceScopes.map((item) => (
-              <button
-                type="button"
-                key={item.id}
-                onClick={() => {
-                  setScope(item.id);
-                  setPage(1);
-                }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-sky-600 bg-sky-50 text-sky-700 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-300" : "border-slate-300 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <input
-            value={keyword}
-            onChange={(event) => {
-              setKeyword(event.target.value);
-              setPage(1);
-            }}
-            placeholder="搜索科目编码或名称"
-            className="h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100 lg:w-72"
-          />
-        </div>
-        {!companyId || !periodId ? (
-          <EmptyState message="请选择账套和账期后维护期初余额。" />
-        ) : loading ? (
-          <EmptyState message="正在读取期初余额..." />
-        ) : (
-          <section>
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800">
-              <h2 className="text-sm font-semibold">科目期初余额</h2>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                {visibleRows.length} 条记录
-              </span>
-            </div>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="w-28 px-3 py-3">科目编码</th>
-                    <th className="px-3 py-3">科目名称</th>
-                    <th className="w-28 px-3 py-3">类型</th>
-                    <th className="w-36 px-3 py-3 text-right">借方期初</th>
-                    <th className="w-36 px-3 py-3 text-right">贷方期初</th>
-                    <th className="w-28 px-3 py-3 text-right">平衡状态</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {balancePage.rows.map((row) => {
-                    const status = balanceDirection(row);
-                    return (
-                      <tr key={row.account_code}>
-                        <td className="px-3 py-3 font-mono">
-                          {row.account_code}
-                        </td>
-                        <td
-                          className="truncate px-3 py-3"
-                          title={row.account_name}
-                        >
-                          {row.account_name}
-                        </td>
-                        <td className="px-3 py-3">{row.account_type}</td>
-                        <td className="px-3 py-3 text-right tabular-nums">
-                          {currency(row.opening_debit)}
-                        </td>
-                        <td className="px-3 py-3 text-right tabular-nums">
-                          {currency(row.opening_credit)}
-                        </td>
-                        <td className="px-3 py-3 text-right">
-                          <span
-                            className={`inline-flex border px-2 py-0.5 text-xs ${balanceDirectionClass(status)}`}
-                          >
-                            {status}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {visibleRows.length === 0 && (
-                <EmptyState message="当前范围没有已登记的期初余额。" />
-              )}
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {balancePage.rows.map((row) => (
-                <article
-                  key={row.account_code}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-mono text-sm font-semibold">
-                        {row.account_code}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {row.account_name}
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 border px-2 py-0.5 text-xs ${balanceDirectionClass(balanceDirection(row))}`}
-                    >
-                      {balanceDirection(row)}
-                    </span>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-3">
-                    <Info
-                      label="借方期初"
-                      value={currency(row.opening_debit)}
-                    />
-                    <Info
-                      label="贷方期初"
-                      value={currency(row.opening_credit)}
-                    />
-                  </div>
-                </article>
-              ))}
-              {visibleRows.length === 0 && (
-                <EmptyState message="当前范围没有已登记的期初余额。" />
-              )}
-            </div>
-            <OperationalPagination
-              page={balancePage}
-              onPageChange={setPage}
-              onPageSizeChange={(nextPageSize) => {
-                setPageSize(nextPageSize);
-                setPage(1);
-              }}
-            />
-          </section>
-        )}
-        <footer className="border-t border-slate-200 px-4 py-3 text-xs leading-5 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          期初确认仅锁定本地期初资料，不自动生成或过账凭证、不执行结账，也不会提交税务申报。
-        </footer>
+      </header>
+      <div className="flex flex-wrap justify-between gap-2 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#2e3a4a]">
+        <span className="min-w-0 break-words">{companyName || "未选择账套"} · {periodLabel || "未选择账期"} · 单位：元</span>
+        <span>{context ? finalized ? "已确认" : context.period_status !== "open" ? "已结账" : "未确认" : loading ? "读取中" : "未读取"}</span>
+      </div>
+      <details className="border-b border-slate-200 px-3 py-2 text-xs dark:border-[#2e3a4a]"><summary className="cursor-pointer text-slate-600 dark:text-slate-400">规则与日志</summary><p className="pt-2 leading-5">仅维护账套启用期间的末级科目期初。登记金额尚未写入正式账簿；借贷平衡，辅助及已登记外币分配核对一致后才能确认。已有外币分配须先单独移除；删除草稿同步移除辅助分配，不删除凭证。</p>{context?.finalized_at && <p className="pt-1">确认人：{context.finalized_by || "未记录"} · {context.finalized_at}</p>}</details>
+      {company && (!company.enable_year || !company.enable_month) && <p className="border-b border-slate-200 p-3 text-xs text-amber-900 dark:border-[#2e3a4a] dark:text-amber-200">旧账套尚未明确启用期间。删除最后一笔期初前，请先在 <Link to="/settings/company-info" className="text-sky-700 underline dark:text-[#67c6df]">企业资料</Link> 中确认启用期间。</p>}
+      {context && context.opening_period_id !== periodId && <p className="border-b border-slate-200 p-3 text-xs text-amber-900 dark:border-[#2e3a4a] dark:text-amber-200">当前不是启用期间，请切换至 {context.opening_period_label} 维护期初。</p>}
+      {!isTauri && <p className="px-3 pt-3 text-xs text-slate-600 dark:text-slate-400">浏览器预览资料，不写入桌面账簿。</p>}
+      {notice && <p role="status" className="break-words border-b border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-[#18202a] dark:text-amber-200">{notice}</p>}
+      {showEditor && canEdit && <BalanceEditor accounts={enabledAccounts} draft={draft} saving={Boolean(busy)} onCancel={() => setShowEditor(false)} onSubmit={event => void saveBalance(event)} onChange={next => {
+        if (next.accountCode !== draft.accountCode) {
+          const saved = rows.find(row => row.account_code === next.accountCode);
+          setDraft({ ...next, openingDebit: saved ? String(saved.opening_debit) : "", openingCredit: saved ? String(saved.opening_credit) : "" });
+        } else setDraft(next);
+      }} />}
+      {context && <dl aria-label="期初试算汇总" className="flex flex-wrap gap-x-6 gap-y-2 border-b border-slate-200 p-3 text-xs dark:border-[#2e3a4a]">
+        <div><dt className="inline text-slate-600 dark:text-slate-400">登记科目：</dt><dd className="inline font-semibold">{rows.length}</dd></div>
+        <div><dt className="inline text-slate-600 dark:text-slate-400">借方：</dt><dd className="inline font-semibold">{amount(metrics.debit)}</dd></div>
+        <div><dt className="inline text-slate-600 dark:text-slate-400">贷方：</dt><dd className="inline font-semibold">{amount(metrics.credit)}</dd></div>
+        <div><dt className="inline text-slate-600 dark:text-slate-400">差额：</dt><dd className="inline font-semibold">{amount(metrics.difference)}</dd></div>
+      </dl>}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-[#2e3a4a]"><div className="flex flex-wrap gap-1">{balanceScopes.map(item => <button key={item.id} type="button" aria-pressed={scope === item.id} onClick={() => { setScope(item.id); setPage(1); }} className={button + (scope === item.id ? " bg-sky-50 text-sky-800 dark:bg-[#1e2936] dark:text-sky-200" : "")}>{item.label}</button>)}</div><input type="search" aria-label="搜索期初科目" value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1); }} placeholder="科目编码 / 名称" className="h-8 w-full border border-slate-300 bg-transparent px-2 text-xs sm:w-60 dark:border-[#2e3a4a]" /></div>
+      <section aria-label="财务期初正文" className="min-w-0 p-3">
+        {loading ? <p role="status" className="py-8 text-center text-sm">正在读取期初资料...</p> : !context ? <p className="py-8 text-center text-sm text-slate-600 dark:text-slate-400">请选择账套和账期；读取失败时不会以零余额代替。</p> : !visibleRows.length ? <p className="py-8 text-center text-sm text-slate-600 dark:text-slate-400">当前范围没有已登记的期初资料。</p> : <>
+          <table aria-label="财务期初余额" className="hidden w-full table-fixed border-collapse text-xs md:table"><colgroup>{[14, 30, 19, 19, 18].map((width, index) => <col key={index} style={{ width: String(width) + "%" }} />)}</colgroup>
+            <thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{["科目编码", "科目名称", "借方期初", "贷方期初", "操作"].map(label => <th key={label} scope="col" className={"border border-slate-200 px-2 py-2 font-medium dark:border-[#2e3a4a] " + (["借方期初", "贷方期初", "操作"].includes(label) ? "text-right" : "text-left")}>{label}</th>)}</tr></thead>
+            <tbody>{balancePage.rows.map(row => <tr key={row.account_code} className="hover:bg-slate-50 dark:hover:bg-neutral-900"><td className="break-all border border-slate-200 px-2 py-2 font-mono dark:border-[#2e3a4a]">{row.account_code}</td><td className="break-words border border-slate-200 px-2 py-2 dark:border-[#2e3a4a]">{row.account_name}{initialBalanceProblem(row) && <p className="mt-1 text-red-700 dark:text-red-400">{initialBalanceProblem(row)}</p>}</td><td className="break-words border border-slate-200 px-2 py-2 text-right dark:border-[#2e3a4a]">{amount(row.opening_debit)}</td><td className="break-words border border-slate-200 px-2 py-2 text-right dark:border-[#2e3a4a]">{amount(row.opening_credit)}</td><td className="border border-slate-200 px-2 py-2 dark:border-[#2e3a4a]">{actions(row)}</td></tr>)}</tbody>
+            <tfoot className="bg-slate-50 font-semibold dark:bg-[#18202a]"><tr><th colSpan={2} scope="row" className="border border-slate-200 px-2 py-2 text-left dark:border-[#2e3a4a]">登记金额合计</th><td className="border border-slate-200 px-2 py-2 text-right dark:border-[#2e3a4a]">{amount(filteredTotals.debit)}</td><td className="border border-slate-200 px-2 py-2 text-right dark:border-[#2e3a4a]">{amount(filteredTotals.credit)}</td><td className="border border-slate-200 dark:border-[#2e3a4a]" /></tr></tfoot>
+          </table>
+          <div className="divide-y divide-slate-200 md:hidden dark:divide-neutral-700">{balancePage.rows.map(row => <section key={row.account_code} className="py-3"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><h2 className="break-words text-sm font-semibold">{row.account_code} {row.account_name}</h2>{initialBalanceProblem(row) && <p className="mt-1 text-xs text-red-700 dark:text-red-400">{initialBalanceProblem(row)}</p>}</div>{actions(row)}</div><dl className="mt-2 grid grid-cols-2 gap-3 text-xs"><div><dt className="text-slate-600 dark:text-slate-400">借方期初</dt><dd className="mt-1">{amount(row.opening_debit)}</dd></div><div><dt className="text-slate-600 dark:text-slate-400">贷方期初</dt><dd className="mt-1">{amount(row.opening_credit)}</dd></div></dl></section>)}</div>
+          <OperationalPagination page={balancePage} onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1); }} />
+        </>}
       </section>
-    </main>
-  );
+      {companyId && periodId && <fieldset disabled={Boolean(busy) || loading} className="m-0 min-w-0 border-0 p-0"><AuxiliaryOpeningEditor companyId={companyId} periodId={periodId} periodLabel={periodLabel} revision={rows} onSaved={() => { void refresh(); }} /></fieldset>}
+    </section>
+  </main>;
 }
 
 function TaxTaskEditor({
@@ -986,7 +662,7 @@ function TaxTaskEditor({
           onChange={(event) =>
             onChange({ ...draft, taxType: event.target.value })
           }
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         >
           {taxTypes.map((taxType) => (
             <option key={taxType}>{taxType}</option>
@@ -1001,7 +677,7 @@ function TaxTaskEditor({
             onChange({ ...draft, formName: event.target.value })
           }
           placeholder="例如：增值税申报表"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300">
@@ -1011,7 +687,7 @@ function TaxTaskEditor({
           onChange={(event) =>
             onChange({ ...draft, adapterCode: event.target.value })
           }
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         >
           <option value="">未选择</option>
           <option value="manual-review">人工复核</option>
@@ -1025,7 +701,7 @@ function TaxTaskEditor({
             onChange({ ...draft, riskCount: event.target.value })
           }
           inputMode="numeric"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300 lg:col-span-2">
@@ -1036,7 +712,7 @@ function TaxTaskEditor({
             onChange({ ...draft, sourceSnapshot: event.target.value })
           }
           placeholder="例如：销项、进项发票及账簿取数"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300">
@@ -1048,7 +724,7 @@ function TaxTaskEditor({
           }
           inputMode="decimal"
           placeholder="0.00"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300">
@@ -1060,7 +736,7 @@ function TaxTaskEditor({
           }
           inputMode="decimal"
           placeholder="0.00"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <label className="text-xs text-slate-600 dark:text-slate-300">
@@ -1072,14 +748,14 @@ function TaxTaskEditor({
           }
           inputMode="decimal"
           placeholder="0.00"
-          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"
+          className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100"
         />
       </label>
       <div className="flex items-end gap-2">
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+          className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
         >
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}保存任务
         </button>
@@ -1111,7 +787,7 @@ function TaxDeadlineRuleEditor({
   onClose: () => void;
 }) {
   const fieldClass =
-    "mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100 dark:focus:border-sky-500";
+    "mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100 dark:focus:border-sky-500";
   return (
     <section className="border-b border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#0d1423]">
       <div className="flex items-start justify-between gap-3">
@@ -1248,7 +924,7 @@ function TaxDeadlineRuleEditor({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex h-9 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-9 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               保存规则
@@ -1306,7 +982,7 @@ function TaxCalendarDayEditor({
   onClose: () => void;
 }) {
   const fieldClass =
-    "mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100 dark:focus:border-sky-500";
+    "mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100 dark:focus:border-sky-500";
   return (
     <section className="border-b border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#0d1423]">
       <div className="flex items-start justify-between gap-3">
@@ -1390,7 +1066,7 @@ function TaxCalendarDayEditor({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex h-9 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-9 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               保存调整
@@ -1697,12 +1373,12 @@ export function TaxInitializationWorkspace() {
   };
 
   return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
       <section className={panelClassName()} data-operational-export-root>
         <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <Settings2 className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <Settings2 className="h-4 w-4 text-[#145369] dark:text-sky-400" />
               <h1 className="text-base font-semibold">申报初始化</h1>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -1746,7 +1422,7 @@ export function TaxInitializationWorkspace() {
               <Settings2 className="h-3.5 w-3.5" />
               工作日调整
             </button>
-            <OperationalExportActions
+            <OperationalExportActions sourceResource="tax"
               title="税务申报准备清单"
               companyName={companyName}
               periodLabel={periodLabel}
@@ -1776,7 +1452,7 @@ export function TaxInitializationWorkspace() {
                 setShowEditor(true);
               }}
               disabled={!companyId || !periodLabel}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
             >
               <Plus className="h-3.5 w-3.5" />
               新增税表
@@ -1858,7 +1534,7 @@ export function TaxInitializationWorkspace() {
               setPage(1);
             }}
             placeholder="搜索税种、申报表或取数来源"
-            className="h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100 lg:w-72"
+            className="h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100 lg:w-72"
           />
         </div>
         {!companyId || !periodLabel ? (
@@ -1931,7 +1607,7 @@ export function TaxInitializationWorkspace() {
                               type="button"
                               disabled={confirmingId === task.id}
                               onClick={() => void confirmTask(task)}
-                              className="inline-flex items-center gap-1 text-[#1f65a7] hover:underline disabled:opacity-50 dark:text-sky-400"
+                              className="inline-flex items-center gap-1 text-[#145369] hover:underline disabled:opacity-50 dark:text-sky-400"
                             >
                               <Send className="h-3.5 w-3.5" />
                               本地确认
@@ -1996,7 +1672,7 @@ export function TaxInitializationWorkspace() {
                         type="button"
                         disabled={confirmingId === task.id}
                         onClick={() => void confirmTask(task)}
-                        className="mt-3 text-xs text-[#1f65a7] disabled:opacity-50 dark:text-sky-400"
+                        className="mt-3 text-xs text-[#145369] disabled:opacity-50 dark:text-sky-400"
                       >
                         本地确认
                       </button>
@@ -2039,7 +1715,7 @@ function Metric({
   tone: "sky" | "emerald" | "amber" | "rose" | "slate";
 }) {
   const colors = {
-    sky: "text-sky-700 dark:text-sky-300",
+    sky: "text-sky-700 dark:text-[#67c6df]",
     emerald: "text-emerald-700 dark:text-emerald-300",
     amber: "text-amber-600 dark:text-amber-400",
     rose: "text-rose-600 dark:text-rose-400",

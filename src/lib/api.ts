@@ -2,8 +2,11 @@
  * Tauri API wrapper - connects to actual Rust backend via invoke()
  */
 
-import { invoke } from "./tauri";
+import { invoke, isTauri } from "./tauri";
+import type { RawLocalFileRecord } from './localFileRegistry';
 import { normalizeInvoiceRecord } from "./invoiceRecord.js";
+import { automationJobSnapshot, aiProviderSnapshot } from './aiOperationsWorkflow.js';
+import { documentOriginalToRaw } from './documentRecordWorkflow.js';
 
 export interface ApiResponse<T> {
   success: boolean;
@@ -17,6 +20,75 @@ export interface ApiMeta {
   limit: number;
 }
 
+export type AttachmentEntityKind = 'voucher' | 'invoice' | 'bank_transaction' | 'document' | 'order' | 'tax_task' | 'contract';
+export interface RawAttachmentRecord {
+  record: RawLocalFileRecord;
+  source_resource: string | null;
+  entity_kind: AttachmentEntityKind | null;
+  entity_id: string | null;
+  original_id: string | null;
+  original_sha256: string | null;
+  original_size: number | null;
+  original_mime: string | null;
+  original_stored_by: string | null;
+  original_stored_at: string | null;
+  original_deleted_at: string | null;
+  original_deleted_by: string | null;
+  original_state: 'stored' | 'missing' | 'deleted';
+}
+export interface AttachmentTarget {
+  id: string;
+  kind: AttachmentEntityKind;
+  label: string;
+  period: string | null;
+  status: string;
+  can_associate: boolean;
+  readonly_reason: string;
+  revision: string;
+}
+export interface AttachmentOriginalInput {
+  company_id: string;
+  period: string;
+  source_resource: string;
+  file_name: string;
+  base64: string;
+  sha256: string;
+  entity_kind?: AttachmentEntityKind | null;
+  entity_id?: string | null;
+}
+export interface AttachmentReceipt {
+  file_name: string;
+  sha256: string;
+  byte_length: number;
+  mime_type: string;
+}
+async function nativeAttachmentRequest<T>(request: () => Promise<T>): Promise<ApiResponse<T>> {
+  if (!isTauri) return { success: false, error: '当前环境尚未接入附件原件存储，未保存或修改附件' };
+  try { return { success: true, data: await request() }; }
+  catch (error) { return { success: false, error: String(error) }; }
+}
+
+export const attachmentOriginalApi = {
+  list: (companyId: string, period: string | null) => nativeAttachmentRequest(() =>
+    invoke<RawAttachmentRecord[]>('get_attachment_records', { companyId, period })),
+  targets: (companyId: string, period: string, entityKind: AttachmentEntityKind) => nativeAttachmentRequest(() =>
+    invoke<AttachmentTarget[]>('get_attachment_targets', { companyId, period, entityKind })),
+  register: (input: AttachmentOriginalInput[]) => nativeAttachmentRequest(() =>
+    invoke<RawAttachmentRecord[]>('register_attachment_originals', { input })),
+  associate: (input: { expected: RawAttachmentRecord; entity_kind: AttachmentEntityKind | null; entity_id: string | null; target_revision: string | null; legacy_source_resource?: string | null }) => nativeAttachmentRequest(() =>
+    invoke<RawAttachmentRecord>('associate_attachment_original', { input })),
+  read: (recordId: string, expectedSha256: string) => nativeAttachmentRequest(() =>
+    invoke<{ receipt: AttachmentReceipt; base64: string }>('read_attachment_original', { recordId, expectedSha256 })),
+  verify: (recordId: string, expectedSha256: string) => nativeAttachmentRequest(() =>
+    invoke<AttachmentReceipt>('verify_attachment_original', { recordId, expectedSha256 })),
+  download: (recordId: string, expectedSha256: string, targetPath: string) => nativeAttachmentRequest(() =>
+    invoke<AttachmentReceipt>('download_attachment_original', { recordId, expectedSha256, targetPath })),
+  removeOriginal: (expected: RawAttachmentRecord) => nativeAttachmentRequest(() =>
+    invoke<RawAttachmentRecord>('delete_attachment_original', { expected })),
+  copyAssociations: (companyId: string, period: string, sourceVoucherId: string, targetVoucherId: string) => nativeAttachmentRequest(() =>
+    invoke<{ records: RawAttachmentRecord[]; copied_count: number; existing_count: number }>('copy_attachment_associations', { companyId, period, sourceVoucherId, targetVoucherId })),
+};
+
 export interface LocalBackupSnapshot {
   id: string;
   fileName: string;
@@ -29,6 +101,19 @@ export interface LocalBackupVerification {
   fileName: string;
   valid: boolean;
   message: string;
+  sha256: string;
+  sizeBytes: number;
+  checkedAt: string;
+  checkedBy: string;
+  snapshotModifiedAt: string;
+  integrityValid: boolean;
+  foreignKeysValid: boolean;
+  compatible: boolean;
+  schemaVersion: number | null;
+  targetSchemaVersion: number;
+  companyCount: number | null;
+  voucherCount: number | null;
+  periodCount: number | null;
 }
 
 export interface LocalBackupExport {
@@ -36,6 +121,7 @@ export interface LocalBackupExport {
   fileName: string;
   sizeBytes: number;
   message: string;
+  sha256: string;
 }
 
 export interface LocalBackupRestoreSchedule {
@@ -43,6 +129,40 @@ export interface LocalBackupRestoreSchedule {
   safetyBackupId: string;
   scheduledAt: string;
   restartRequired: boolean;
+  message: string;
+}
+
+export interface PendingLocalRestore {
+  backup_id: string;
+  actor: string;
+  scheduled_at: string;
+  safety_backup_id: string;
+  snapshot_sha256: string | null;
+  snapshot_size_bytes: number | null;
+  source_state_sha256: string | null;
+}
+
+export interface PendingRestoreStatus {
+  markerSha256: string;
+  request: PendingLocalRestore | null;
+  error: string | null;
+}
+
+export interface LocalBackupStatus {
+  scope: 'instance';
+  currentSchemaVersion: number;
+  automaticIntervalHours: number;
+  automaticRetention: number;
+  pendingRestore: PendingRestoreStatus | null;
+  verifications: LocalBackupVerification[];
+  unreadableVerifications: number;
+  lastRestoreEvent: OperationAuditLog | null;
+}
+
+export interface CancelLocalRestoreResult {
+  markerSha256: string;
+  backupId: string | null;
+  safetyBackupId: string | null;
   message: string;
 }
 
@@ -164,6 +284,7 @@ export interface BankTransaction {
   companyId: string;
   period: string;
   accountName: string;
+  companyAccountId: string | null;
   serialNo: string;
   transactionDate: string;
   counterparty: string | null;
@@ -286,6 +407,9 @@ export interface AccountTransfer {
   transferDate: string;
   fromAccount: string;
   toAccount: string;
+  fromAccountId: string | null;
+  toAccountId: string | null;
+  feeSubjectCode: string | null;
   amount: number;
   fee: number;
   serialNo: string | null;
@@ -297,6 +421,7 @@ export interface AccountTransfer {
 }
 export interface FixedAsset {
   id: string;
+  policyLocked?: boolean | null;
   companyId: string;
   period: string;
   assetCode: string;
@@ -378,6 +503,7 @@ export interface InventoryMovement {
 }
 export interface InventoryItem {
   id: string;
+  unitLocked?: boolean | null;
   companyId: string;
   itemCode: string;
   itemName: string;
@@ -456,6 +582,9 @@ export interface InventoryBom {
   lines: InventoryBomLine[];
 }
 export interface InventoryStockBalance {
+  companyId: string;
+  throughPeriod: string;
+  warehouseId: string | null;
   inventoryItemId: string;
   itemCode: string;
   itemName: string;
@@ -490,6 +619,14 @@ export interface InventoryOpeningBalance {
   updatedAt: string;
 }
 export interface InventoryOpeningReconciliation {
+  companyId: string;
+  periodId: string;
+  period: string;
+  openingPeriodId: string;
+  openingPeriodLabel: string;
+  canEdit: boolean;
+  canFinalize: boolean;
+  subjects: Array<{ accountCode: string; accountName: string | null; detailAmount: number; ledgerAmount: number; differenceAmount: number }>;
   detailAmount: number;
   ledgerAmount: number;
   differenceAmount: number;
@@ -543,6 +680,7 @@ export interface InventoryStocktakeLine {
 }
 export interface MeasurementUnit {
   id: string;
+  definitionLocked?: boolean | null;
   companyId: string;
   unitName: string;
   unitGroup: string | null;
@@ -2327,7 +2465,7 @@ type RawTaxDeclarationSchedule = {
   configuration_status: string;
 };
 
-type RawAdapterAuthorization = {
+export type RawAdapterAuthorization = {
   id: string;
   company_id: string;
   company_name: string | null;
@@ -2442,6 +2580,7 @@ type RawBankTransaction = {
   company_id: string;
   period: string;
   account_name: string;
+  company_account_id: string | null;
   serial_no: string;
   transaction_date: string;
   counterparty: string | null;
@@ -2564,6 +2703,9 @@ type RawAccountTransfer = {
   transfer_date: string;
   from_account: string;
   to_account: string;
+  from_account_id: string | null;
+  to_account_id: string | null;
+  fee_subject_code: string | null;
   amount: number;
   fee: number;
   serial_no: string | null;
@@ -2575,6 +2717,7 @@ type RawAccountTransfer = {
 };
 type RawFixedAsset = {
   id: string;
+  policy_locked?: boolean;
   company_id: string;
   period: string;
   asset_code: string;
@@ -2656,6 +2799,7 @@ type RawInventoryMovement = {
 };
 type RawInventoryItem = {
   id: string;
+  unit_locked?: boolean;
   company_id: string;
   item_code: string;
   item_name: string;
@@ -2734,6 +2878,9 @@ type RawInventoryBom = {
   lines: RawInventoryBomLine[];
 };
 type RawInventoryStockBalance = {
+  company_id: string;
+  through_period: string;
+  warehouse_id: string | null;
   inventory_item_id: string;
   item_code: string;
   item_name: string;
@@ -2768,6 +2915,14 @@ type RawInventoryOpeningBalance = {
   updated_at: string;
 };
 type RawInventoryOpeningReconciliation = {
+  company_id: string;
+  period_id: string;
+  period: string;
+  opening_period_id: string;
+  opening_period_label: string;
+  can_edit: boolean;
+  can_finalize: boolean;
+  subjects: Array<{ account_code: string; account_name: string | null; detail_amount: number; ledger_amount: number; difference_amount: number }>;
   detail_amount: number;
   ledger_amount: number;
   difference_amount: number;
@@ -2821,6 +2976,7 @@ type RawInventoryStocktakeLine = {
 };
 type RawMeasurementUnit = {
   id: string;
+  definition_locked?: boolean;
   company_id: string;
   unit_name: string;
   unit_group: string | null;
@@ -3289,6 +3445,7 @@ const mapBankTransaction = (item: RawBankTransaction): BankTransaction => ({
   companyId: item.company_id,
   period: item.period,
   accountName: item.account_name,
+  companyAccountId: item.company_account_id ?? null,
   serialNo: item.serial_no,
   transactionDate: item.transaction_date,
   counterparty: item.counterparty,
@@ -3415,6 +3572,9 @@ const mapAccountTransfer = (item: RawAccountTransfer): AccountTransfer => ({
   transferDate: item.transfer_date,
   fromAccount: item.from_account,
   toAccount: item.to_account,
+  fromAccountId: item.from_account_id ?? null,
+  toAccountId: item.to_account_id ?? null,
+  feeSubjectCode: item.fee_subject_code ?? null,
   amount: item.amount,
   fee: item.fee,
   serialNo: item.serial_no,
@@ -3426,6 +3586,7 @@ const mapAccountTransfer = (item: RawAccountTransfer): AccountTransfer => ({
 });
 const mapFixedAsset = (item: RawFixedAsset): FixedAsset => ({
   id: item.id,
+  policyLocked: typeof item.policy_locked === 'boolean' ? item.policy_locked : null,
   companyId: item.company_id,
   period: item.period,
   assetCode: item.asset_code,
@@ -3513,6 +3674,7 @@ const mapInventoryMovement = (
 });
 const mapInventoryItem = (item: RawInventoryItem): InventoryItem => ({
   id: item.id,
+  unitLocked: typeof item.unit_locked === 'boolean' ? item.unit_locked : null,
   companyId: item.company_id,
   itemCode: item.item_code,
   itemName: item.item_name,
@@ -3597,6 +3759,9 @@ const mapInventoryBom = (item: RawInventoryBom): InventoryBom => ({
 const mapInventoryStockBalance = (
   item: RawInventoryStockBalance,
 ): InventoryStockBalance => ({
+  companyId: item.company_id,
+  throughPeriod: item.through_period,
+  warehouseId: item.warehouse_id ?? null,
   inventoryItemId: item.inventory_item_id,
   itemCode: item.item_code,
   itemName: item.item_name,
@@ -3635,6 +3800,14 @@ const mapInventoryOpeningBalance = (
 const mapInventoryOpeningReconciliation = (
   item: RawInventoryOpeningReconciliation,
 ): InventoryOpeningReconciliation => ({
+  companyId: item.company_id,
+  periodId: item.period_id,
+  period: item.period,
+  openingPeriodId: item.opening_period_id,
+  openingPeriodLabel: item.opening_period_label,
+  canEdit: item.can_edit === true,
+  canFinalize: item.can_finalize === true,
+  subjects: item.subjects?.map(row => ({ accountCode: row.account_code, accountName: row.account_name, detailAmount: row.detail_amount, ledgerAmount: row.ledger_amount, differenceAmount: row.difference_amount })),
   detailAmount: item.detail_amount,
   ledgerAmount: item.ledger_amount,
   differenceAmount: item.difference_amount,
@@ -3692,6 +3865,7 @@ const mapInventoryStocktakeLine = (
 });
 const mapMeasurementUnit = (item: RawMeasurementUnit): MeasurementUnit => ({
   id: item.id,
+  definitionLocked: typeof item.definition_locked === 'boolean' ? item.definition_locked : null,
   companyId: item.company_id,
   unitName: item.unit_name,
   unitGroup: item.unit_group,
@@ -4165,6 +4339,8 @@ export const automationApi = {
     confidence?: number;
     resultSummary?: string;
     riskLevel?: string;
+    expectedJob?: AutomationJob;
+    expectedRun?: Record<string, unknown>;
   }): Promise<ApiResponse<AutomationJob>> => {
     try {
       const result = (await invoke("update_automation_job_status", {
@@ -4175,6 +4351,8 @@ export const automationApi = {
           confidence: input.confidence,
           result_summary: input.resultSummary,
           risk_level: input.riskLevel,
+          expected_job: input.expectedJob ? automationJobSnapshot(input.expectedJob) : undefined,
+          expected_run: input.expectedRun,
         },
       })) as RawAutomationJob;
       return { success: true, data: mapAutomationJob(result) };
@@ -4207,6 +4385,7 @@ export const automationApi = {
     timeoutSeconds: number;
     maxFileBytes: number;
     isEnabled: boolean;
+    expectedConfig?: AiProviderConfig;
   }): Promise<ApiResponse<AiProviderConfig>> => {
     try {
       const result = (await invoke("upsert_ai_provider_config", {
@@ -4221,6 +4400,7 @@ export const automationApi = {
           timeout_seconds: input.timeoutSeconds,
           max_file_bytes: input.maxFileBytes,
           is_enabled: input.isEnabled ? 1 : 0,
+          expected_config: input.expectedConfig ? aiProviderSnapshot(input.expectedConfig) : undefined,
         },
       })) as RawAiProviderConfig;
       return { success: true, data: mapAiProviderConfig(result) };
@@ -4234,6 +4414,8 @@ export const automationApi = {
     companyId: string;
     providerConfigId: string;
     disclosureConfirmed: boolean;
+    expectedJob?: AutomationJob;
+    expectedConfig?: AiProviderConfig;
   }): Promise<ApiResponse<AutomationJob>> => {
     try {
       const result = (await invoke("run_ai_recognition_job", {
@@ -4242,6 +4424,8 @@ export const automationApi = {
           company_id: input.companyId,
           provider_config_id: input.providerConfigId,
           disclosure_confirmed: input.disclosureConfirmed,
+          expected_job: input.expectedJob ? automationJobSnapshot(input.expectedJob) : undefined,
+          expected_config: input.expectedConfig ? aiProviderSnapshot(input.expectedConfig) : undefined,
         },
       })) as RawAutomationJob;
       return { success: true, data: mapAutomationJob(result) };
@@ -4683,6 +4867,7 @@ export const automationApi = {
     lastCheckedAt?: string;
     expiresAt?: string;
     riskMessage?: string;
+    expectedOriginal?: AdapterAuthorization | null;
   }): Promise<ApiResponse<AdapterAuthorization>> => {
     try {
       const result = (await invoke("upsert_adapter_authorization", {
@@ -4695,9 +4880,19 @@ export const automationApi = {
           account_mask: input.accountMask,
           login_identity: input.loginIdentity,
           capability_scope: input.capabilityScope,
-          last_checked_at: input.lastCheckedAt,
+          last_checked_at: input.expectedOriginal?.lastCheckedAt ?? null,
           expires_at: input.expiresAt,
           risk_message: input.riskMessage,
+          expected_original: input.expectedOriginal ? {
+            id: input.expectedOriginal.id, company_id: input.expectedOriginal.companyId,
+            company_name: input.expectedOriginal.companyName, adapter_type: input.expectedOriginal.adapterType,
+            adapter_code: input.expectedOriginal.adapterCode, region: input.expectedOriginal.region,
+            auth_status: input.expectedOriginal.authStatus, account_mask: input.expectedOriginal.accountMask,
+            login_identity: input.expectedOriginal.loginIdentity, capability_scope: input.expectedOriginal.capabilityScope,
+            last_checked_at: input.expectedOriginal.lastCheckedAt, expires_at: input.expectedOriginal.expiresAt,
+            risk_message: input.expectedOriginal.riskMessage, created_at: input.expectedOriginal.createdAt,
+            updated_at: input.expectedOriginal.updatedAt,
+          } : null,
         },
       })) as RawAdapterAuthorization;
       return { success: true, data: mapAdapterAuthorization(result) };
@@ -4812,69 +5007,21 @@ export const automationApi = {
   },
 };
 
+async function nativeBackupRequest<T>(run:()=>Promise<T>):Promise<ApiResponse<T>>{
+  if(!isTauri)return {success:false,error:'浏览器不能读取、创建或恢复本机数据库备份'};
+  try{return {success:true,data:await run()}}catch(error){return {success:false,error:String(error)}}
+}
 export const backupApi = {
-  createLocalBackup: async (): Promise<ApiResponse<LocalBackupSnapshot>> => {
-    try {
-      const result = (await invoke(
-        "create_local_backup",
-      )) as LocalBackupSnapshot;
-      return { success: true, data: result };
-    } catch (error) {
-      return { success: false, error: String(error) };
-    }
-  },
-
-  listLocalBackups: async (): Promise<ApiResponse<LocalBackupSnapshot[]>> => {
-    try {
-      const result = (await invoke(
-        "list_local_backups",
-      )) as LocalBackupSnapshot[];
-      return { success: true, data: result };
-    } catch (error) {
-      return { success: false, error: String(error) };
-    }
-  },
-
-  verifyLocalBackup: async (
-    backupId: string,
-  ): Promise<ApiResponse<LocalBackupVerification>> => {
-    try {
-      const result = (await invoke("verify_local_backup", {
-        backupId,
-      })) as LocalBackupVerification;
-      return { success: true, data: result };
-    } catch (error) {
-      return { success: false, error: String(error) };
-    }
-  },
-
-  exportLocalBackup: async (
-    backupId: string,
-    targetPath: string,
-  ): Promise<ApiResponse<LocalBackupExport>> => {
-    try {
-      const result = (await invoke("export_local_backup", {
-        backupId,
-        targetPath,
-      })) as LocalBackupExport;
-      return { success: true, data: result };
-    } catch (error) {
-      return { success: false, error: String(error) };
-    }
-  },
-
-  scheduleLocalBackupRestore: async (
-    backupId: string,
-  ): Promise<ApiResponse<LocalBackupRestoreSchedule>> => {
-    try {
-      const result = (await invoke("schedule_local_backup_restore", {
-        backupId,
-      })) as LocalBackupRestoreSchedule;
-      return { success: true, data: result };
-    } catch (error) {
-      return { success: false, error: String(error) };
-    }
-  },
+  createLocalBackup:()=>nativeBackupRequest(()=>invoke<LocalBackupSnapshot>('create_local_backup')),
+  listLocalBackups:()=>nativeBackupRequest(()=>invoke<LocalBackupSnapshot[]>('list_local_backups')),
+  verifyLocalBackup:(backupId:string)=>nativeBackupRequest(()=>invoke<LocalBackupVerification>('verify_local_backup',{backupId})),
+  exportLocalBackup:(backupId:string,targetPath:string,expectedSha256:string)=>nativeBackupRequest(()=>invoke<LocalBackupExport>('export_local_backup',{backupId,targetPath,expectedSha256})),
+  scheduleLocalBackupRestore:(backupId:string,expectedSha256:string)=>nativeBackupRequest(()=>invoke<LocalBackupRestoreSchedule>('schedule_local_backup_restore',{backupId,expectedSha256})),
+  getLocalBackupStatus:()=>nativeBackupRequest(async()=>{
+    const raw=await invoke<Omit<LocalBackupStatus,'lastRestoreEvent'>&{lastRestoreEvent:RawOperationAuditLog|null}>('get_local_backup_status');
+    return {...raw,lastRestoreEvent:raw.lastRestoreEvent?mapOperationAuditLog(raw.lastRestoreEvent):null} as LocalBackupStatus;
+  }),
+  cancelLocalBackupRestore:(expectedMarkerSha256:string)=>nativeBackupRequest(()=>invoke<CancelLocalRestoreResult>('cancel_local_backup_restore',{expectedMarkerSha256})),
 };
 
 export const employeeApi = {
@@ -5186,6 +5333,7 @@ export const bankTransactionApi = {
     companyId: string;
     period: string;
     accountName: string;
+    companyAccountId: string;
     serialNo: string;
     transactionDate: string;
     counterparty?: string;
@@ -5201,6 +5349,7 @@ export const bankTransactionApi = {
           company_id: input.companyId,
           period: input.period,
           account_name: input.accountName,
+          company_account_id: input.companyAccountId,
           serial_no: input.serialNo,
           transaction_date: input.transactionDate,
           counterparty: input.counterparty,
@@ -5220,6 +5369,7 @@ export const bankTransactionApi = {
     id: string;
     companyId: string;
     accountName: string;
+    companyAccountId: string;
     serialNo: string;
     transactionDate: string;
     counterparty?: string;
@@ -5235,6 +5385,7 @@ export const bankTransactionApi = {
           id: input.id,
           company_id: input.companyId,
           account_name: input.accountName,
+          company_account_id: input.companyAccountId,
           serial_no: input.serialNo,
           transaction_date: input.transactionDate,
           counterparty: input.counterparty,
@@ -5313,11 +5464,13 @@ export const documentRecordApi = {
     attachmentStatus?: string;
     stampTaxItem?: string;
     stampTaxRate?: number;
+    expectedRecord: DocumentRecord;
   }): Promise<ApiResponse<DocumentRecord>> => {
     try {
       const result = (await invoke("update_document_record", {
         input: {
           id: input.id,
+          expected_record: documentOriginalToRaw(input.expectedRecord),
           company_id: input.companyId,
           business_date: input.businessDate,
           document_code: input.documentCode,
@@ -5433,7 +5586,7 @@ export const businessOrderApi = {
 export const settlementRecordApi = {
   getSettlementRecords: async (filters: {
     companyId: string;
-    period: string;
+    period?: string;
     settlementType: "receivable" | "payable";
   }): Promise<ApiResponse<SettlementRecord[]>> => {
     try {
@@ -5607,7 +5760,7 @@ export const costCarryoverApi = {
     }
   },
   updateCostCarryoverRecord: async (
-    input: any,
+    input: CostCarryoverRecord,
   ): Promise<ApiResponse<CostCarryoverRecord>> => {
     try {
       const r = (await invoke("update_cost_carryover_record", {
@@ -5655,6 +5808,9 @@ export const accountTransferApi = {
     transferDate: string;
     fromAccount: string;
     toAccount: string;
+    fromAccountId: string;
+    toAccountId: string;
+    feeSubjectCode?: string;
     amount: number;
     fee?: number;
     serialNo?: string;
@@ -5667,6 +5823,9 @@ export const accountTransferApi = {
           transfer_date: input.transferDate,
           from_account: input.fromAccount,
           to_account: input.toAccount,
+          from_account_id: input.fromAccountId,
+          to_account_id: input.toAccountId,
+          fee_subject_code: input.feeSubjectCode,
           amount: input.amount,
           fee: input.fee,
           serial_no: input.serialNo,
@@ -5683,6 +5842,9 @@ export const accountTransferApi = {
     transferDate: string;
     fromAccount: string;
     toAccount: string;
+    fromAccountId: string;
+    toAccountId: string;
+    feeSubjectCode?: string;
     amount: number;
     fee?: number;
     serialNo?: string;
@@ -5695,6 +5857,9 @@ export const accountTransferApi = {
           transfer_date: input.transferDate,
           from_account: input.fromAccount,
           to_account: input.toAccount,
+          from_account_id: input.fromAccountId,
+          to_account_id: input.toAccountId,
+          fee_subject_code: input.feeSubjectCode,
           amount: input.amount,
           fee: input.fee,
           serial_no: input.serialNo,
@@ -6252,11 +6417,13 @@ export const inventoryStocktakeApi = {
   confirmInventoryStocktake: async (input: {
     id: string;
     companyId: string;
+    adjustmentAccountCode?: string;
   }): Promise<ApiResponse<InventoryStocktake>> => {
     try {
       const result = (await invoke("confirm_inventory_stocktake", {
         id: input.id,
         companyId: input.companyId,
+        adjustmentAccountCode: input.adjustmentAccountCode,
       })) as RawInventoryStocktake;
       return { success: true, data: mapInventoryStocktake(result) };
     } catch (error) {

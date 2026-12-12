@@ -11,7 +11,7 @@ test("inventory categories and warehouses are persisted as scoped master data", 
   const commandModules = read("src-tauri/src/commands.rs");
   const commandRegistry = read("src-tauri/src/lib.rs");
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /structured_inventory_master_data/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_categories/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_warehouses/);
@@ -72,7 +72,7 @@ test("inventory BOMs are versioned scoped master data with audited component lin
     "src/pages/operations/InventoryMasterWorkspace.tsx",
   );
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /versioned_inventory_boms/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_boms/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_bom_items/);
@@ -98,11 +98,9 @@ test("inventory BOMs are versioned scoped master data with audited component lin
   assert.match(api, /updateInventoryBom/);
 
   assert.match(workspace, /inventoryMasterDataApi\.getInventoryBoms/);
-  assert.match(workspace, /aria-label="物料清单编辑"/);
-  assert.match(
-    workspace,
-    /className="fixed inset-0 z-\[100\][^"]*"[\s\S]*aria-label="物料清单编辑"/,
-  );
+  assert.match(workspace, /InventoryEditor/);
+  assert.match(workspace, /label=\{names\[editing.kind\] \+ '编辑'\}/);
+  assert.match(read("src/components/operations/InventoryMasterParts.tsx"), /DocumentDialog/);
   assert.match(workspace, /物料清单/);
   assert.match(workspace, /损耗率/);
 });

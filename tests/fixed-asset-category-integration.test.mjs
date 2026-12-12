@@ -10,7 +10,7 @@ test("fixed assets reference structured categories and snapshot accounting polic
   const assets = read("src-tauri/src/commands/fixed_assets.rs");
   const categories = read("src-tauri/src/commands/asset_categories.rs");
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /name:\s*"structured_fixed_asset_categories"/);
   assert.match(database, /fixed_assets ADD COLUMN category_id/);
   assert.match(database, /fixed_assets ADD COLUMN depreciation_method/);
@@ -35,7 +35,9 @@ test("fixed asset editor selects an enabled category record", () => {
   assert.match(api, /export interface FixedAsset[\s\S]*categoryId: string \| null/);
   assert.match(api, /createFixedAsset:[\s\S]*categoryId: string/);
   assert.match(api, /category_id: input\.categoryId/);
-  assert.match(workspace, /useAssetCategoryStore/);
+  assert.match(workspace, /await getAssetCategories\(companyId!/);
+  assert.match(workspace, /useScopedCollection/);
+  assert.match(workspace, /validateAssetSnapshot/);
   assert.match(workspace, /categoryId/);
   assert.match(workspace, /请选择资产类别/);
   assert.match(workspace, /<select[\s\S]*?请选择资产类别/);

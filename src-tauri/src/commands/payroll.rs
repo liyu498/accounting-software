@@ -1,8 +1,13 @@
-use crate::commands::period_guard::ensure_period_label_open;
+use super::personnel_validation::{ensure_batch_unposted, payroll_net};
+use crate::commands::period_guard::ensure_period_label_open_on_connection;
 use crate::db::{CreatePayrollRecordInput, Database, PayrollRecord, UpdatePayrollRecordInput};
 use tauri::State;
 
-async fn payroll_by_id(id: &str, company_id: &str, db: &Database) -> Result<PayrollRecord, String> {
+async fn payroll_by_id(
+    id: &str,
+    company_id: &str,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<PayrollRecord, String> {
     sqlx::query_as(
         r#"
         SELECT p.*, e.name AS employee_name
@@ -13,7 +18,7 @@ async fn payroll_by_id(id: &str, company_id: &str, db: &Database) -> Result<Payr
     )
     .bind(id)
     .bind(company_id)
-    .fetch_one(db.pool())
+    .fetch_one(connection)
     .await
     .map_err(|error| format!("查询薪酬记录失败: {error}"))
 }
@@ -45,21 +50,25 @@ pub async fn create_payroll_record(
     input: CreatePayrollRecordInput,
     db: State<'_, Database>,
 ) -> Result<PayrollRecord, String> {
-    if input.period.trim().is_empty() || input.base_salary < 0.0 {
-        return Err("所属期不能为空且基本工资不能为负数".to_string());
-    }
     let bonus = input.bonus.unwrap_or(0.0);
     let tax_amount = input.tax_amount.unwrap_or(0.0);
     let social_personal = input.social_personal.unwrap_or(0.0);
-    if bonus < 0.0 || tax_amount < 0.0 || social_personal < 0.0 {
-        return Err("薪酬金额不能为负数".to_string());
-    }
-    ensure_period_label_open(db.pool(), &input.company_id, &input.period, "新增工资表").await?;
+    let net_salary = payroll_net(input.base_salary, bonus, tax_amount, social_personal)?;
+    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
+    ensure_period_label_open_on_connection(&mut tx, &input.company_id, &input.period, "新增工资表")
+        .await?;
+    ensure_batch_unposted(
+        &mut tx,
+        &input.company_id,
+        input.period.trim(),
+        "payroll_records",
+    )
+    .await?;
     let employee_exists: Option<(String,)> =
         sqlx::query_as("SELECT id FROM employees WHERE id = ? AND company_id = ?")
             .bind(&input.employee_id)
             .bind(&input.company_id)
-            .fetch_optional(db.pool())
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|error| format!("查询人员档案失败: {error}"))?;
     if employee_exists.is_none() {
@@ -67,7 +76,6 @@ pub async fn create_payroll_record(
     }
 
     let id = uuid::Uuid::new_v4().to_string();
-    let net_salary = input.base_salary + bonus - tax_amount - social_personal;
     sqlx::query(
         r#"
         INSERT INTO payroll_records (
@@ -84,11 +92,13 @@ pub async fn create_payroll_record(
     .bind(tax_amount)
     .bind(social_personal)
     .bind(net_salary)
-    .execute(db.pool())
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("新增薪酬行失败: {error}"))?;
 
-    payroll_by_id(&id, &input.company_id, &db).await
+    let row = payroll_by_id(&id, &input.company_id, &mut tx).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(row)
 }
 
 #[tauri::command]
@@ -96,22 +106,21 @@ pub async fn update_payroll_record(
     input: UpdatePayrollRecordInput,
     db: State<'_, Database>,
 ) -> Result<PayrollRecord, String> {
-    if input.id.trim().is_empty() || input.period.trim().is_empty() || input.base_salary < 0.0 {
+    if input.id.trim().is_empty() || input.period.trim().is_empty() {
         return Err("薪酬行、所属期不能为空且基本工资不能为负数".to_string());
     }
     let bonus = input.bonus.unwrap_or(0.0);
     let tax_amount = input.tax_amount.unwrap_or(0.0);
     let social_personal = input.social_personal.unwrap_or(0.0);
-    if bonus < 0.0 || tax_amount < 0.0 || social_personal < 0.0 {
-        return Err("薪酬金额不能为负数".to_string());
-    }
+    let net_salary = payroll_net(input.base_salary, bonus, tax_amount, social_personal)?;
+    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
 
     let status: Option<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT status, voucher_id, period FROM payroll_records WHERE id = ? AND company_id = ?",
     )
     .bind(&input.id)
     .bind(&input.company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| format!("查询薪酬行失败: {error}"))?;
     match status {
@@ -119,14 +128,33 @@ pub async fn update_payroll_record(
             return Err("该薪酬行已生成凭证，不可直接修改".to_string());
         }
         Some((_, _, current_period)) => {
-            ensure_period_label_open(db.pool(), &input.company_id, &current_period, "修改工资表")
-                .await?;
+            ensure_period_label_open_on_connection(
+                &mut tx,
+                &input.company_id,
+                &current_period,
+                "修改工资表",
+            )
+            .await?;
+            ensure_batch_unposted(
+                &mut tx,
+                &input.company_id,
+                &current_period,
+                "payroll_records",
+            )
+            .await?;
             if current_period != input.period.trim() {
-                ensure_period_label_open(
-                    db.pool(),
+                ensure_period_label_open_on_connection(
+                    &mut tx,
                     &input.company_id,
                     &input.period,
                     "调整工资表所属期",
+                )
+                .await?;
+                ensure_batch_unposted(
+                    &mut tx,
+                    &input.company_id,
+                    input.period.trim(),
+                    "payroll_records",
                 )
                 .await?;
             }
@@ -138,15 +166,14 @@ pub async fn update_payroll_record(
         sqlx::query_as("SELECT id FROM employees WHERE id = ? AND company_id = ?")
             .bind(&input.employee_id)
             .bind(&input.company_id)
-            .fetch_optional(db.pool())
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|error| format!("查询人员档案失败: {error}"))?;
     if employee_exists.is_none() {
         return Err("人员不属于当前账套".to_string());
     }
 
-    let net_salary = input.base_salary + bonus - tax_amount - social_personal;
-    sqlx::query(
+    let affected = sqlx::query(
         r#"
         UPDATE payroll_records
         SET employee_id = ?, period = ?, base_salary = ?, bonus = ?, tax_amount = ?,
@@ -163,9 +190,14 @@ pub async fn update_payroll_record(
     .bind(net_salary)
     .bind(&input.id)
     .bind(&input.company_id)
-    .execute(db.pool())
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("更新薪酬行失败: {error}"))?;
 
-    payroll_by_id(&input.id, &input.company_id, &db).await
+    if affected.rows_affected() != 1 {
+        return Err("未找到可编辑的本账套薪酬行".into());
+    }
+    let row = payroll_by_id(&input.id, &input.company_id, &mut tx).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(row)
 }

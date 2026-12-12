@@ -25,6 +25,8 @@ tauri-plugin-dialog = "2.7.1"
 base64 = "0.22.1"
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls"] }
 sha2 = "0.10.9"
+num-bigint = "0.4"
+futures-util = "0.3"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

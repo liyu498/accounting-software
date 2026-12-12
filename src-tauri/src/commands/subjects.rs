@@ -31,9 +31,10 @@ pub async fn get_subjects_by_type(
 #[tauri::command]
 pub async fn create_subject(
     input: CreateAccountCodeInput,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<AccountCode, String> {
-    crate::commands::accounts::create_account_code(input, db).await
+    crate::commands::accounts::create_account_code(input, auth_token, db).await
 }
 
 #[tauri::command]
@@ -41,18 +42,28 @@ pub async fn update_subject(
     code: String,
     company_id: String,
     input: CreateAccountCodeInput,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<AccountCode, String> {
-    crate::commands::accounts::update_account_code(code, company_id, input, db).await
+    crate::commands::accounts::update_account_code(code, company_id, input, auth_token, db).await
 }
 
 #[tauri::command]
 pub async fn delete_subject(
     code: String,
     company_id: String,
+    expected_account: AccountCode,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<(), String> {
-    crate::commands::accounts::delete_account_code(code, company_id, db).await
+    crate::commands::accounts::delete_account_code(
+        code,
+        company_id,
+        expected_account,
+        auth_token,
+        db,
+    )
+    .await
 }
 
 #[tauri::command]

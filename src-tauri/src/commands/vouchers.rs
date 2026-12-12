@@ -1,5 +1,8 @@
 use crate::commands::auth::authenticated_actor;
-use crate::commands::period_guard::ensure_period_id_open;
+use crate::commands::currency_revaluation_batches::{
+    self as revaluation, Action as RevaluationAction,
+};
+use crate::commands::period_guard::{ensure_period_id_open, ensure_period_id_open_on_connection};
 use crate::db::{
     CreateVoucherEntryInput, CreateVoucherInput, Database, UpdateVoucherInput, Voucher,
     VoucherEntry, VoucherLog,
@@ -198,7 +201,7 @@ pub async fn query_vouchers(
 
     let sqlite_where = format!(" WHERE {}", sqlite_conditions.join(" AND "));
     let data_sql = format!(
-        "SELECT v.* FROM vouchers v{} ORDER BY v.voucher_date ASC, v.sequence_num ASC LIMIT ? OFFSET ?",
+        "SELECT v.* FROM vouchers v{} ORDER BY v.voucher_date ASC, v.sequence_num ASC, v.id ASC LIMIT ? OFFSET ?",
         sqlite_where
     );
 
@@ -535,6 +538,52 @@ pub async fn create_voucher(
         .begin()
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &input.company_id, &input.period_id, "新增凭证")
+        .await?;
+
+    if input.business_source_kind.as_deref() == Some("account_transfer") {
+        super::account_transfers::validate_voucher_source(
+            &mut tx,
+            &input.company_id,
+            input.business_source_id.as_deref().unwrap_or(""),
+            &suggestion_period,
+            total_debit,
+        )
+        .await?;
+    }
+    if input.business_source_kind.as_deref() == Some("document_record") {
+        super::document_records::validate_voucher_source(
+            &mut tx,
+            &input.company_id,
+            input.business_source_id.as_deref().unwrap_or(""),
+            &suggestion_period,
+            total_debit,
+        )
+        .await?;
+    }
+
+    if input.business_source_kind.as_deref() == Some("business_order") {
+        super::business_orders::validate_voucher_source(
+            &mut tx,
+            &input.company_id,
+            input.business_source_id.as_deref().unwrap_or(""),
+            &suggestion_period,
+            total_debit,
+        )
+        .await?;
+    }
+
+    if input.business_source_kind.as_deref() == Some("cost_carryover") {
+        super::cost_carryover_records::validate_voucher_source(
+            &mut tx,
+            &input.company_id,
+            input.business_source_id.as_deref().unwrap_or(""),
+            &suggestion_period,
+            &input.voucher_date,
+            &input.entries,
+        )
+        .await?;
+    }
 
     sqlx::query(
         r#"
@@ -564,6 +613,12 @@ pub async fn create_voucher(
 
     // Insert entries
     for (line_num, entry) in input.entries.iter().enumerate() {
+        super::currency_amounts::ensure_foreign_currency(
+            entry.currency_id.as_deref(),
+            &input.company_id,
+            &mut tx,
+        )
+        .await?;
         let entry_id = uuid::Uuid::new_v4().to_string();
         // Build full hierarchical account name for display
         let display_name =
@@ -572,8 +627,8 @@ pub async fn create_voucher(
             r#"
             INSERT INTO voucher_entries (id, voucher_id, line_num, account_code, account_name,
                 direction, amount, summary, auxiliary_type, auxiliary_id, doc_number,
-                quantity, unit_price, unit, currency_id, exchange_rate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                quantity, unit_price, unit, currency_id, exchange_rate, original_amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&entry_id)
@@ -592,6 +647,7 @@ pub async fn create_voucher(
         .bind(&entry.unit)
         .bind(&entry.currency_id)
         .bind(entry.exchange_rate)
+        .bind(entry.original_amount)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to create voucher entry: {}", e))?;
@@ -858,9 +914,13 @@ pub async fn update_voucher(
 
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &existing.period_id, "修改凭证")
+        .await?;
+    revaluation::ensure_not_managed(&mut tx, &company_id, &input.id).await?;
+    super::currency_attributions::ensure_unlinked(&mut tx, &company_id, &input.id).await?;
 
     // Capture before state for audit
     let before_data = serde_json::to_string(&existing).unwrap_or_default();
@@ -926,6 +986,12 @@ pub async fn update_voucher(
 
         // Validate account codes
         for (i, entry) in entries.iter().enumerate() {
+            super::currency_amounts::ensure_foreign_currency(
+                entry.currency_id.as_deref(),
+                &company_id,
+                &mut tx,
+            )
+            .await?;
             let code_info: Option<(i32,)> = sqlx::query_as(
                 "SELECT is_detail FROM account_codes WHERE code = ? AND company_id = ?",
             )
@@ -964,8 +1030,8 @@ pub async fn update_voucher(
                 r#"
                 INSERT INTO voucher_entries (id, voucher_id, line_num, account_code, account_name,
                     direction, amount, summary, auxiliary_type, auxiliary_id, doc_number,
-                    quantity, unit_price, unit, currency_id, exchange_rate)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    quantity, unit_price, unit, currency_id, exchange_rate, original_amount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 "#,
             )
             .bind(&entry_id)
@@ -984,6 +1050,7 @@ pub async fn update_voucher(
             .bind(&entry.unit)
             .bind(&entry.currency_id)
             .bind(entry.exchange_rate)
+            .bind(entry.original_amount)
             .execute(&mut *tx)
             .await
             .map_err(|e| format!("Failed to create entry: {}", e))?;
@@ -1090,9 +1157,21 @@ pub async fn delete_voucher(
     let before_data = serde_json::to_string(&voucher).unwrap_or_default();
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &voucher.period_id, "删除凭证")
+        .await?;
+    let managed = revaluation::prepare(
+        &mut tx,
+        &voucher,
+        RevaluationAction::Cancel,
+        &actor,
+        &now,
+        None,
+    )
+    .await?;
+    super::currency_attributions::ensure_unlinked(&mut tx, &company_id, &id).await?;
     let affected = sqlx::query(
         "UPDATE vouchers SET is_deleted = 1, deleted_at = ?, modified_by = ?, modified_at = ? WHERE id = ? AND company_id = ? AND status = 'draft' AND is_deleted = 0",
     )
@@ -1107,6 +1186,8 @@ pub async fn delete_voucher(
     if affected.rows_affected() != 1 {
         return Err("凭证状态已变化，请刷新后重试".to_string());
     }
+
+    let managed_seal = revaluation::finish(&mut tx, managed).await?;
 
     let updated: Voucher = sqlx::query_as("SELECT * FROM vouchers WHERE id = ? AND company_id = ?")
         .bind(&id)
@@ -1134,6 +1215,7 @@ pub async fn delete_voucher(
         &mut tx,
     )
     .await?;
+    revaluation::verify_seal(&mut tx, managed_seal.as_ref()).await?;
     tx.commit()
         .await
         .map_err(|e| format!("Commit error: {}", e))?;
@@ -1146,16 +1228,21 @@ pub async fn delete_voucher(
 pub async fn get_deleted_vouchers(
     company_id: String,
     db: State<'_, Database>,
-) -> Result<Vec<Voucher>, String> {
+) -> Result<Vec<VoucherWithEntries>, String> {
     let vouchers: Vec<Voucher> = sqlx::query_as(
-        "SELECT * FROM vouchers WHERE company_id = ? AND is_deleted = 1 ORDER BY deleted_at DESC",
+        "SELECT * FROM vouchers WHERE company_id = ? AND is_deleted = 1 ORDER BY deleted_at DESC, id DESC",
     )
     .bind(&company_id)
     .fetch_all(db.pool())
     .await
     .map_err(|e| format!("Database error: {}", e))?;
 
-    Ok(vouchers)
+    let mut result = Vec::with_capacity(vouchers.len());
+    for voucher in vouchers {
+        let entries = fetch_entries(&voucher.id, db.pool()).await?;
+        result.push(VoucherWithEntries { voucher, entries });
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1184,9 +1271,13 @@ pub async fn restore_voucher(
     let before_data = serde_json::to_string(&voucher).unwrap_or_default();
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &voucher.period_id, "恢复凭证")
+        .await?;
+    revaluation::ensure_not_managed(&mut tx, &company_id, &id).await?;
+    super::currency_attributions::ensure_unlinked(&mut tx, &company_id, &id).await?;
     let affected = sqlx::query(
         "UPDATE vouchers SET is_deleted = 0, deleted_at = NULL, modified_by = ?, modified_at = ? WHERE id = ? AND company_id = ? AND is_deleted = 1",
     )
@@ -1262,9 +1353,13 @@ pub async fn permanent_delete_voucher(
 
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &voucher.period_id, "永久删除凭证")
+        .await?;
+    revaluation::ensure_not_managed(&mut tx, &company_id, &id).await?;
+    super::currency_attributions::ensure_unlinked(&mut tx, &company_id, &id).await?;
 
     sqlx::query(
         "UPDATE automation_jobs SET generated_voucher_id = NULL, generated_voucher_number = NULL, status = 'confirmed', updated_at = datetime('now') WHERE generated_voucher_id = ? AND company_id = ?",
@@ -1417,9 +1512,23 @@ pub async fn approve_voucher(
 
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &voucher.period_id, "审核凭证")
+        .await?;
+
+    let managed = revaluation::prepare(
+        &mut tx,
+        &voucher,
+        RevaluationAction::Approve,
+        &approved_by,
+        &now,
+        None,
+    )
+    .await?;
+
+    validate_saved_currency_entries(&id, &company_id, &mut tx).await?;
 
     let before_data = serde_json::to_string(&voucher).unwrap_or_default();
 
@@ -1436,6 +1545,8 @@ pub async fn approve_voucher(
 
     // Update account balances for all entries
     update_balances_on_approve(&id, &voucher.period_id, &mut tx).await?;
+
+    let managed_seal = revaluation::finish(&mut tx, managed).await?;
 
     // Audit log
     let updated: Voucher = sqlx::query_as("SELECT * FROM vouchers WHERE id = ? AND company_id = ?")
@@ -1454,6 +1565,7 @@ pub async fn approve_voucher(
         &mut tx,
     )
     .await?;
+    revaluation::verify_seal(&mut tx, managed_seal.as_ref()).await?;
 
     tx.commit()
         .await
@@ -1512,9 +1624,22 @@ pub async fn reverse_approve_voucher(
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &voucher.period_id, "反审核凭证")
+        .await?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let managed = revaluation::prepare(
+        &mut tx,
+        &voucher,
+        RevaluationAction::Unapprove,
+        &actor,
+        &now,
+        None,
+    )
+    .await?;
+    super::currency_attributions::ensure_unlinked(&mut tx, &company_id, &id).await?;
 
     let before_data = serde_json::to_string(&voucher).unwrap_or_default();
 
@@ -1527,6 +1652,8 @@ pub async fn reverse_approve_voucher(
 
     // Reverse account balances
     update_balances_on_reverse_approve(&id, &voucher.period_id, &mut tx).await?;
+
+    let managed_seal = revaluation::finish(&mut tx, managed).await?;
 
     let updated: Voucher = sqlx::query_as("SELECT * FROM vouchers WHERE id = ? AND company_id = ?")
         .bind(&id)
@@ -1544,6 +1671,7 @@ pub async fn reverse_approve_voucher(
         &mut tx,
     )
     .await?;
+    revaluation::verify_seal(&mut tx, managed_seal.as_ref()).await?;
 
     tx.commit()
         .await
@@ -1587,6 +1715,9 @@ pub async fn reverse_voucher(
     }
     if original.status == "draft" {
         return Err("草稿凭证无需红冲，可直接删除".to_string());
+    }
+    if original.status != "approved" || original.is_deleted != 0 {
+        return Err("只能红冲已审核且未删除的凭证".into());
     }
 
     // Check period is open for the reversal
@@ -1634,11 +1765,35 @@ pub async fn reverse_voucher(
 
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &original.period_id, "红冲凭证")
+        .await?;
+    let actual: Voucher = sqlx::query_as("SELECT * FROM vouchers WHERE id=? AND company_id=?")
+        .bind(&id)
+        .bind(&company_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if serde_json::to_value(&actual).map_err(|e| e.to_string())?
+        != serde_json::to_value(&original).map_err(|e| e.to_string())?
+        || actual.status != "approved"
+        || actual.is_deleted != 0
+    {
+        return Err("原凭证已变化或已红冲，请刷新核对".into());
+    }
+    let managed = revaluation::prepare(
+        &mut tx,
+        &actual,
+        RevaluationAction::Reverse,
+        &reversed_by,
+        &now,
+        Some(&reversal_id),
+    )
+    .await?;
 
-    // Create reversal voucher with reversed debit/credit
+    // Preserve the accounting side and negate amounts so red reversals cancel turnover too.
     sqlx::query(
         r#"
         INSERT INTO vouchers (id, company_id, period_id, voucher_word_id, voucher_number, sequence_num,
@@ -1656,8 +1811,8 @@ pub async fn reverse_voucher(
     .bind(&original.voucher_date)
     .bind(format!("红冲凭证: {}", original.voucher_number))
     .bind(0)
-    .bind(original.total_credit) // swap: original credit becomes reversal debit
-    .bind(original.total_debit)  // swap: original debit becomes reversal credit
+    .bind(-original.total_debit)
+    .bind(-original.total_credit)
     .bind(&reversed_by)
     .bind(&now)
     .bind(&reversed_by)
@@ -1668,21 +1823,16 @@ pub async fn reverse_voucher(
     .await
     .map_err(|e| format!("Failed to create reversal: {}", e))?;
 
-    // Create reversed entries (swap directions)
+    // Keep auxiliary dimensions and source references unchanged.
+    let mut reversal_entries = Vec::new();
     for entry in &entries {
         let entry_id = uuid::Uuid::new_v4().to_string();
-        let reversed_direction = match entry.direction.as_str() {
-            "debit" => "credit",
-            "credit" => "debit",
-            _ => &entry.direction,
-        };
-
         sqlx::query(
             r#"
             INSERT INTO voucher_entries (id, voucher_id, line_num, account_code, account_name,
                 direction, amount, summary, auxiliary_type, auxiliary_id, doc_number,
-                quantity, unit_price, unit, currency_id, exchange_rate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                quantity, unit_price, unit, currency_id, exchange_rate, original_amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&entry_id)
@@ -1690,8 +1840,8 @@ pub async fn reverse_voucher(
         .bind(entry.line_num)
         .bind(&entry.account_code)
         .bind(&entry.account_name)
-        .bind(reversed_direction)
-        .bind(entry.amount)
+        .bind(&entry.direction)
+        .bind(-entry.amount)
         .bind(&entry.summary)
         .bind(&entry.auxiliary_type)
         .bind(&entry.auxiliary_id)
@@ -1701,6 +1851,7 @@ pub async fn reverse_voucher(
         .bind(&entry.unit)
         .bind(&entry.currency_id)
         .bind(entry.exchange_rate)
+        .bind(entry.original_amount.map(|amount| -amount))
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to create reversal entry: {}", e))?;
@@ -1717,24 +1868,43 @@ pub async fn reverse_voucher(
             .await
             .map_err(|e| format!("Failed to copy reversal entry auxiliary: {}", e))?;
         }
+        reversal_entries.push((entry.id.clone(), entry_id));
+    }
+    if managed.is_none() {
+        for (source, reversal) in reversal_entries {
+            super::currency_attributions::copy_reversal(
+                &mut tx,
+                &company_id,
+                &source,
+                &reversal,
+                &reversed_by,
+            )
+            .await?;
+        }
     }
 
     copy_voucher_tag_links(&id, &reversal_id, &company_id, &mut tx).await?;
 
     // Mark original as reversed
-    sqlx::query(
-        "UPDATE vouchers SET status = 'reversed', reversed_by = ?, reversed_at = ? WHERE id = ? AND company_id = ?",
+    let marked=sqlx::query(
+        "UPDATE vouchers SET status = 'reversed', reversed_by = ?, reversed_at = ? WHERE id = ? AND company_id = ? AND status='approved' AND is_deleted=0 AND version=?",
     )
     .bind(&reversed_by)
     .bind(&now)
     .bind(&id)
     .bind(&company_id)
+    .bind(original.version)
     .execute(&mut *tx)
     .await
     .map_err(|e| format!("Failed to mark original as reversed: {}", e))?;
+    if marked.rows_affected() != 1 {
+        return Err("原凭证已变化或已红冲，红冲已回滚".into());
+    }
 
     // Update balances for the reversal voucher (it's auto-approved)
     update_balances_on_approve(&reversal_id, &original.period_id, &mut tx).await?;
+
+    let managed_seal = revaluation::finish(&mut tx, managed).await?;
 
     // Audit log
     log_voucher_operation_raw(
@@ -1746,6 +1916,7 @@ pub async fn reverse_voucher(
         &mut tx,
     )
     .await?;
+    revaluation::verify_seal(&mut tx, managed_seal.as_ref()).await?;
 
     tx.commit()
         .await
@@ -1811,9 +1982,12 @@ pub async fn copy_voucher(
 
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &original.period_id, "复制凭证")
+        .await?;
+    revaluation::ensure_not_managed(&mut tx, &company_id, &id).await?;
 
     sqlx::query(
         r#"
@@ -1846,8 +2020,8 @@ pub async fn copy_voucher(
             r#"
             INSERT INTO voucher_entries (id, voucher_id, line_num, account_code, account_name,
                 direction, amount, summary, auxiliary_type, auxiliary_id, doc_number,
-                quantity, unit_price, unit, currency_id, exchange_rate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                quantity, unit_price, unit, currency_id, exchange_rate, original_amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&entry_id)
@@ -1866,6 +2040,7 @@ pub async fn copy_voucher(
         .bind(&entry.unit)
         .bind(&entry.currency_id)
         .bind(entry.exchange_rate)
+        .bind(entry.original_amount)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to copy entry: {}", e))?;
@@ -1946,6 +2121,7 @@ pub async fn reorganize_voucher_numbers(
         .begin()
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    ensure_period_id_open_on_connection(&mut tx, &company_id, &period_id, "整理凭证号").await?;
     let mut changed_count = 0usize;
 
     // Get all voucher words for this period
@@ -2054,7 +2230,7 @@ pub async fn batch_approve_vouchers(
 
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
 
@@ -2072,6 +2248,19 @@ pub async fn batch_approve_vouchers(
                 continue;
             }
 
+            ensure_period_id_open_on_connection(&mut tx, &company_id, &v.period_id, "批量审核凭证")
+                .await?;
+            let managed = revaluation::prepare(
+                &mut tx,
+                &v,
+                RevaluationAction::Approve,
+                &approved_by,
+                &now,
+                None,
+            )
+            .await?;
+            validate_saved_currency_entries(id, &company_id, &mut tx).await?;
+
             sqlx::query(
                 "UPDATE vouchers SET status = 'approved', approved_by = ?, approved_at = ? WHERE id = ? AND company_id = ?",
             )
@@ -2084,6 +2273,8 @@ pub async fn batch_approve_vouchers(
             .map_err(|e| format!("Failed to approve voucher {}: {}", id, e))?;
 
             update_balances_on_approve(id, &v.period_id, &mut tx).await?;
+
+            let managed_seal = revaluation::finish(&mut tx, managed).await?;
 
             let updated: Voucher =
                 sqlx::query_as("SELECT * FROM vouchers WHERE id = ? AND company_id = ?")
@@ -2103,9 +2294,11 @@ pub async fn batch_approve_vouchers(
                 &mut tx,
             )
             .await?;
+            revaluation::verify_seal(&mut tx, managed_seal.as_ref()).await?;
         }
     }
 
+    revaluation::verify_batch(&mut tx, &company_id, &ids).await?;
     tx.commit()
         .await
         .map_err(|e| format!("Commit error: {}", e))?;
@@ -2130,7 +2323,7 @@ pub async fn batch_reverse_approve_vouchers(
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
 
@@ -2148,19 +2341,24 @@ pub async fn batch_reverse_approve_vouchers(
                 continue;
             }
 
-            // Check period is open
-            let period_status: Option<(String,)> =
-                sqlx::query_as("SELECT status FROM accounting_periods WHERE id = ?")
-                    .bind(&v.period_id)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(|e| format!("Database error: {}", e))?;
-
-            if let Some((status,)) = period_status {
-                if status != "open" {
-                    continue;
-                }
-            }
+            ensure_period_id_open_on_connection(
+                &mut tx,
+                &company_id,
+                &v.period_id,
+                "批量反审核凭证",
+            )
+            .await?;
+            let now = chrono::Utc::now().to_rfc3339();
+            let managed = revaluation::prepare(
+                &mut tx,
+                &v,
+                RevaluationAction::Unapprove,
+                &actor,
+                &now,
+                None,
+            )
+            .await?;
+            super::currency_attributions::ensure_unlinked(&mut tx, &company_id, id).await?;
 
             sqlx::query("UPDATE vouchers SET status = 'draft', approved_by = NULL, approved_at = NULL WHERE id = ? AND company_id = ?")
                 .bind(id)
@@ -2170,6 +2368,8 @@ pub async fn batch_reverse_approve_vouchers(
                 .map_err(|e| format!("Failed to reverse approve {}: {}", id, e))?;
 
             update_balances_on_reverse_approve(id, &v.period_id, &mut tx).await?;
+
+            let managed_seal = revaluation::finish(&mut tx, managed).await?;
 
             let updated: Voucher =
                 sqlx::query_as("SELECT * FROM vouchers WHERE id = ? AND company_id = ?")
@@ -2189,9 +2389,11 @@ pub async fn batch_reverse_approve_vouchers(
                 &mut tx,
             )
             .await?;
+            revaluation::verify_seal(&mut tx, managed_seal.as_ref()).await?;
         }
     }
 
+    revaluation::verify_batch(&mut tx, &company_id, &ids).await?;
     tx.commit()
         .await
         .map_err(|e| format!("Commit error: {}", e))?;
@@ -2406,39 +2608,91 @@ async fn copy_voucher_tag_links(
     Ok(())
 }
 
-fn validate_entries(entries: &[CreateVoucherEntryInput]) -> Result<(f64, f64), String> {
-    if entries.is_empty() {
-        return Err("凭证分录不能为空".to_string());
+async fn validate_saved_currency_entries(
+    id: &str,
+    company_id: &str,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<(), String> {
+    let entries: Vec<VoucherEntry> =
+        sqlx::query_as("SELECT * FROM voucher_entries WHERE voucher_id=? ORDER BY line_num")
+            .bind(id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| error.to_string())?;
+    for entry in &entries {
+        super::currency_amounts::validate_currency_amount(
+            entry.currency_id.as_deref(),
+            entry.original_amount,
+            entry.exchange_rate,
+            entry.amount,
+        )?;
+        super::currency_amounts::ensure_foreign_currency(
+            entry.currency_id.as_deref(),
+            company_id,
+            connection,
+        )
+        .await?;
     }
+    let totals = voucher_amount_totals(entries.iter().map(|e| (e.direction.as_str(), e.amount)))?;
+    let header: (f64, f64) =
+        sqlx::query_as("SELECT total_debit,total_credit FROM vouchers WHERE id=? AND company_id=?")
+            .bind(id)
+            .bind(company_id)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|e| e.to_string())?;
+    if super::currency_opening::cents(header.0)? != super::currency_opening::cents(totals.0)?
+        || super::currency_opening::cents(header.1)? != super::currency_opening::cents(totals.1)?
+    {
+        return Err("凭证表头与分录金额不一致，请重新保存草稿并核对".into());
+    }
+    Ok(())
+}
 
-    let mut total_debit = 0.0;
-    let mut total_credit = 0.0;
-
-    for (i, entry) in entries.iter().enumerate() {
-        if entry.amount <= 0.0 {
-            return Err(format!("第{}行: 金额必须大于0", i + 1));
+fn voucher_amount_totals<'a>(
+    entries: impl Iterator<Item = (&'a str, f64)>,
+) -> Result<(f64, f64), String> {
+    let mut debit = num_bigint::BigInt::from(0);
+    let mut credit = num_bigint::BigInt::from(0);
+    let mut count = 0;
+    for (i, (direction, amount)) in entries.enumerate() {
+        count += 1;
+        if !amount.is_finite() || amount == 0.0 {
+            return Err(format!(
+                "第{}行: 金额必须为有限非零数值，红字使用负数",
+                i + 1
+            ));
         }
-
-        match entry.direction.as_str() {
-            "debit" => total_debit += entry.amount,
-            "credit" => total_credit += entry.amount,
+        let units =
+            super::currency_opening::cents(amount).map_err(|e| format!("第{}行: {e}", i + 1))?;
+        match direction {
+            "debit" => debit += units,
+            "credit" => credit += units,
             _ => return Err(format!("第{}行: 方向必须是 debit 或 credit", i + 1)),
         }
     }
-
-    let diff = (total_debit - total_credit).abs();
-    if diff > 0.001 {
-        return Err(format!(
-            "借贷不平衡: 借方合计{} ≠ 贷方合计{}，差异{}",
-            total_debit, total_credit, diff
-        ));
+    if count < 2 {
+        return Err("凭证至少需要两条分录".into());
     }
-
-    if total_debit <= 0.0 && total_credit <= 0.0 {
-        return Err("凭证金额必须大于0".to_string());
+    if debit != credit {
+        return Err("借贷不平衡，请按本币两位金额逐笔核对".into());
     }
-
-    Ok((total_debit, total_credit))
+    Ok((
+        super::currency_amounts::base_value(&debit)?,
+        super::currency_amounts::base_value(&credit)?,
+    ))
+}
+fn validate_entries(entries: &[CreateVoucherEntryInput]) -> Result<(f64, f64), String> {
+    for (i, entry) in entries.iter().enumerate() {
+        super::currency_amounts::validate_currency_amount(
+            entry.currency_id.as_deref(),
+            entry.original_amount,
+            entry.exchange_rate,
+            entry.amount,
+        )
+        .map_err(|error| format!("第{}行: {error}", i + 1))?;
+    }
+    voucher_amount_totals(entries.iter().map(|e| (e.direction.as_str(), e.amount)))
 }
 
 async fn validate_voucher_date(
@@ -2497,6 +2751,10 @@ async fn update_balances_on_approve(
             .map_err(|e| format!("Database error: {}", e))?;
 
     for entry in &entries {
+        super::currency_opening::cents(entry.amount)?;
+        if !matches!(entry.direction.as_str(), "debit" | "credit") {
+            return Err("过账来源借贷方向无效".into());
+        }
         // Ensure account_balances row exists
         let exists: Option<(String,)> = sqlx::query_as(
             "SELECT id FROM account_balances WHERE period_id = ? AND account_code = ?",
@@ -2536,7 +2794,7 @@ async fn update_balances_on_approve(
         // balance and carry it through every later period for this account.
         if entry.direction == "debit" {
             sqlx::query(
-                "UPDATE account_balances SET period_debit = period_debit + ? WHERE period_id = ? AND account_code = ?",
+                "UPDATE account_balances SET period_debit = ROUND(period_debit + ?, 2) WHERE period_id = ? AND account_code = ?",
             )
             .bind(entry.amount)
             .bind(period_id)
@@ -2546,7 +2804,7 @@ async fn update_balances_on_approve(
             .map_err(|e| format!("Failed to update balance: {}", e))?;
         } else {
             sqlx::query(
-                "UPDATE account_balances SET period_credit = period_credit + ? WHERE period_id = ? AND account_code = ?",
+                "UPDATE account_balances SET period_credit = ROUND(period_credit + ?, 2) WHERE period_id = ? AND account_code = ?",
             )
             .bind(entry.amount)
             .bind(period_id)
@@ -2574,9 +2832,13 @@ async fn update_balances_on_reverse_approve(
             .map_err(|e| format!("Database error: {}", e))?;
 
     for entry in &entries {
+        super::currency_opening::cents(entry.amount)?;
+        if !matches!(entry.direction.as_str(), "debit" | "credit") {
+            return Err("反审核来源借贷方向无效".into());
+        }
         if entry.direction == "debit" {
             sqlx::query(
-                "UPDATE account_balances SET period_debit = period_debit - ? WHERE period_id = ? AND account_code = ?",
+                "UPDATE account_balances SET period_debit = ROUND(period_debit - ?, 2) WHERE period_id = ? AND account_code = ?",
             )
             .bind(entry.amount)
             .bind(period_id)
@@ -2586,7 +2848,7 @@ async fn update_balances_on_reverse_approve(
             .map_err(|e| format!("Failed to reverse balance: {}", e))?;
         } else {
             sqlx::query(
-                "UPDATE account_balances SET period_credit = period_credit - ? WHERE period_id = ? AND account_code = ?",
+                "UPDATE account_balances SET period_credit = ROUND(period_credit - ?, 2) WHERE period_id = ? AND account_code = ?",
             )
             .bind(entry.amount)
             .bind(period_id)
@@ -2609,13 +2871,13 @@ async fn normalize_account_balance_row(
     sqlx::query(
         r#"UPDATE account_balances
            SET closing_debit = CASE
-                 WHEN opening_debit - opening_credit + period_debit - period_credit > 0
-                 THEN opening_debit - opening_credit + period_debit - period_credit
+                 WHEN ROUND(opening_debit - opening_credit + period_debit - period_credit, 2) > 0
+                 THEN ROUND(opening_debit - opening_credit + period_debit - period_credit, 2)
                  ELSE 0
                END,
                closing_credit = CASE
-                 WHEN opening_debit - opening_credit + period_debit - period_credit < 0
-                 THEN -(opening_debit - opening_credit + period_debit - period_credit)
+                 WHEN ROUND(opening_debit - opening_credit + period_debit - period_credit, 2) < 0
+                 THEN -ROUND(opening_debit - opening_credit + period_debit - period_credit, 2)
                  ELSE 0
                END,
                updated_at = datetime('now')
@@ -2813,6 +3075,9 @@ pub struct ImportEntryInput {
     pub account_full_name: Option<String>,
     pub direction: String,
     pub amount: f64,
+    pub currency_id: Option<String>,
+    pub original_amount: Option<f64>,
+    pub exchange_rate: Option<f64>,
     pub summary: String,
 }
 
@@ -3090,6 +3355,12 @@ pub async fn import_vouchers(
             return Err(format!("单次最多导入 {} 条分录", MAX_VOUCHER_IMPORT_ROWS));
         }
         for (entry_index, entry) in voucher.entries.iter().enumerate() {
+            super::currency_amounts::validate_currency_amount(
+                entry.currency_id.as_deref(),
+                entry.original_amount,
+                entry.exchange_rate,
+                entry.amount,
+            )?;
             if entry.account_code.len() < 4
                 || entry.account_code.len() > 32
                 || !entry
@@ -3105,7 +3376,7 @@ pub async fn import_vouchers(
             }
             if !matches!(entry.direction.as_str(), "debit" | "credit")
                 || !entry.amount.is_finite()
-                || entry.amount <= 0.0
+                || entry.amount == 0.0
             {
                 return Err(format!(
                     "第 {} 张凭证第 {} 条分录方向或金额无效",
@@ -3127,6 +3398,17 @@ pub async fn import_vouchers(
         .begin()
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+
+    for voucher in &vouchers {
+        for entry in &voucher.entries {
+            super::currency_amounts::ensure_foreign_currency(
+                entry.currency_id.as_deref(),
+                &company_id,
+                &mut tx,
+            )
+            .await?;
+        }
+    }
 
     // Resolve voucher word — default to first word for the company if not specified
     let resolved_word_id: String = if voucher_word_id.is_empty() {
@@ -3212,33 +3494,15 @@ pub async fn import_vouchers(
 
     for (idx, v) in vouchers.iter().enumerate() {
         // Validate
-        let total_debit: f64 = v
-            .entries
-            .iter()
-            .filter(|e| e.direction == "debit")
-            .map(|e| e.amount)
-            .sum();
-        let total_credit: f64 = v
-            .entries
-            .iter()
-            .filter(|e| e.direction == "credit")
-            .map(|e| e.amount)
-            .sum();
-
-        if (total_debit - total_credit).abs() > 0.01 {
-            errors.push(format!(
-                "第{}行凭证借贷不平衡(借:{:.2} 贷:{:.2})",
-                idx + 1,
-                total_debit,
-                total_credit
-            ));
-            continue;
-        }
-
-        if v.entries.is_empty() {
-            errors.push(format!("第{}行凭证无分录", idx + 1));
-            continue;
-        }
+        let (total_debit, total_credit) =
+            match voucher_amount_totals(v.entries.iter().map(|e| (e.direction.as_str(), e.amount)))
+            {
+                Ok(totals) => totals,
+                Err(error) => {
+                    errors.push(format!("第{}张凭证: {error}", idx + 1));
+                    continue;
+                }
+            };
 
         // Auto-create missing account codes (with their parent chain)
         // Uses account_full_name (科目全称, underscore-separated path) to determine correct names
@@ -3647,8 +3911,8 @@ pub async fn import_vouchers(
             let entry_result = sqlx::query(
                 "INSERT INTO voucher_entries (id, voucher_id, line_num, account_code, account_name,
                     direction, amount, summary, auxiliary_type, auxiliary_id, doc_number,
-                    quantity, unit_price, unit, currency_id, exchange_rate)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+                    quantity, unit_price, unit, currency_id, exchange_rate, original_amount)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)",
             )
             .bind(&entry_id)
             .bind(&id)
@@ -3658,6 +3922,9 @@ pub async fn import_vouchers(
             .bind(&e.direction)
             .bind(e.amount)
             .bind(&e.summary)
+            .bind(&e.currency_id)
+            .bind(e.exchange_rate)
+            .bind(e.original_amount)
             .execute(&mut *tx)
             .await;
 
@@ -3704,7 +3971,7 @@ pub async fn delete_company_vouchers(
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
     let mut tx = db
         .pool()
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
 
@@ -3723,6 +3990,8 @@ pub async fn delete_company_vouchers(
     let now = chrono::Utc::now().to_rfc3339();
     let mut count = 0u64;
     for voucher in &vouchers {
+        revaluation::ensure_not_managed(&mut tx, &company_id, &voucher.id).await?;
+        super::currency_attributions::ensure_unlinked(&mut tx, &company_id, &voucher.id).await?;
         let before_data = serde_json::to_string(voucher).unwrap_or_default();
         let affected = sqlx::query(
             "UPDATE vouchers SET is_deleted = 1, deleted_at = ?, modified_by = ?, modified_at = ? WHERE id = ? AND company_id = ? AND status = 'draft' AND (is_deleted = 0 OR is_deleted IS NULL)",
@@ -3820,6 +4089,9 @@ pub async fn export_vouchers_excel(
         "方向",
         "金额",
         "状态",
+        "币种标识",
+        "原币金额",
+        "汇率",
     ];
     for (col, h) in headers.iter().enumerate() {
         sheet
@@ -3861,6 +4133,21 @@ pub async fn export_vouchers_excel(
             sheet
                 .write_string(row, 7, &v.status)
                 .map_err(|e| format!("{}", e))?;
+            if let Some(currency) = &e.currency_id {
+                sheet
+                    .write_string(row, 8, currency)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(original) = e.original_amount {
+                sheet
+                    .write_number(row, 9, original)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(rate) = e.exchange_rate {
+                sheet
+                    .write_number(row, 10, rate)
+                    .map_err(|e| e.to_string())?;
+            }
             row += 1;
         }
     }
@@ -3908,6 +4195,9 @@ pub struct ParsedVoucherRow {
     pub account_full_name: String,
     pub direction: String,
     pub amount: f64,
+    pub currency_id: Option<String>,
+    pub original_amount: Option<f64>,
+    pub exchange_rate: Option<f64>,
     pub errors: Vec<String>,
 }
 
@@ -3989,6 +4279,7 @@ pub async fn parse_voucher_excel(
         "凭证号",
         "凭证字号",
         "摘要",
+        "分录摘要",
         "科目编码",
         "科目全称",
         "科目名称",
@@ -3996,6 +4287,9 @@ pub async fn parse_voucher_excel(
         "贷方金额",
         "方向",
         "金额",
+        "币种标识",
+        "原币金额",
+        "汇率",
     ];
     let mut header_row_idx = 0usize;
     let mut col_map: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -4008,16 +4302,16 @@ pub async fn parse_voucher_excel(
         for (ci, cell) in row.iter().enumerate() {
             if let Some(s) = cell.get_string() {
                 let trimmed = s.trim();
-                for kw in &header_keywords {
-                    if trimmed.contains(kw) || *kw == trimmed {
-                        found += 1;
-                        // Insert both the actual header text AND the keyword
-                        // so lookups by keyword work even if header has extra text
-                        local_map.insert(trimmed.to_string(), ci);
-                        local_map.insert(kw.to_string(), ci);
-                        if trimmed.contains("凭证字号") {
-                            local_map.insert("凭证号".to_string(), ci);
-                        }
+                if let Some(kw) = header_keywords
+                    .iter()
+                    .filter(|kw| trimmed.contains(**kw))
+                    .max_by_key(|kw| kw.len())
+                {
+                    found += 1;
+                    local_map.insert(trimmed.to_string(), ci);
+                    local_map.insert(kw.to_string(), ci);
+                    if trimmed.contains("凭证字号") {
+                        local_map.insert("凭证号".to_string(), ci);
                     }
                 }
             }
@@ -4075,6 +4369,27 @@ pub async fn parse_voucher_excel(
 
         row_index += 1;
         let mut row_errors: Vec<String> = Vec::new();
+        let currency = get_cell_str(row, "币种标识", &col_map);
+        let currency_id = if currency.is_empty() {
+            None
+        } else {
+            Some(currency)
+        };
+        let mut optional = |label| {
+            let raw = get_cell_str(row, label, &col_map);
+            if raw.is_empty() {
+                return None;
+            }
+            match raw.replace(',', "").parse::<f64>() {
+                Ok(value) if value.is_finite() => Some(value),
+                _ => {
+                    row_errors.push(format!("{label}无效"));
+                    None
+                }
+            }
+        };
+        let original_amount = optional("原币金额");
+        let exchange_rate = optional("汇率");
 
         if format_type == "chronological" {
             let date_str = get_cell_str(row, "日期", &col_map);
@@ -4097,15 +4412,26 @@ pub async fn parse_voucher_excel(
             let debit = parse_amt(&debit_str);
             let credit = parse_amt(&credit_str);
 
-            let direction = if debit > 0.0 {
+            if debit != 0.0 && credit != 0.0 {
+                row_errors.push("借贷金额不能同时填写".to_string());
+            }
+            let direction = if debit != 0.0 {
                 "debit".to_string()
             } else {
                 "credit".to_string()
             };
-            let amount = if debit > 0.0 { debit } else { credit };
+            let amount = if debit != 0.0 { debit } else { credit };
 
-            if !amount.is_finite() || amount <= 0.0 {
-                row_errors.push("借贷金额均为零或负数".to_string());
+            if !amount.is_finite() || amount == 0.0 {
+                row_errors.push("借贷金额不能均为零或非有限数值".to_string());
+            }
+            if let Err(error) = super::currency_amounts::validate_currency_amount(
+                currency_id.as_deref(),
+                original_amount,
+                exchange_rate,
+                amount,
+            ) {
+                row_errors.push(error);
             }
             if acct_code.is_empty() {
                 row_errors.push("科目编码为空".to_string());
@@ -4125,6 +4451,9 @@ pub async fn parse_voucher_excel(
                 account_full_name: acct_full_name,
                 direction,
                 amount,
+                currency_id,
+                original_amount,
+                exchange_rate,
                 errors: row_errors,
             });
         } else {
@@ -4157,8 +4486,16 @@ pub async fn parse_voucher_excel(
             if acct_code.is_empty() {
                 row_errors.push("科目编码为空".to_string());
             }
-            if !amount.is_finite() || amount <= 0.0 {
-                row_errors.push("金额为零或负数".to_string());
+            if !amount.is_finite() || amount == 0.0 {
+                row_errors.push("金额不能为零或非有限数值".to_string());
+            }
+            if let Err(error) = super::currency_amounts::validate_currency_amount(
+                currency_id.as_deref(),
+                original_amount,
+                exchange_rate,
+                amount,
+            ) {
+                row_errors.push(error);
             }
 
             if !row_errors.is_empty() {
@@ -4179,6 +4516,9 @@ pub async fn parse_voucher_excel(
                 account_full_name: String::new(),
                 direction,
                 amount,
+                currency_id,
+                original_amount,
+                exchange_rate,
                 errors: row_errors,
             });
         }
@@ -4197,7 +4537,7 @@ pub async fn parse_voucher_excel(
 }
 
 /// Recalculate all account_balances for a company.
-/// This preserves draft status and recalculates balances from approved vouchers only.
+/// This preserves draft status and recalculates posted amounts, including red reversals.
 /// It also removes duplicate periods and creates missing periods between the
 /// earliest and latest existing accounting data.
 #[tauri::command]
@@ -4209,22 +4549,21 @@ pub async fn recalculate_balances(
     log::info!("Recalculating balances for company: {}", company_id);
 
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
-    let locked_periods: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM accounting_periods WHERE company_id = ? AND status != 'open'",
-    )
-    .bind(&company_id)
-    .fetch_one(db.pool())
-    .await
-    .map_err(|e| format!("校验会计期间失败: {}", e))?;
-    if locked_periods.0 > 0 {
-        return Err("账套存在已结账期间，不能重算余额；请先按会计期间顺序反结账".to_string());
-    }
-
     let mut tx = db
         .pool()
         .begin()
         .await
         .map_err(|e| format!("Transaction error: {}", e))?;
+    let locked_periods: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM accounting_periods WHERE company_id = ? AND status != 'open'",
+    )
+    .bind(&company_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("校验会计期间失败: {}", e))?;
+    if locked_periods.0 > 0 {
+        return Err("账套存在已结账期间，不能重算余额；请先按会计期间顺序反结账".to_string());
+    }
 
     // Step 0: Deduplicate periods — keep the earliest created one per (year, month)
     let dup_periods: Vec<(String, i32, i32)> = sqlx::query_as(
@@ -4396,26 +4735,39 @@ pub async fn recalculate_balances(
                 .unwrap_or((0.0, 0.0))
             };
 
-            // Sum debit/credit from approved, non-deleted vouchers in this period
-            let activity: (f64, f64) = sqlx::query_as(
-                r#"SELECT COALESCE(SUM(CASE WHEN ve.direction = 'debit' THEN ve.amount ELSE 0 END), 0),
-                          COALESCE(SUM(CASE WHEN ve.direction = 'credit' THEN ve.amount ELSE 0 END), 0)
+            // Validate and sum signed cents, including red reversals, without a SQL REAL sum.
+            let activity: Vec<(String, f64)> = sqlx::query_as(
+                r#"SELECT ve.direction, ve.amount
                    FROM voucher_entries ve
                    JOIN vouchers v ON ve.voucher_id = v.id
-                   WHERE v.period_id = ? AND ve.account_code = ? AND v.status = 'approved' AND (v.is_deleted = 0 OR v.is_deleted IS NULL)"#,
+                   WHERE v.period_id = ? AND ve.account_code = ? AND v.status IN ('approved', 'reversed') AND (v.is_deleted = 0 OR v.is_deleted IS NULL)"#,
             )
             .bind(period_id)
             .bind(code)
-            .fetch_one(&mut *tx)
+            .fetch_all(&mut *tx)
             .await
             .map_err(|e| format!("查询期间活动失败: {}", e))?;
 
-            let (period_debit, period_credit) = activity;
-            let closing_net = opening_debit - opening_credit + period_debit - period_credit;
-            let (closing_debit, closing_credit) = if closing_net > 0.001 {
-                (closing_net, 0.0)
-            } else if closing_net < -0.001 {
-                (0.0, -closing_net)
+            let mut debit_units = num_bigint::BigInt::from(0);
+            let mut credit_units = num_bigint::BigInt::from(0);
+            for (direction, amount) in activity {
+                let units = super::currency_opening::cents(amount)?;
+                match direction.as_str() {
+                    "debit" => debit_units += units,
+                    "credit" => credit_units += units,
+                    _ => return Err("重算来源存在无效借贷方向".into()),
+                }
+            }
+            let period_debit = super::currency_amounts::base_value(&debit_units)?;
+            let period_credit = super::currency_amounts::base_value(&credit_units)?;
+            let closing_net = super::currency_opening::cents(opening_debit)?
+                - super::currency_opening::cents(opening_credit)?
+                + debit_units
+                - credit_units;
+            let (closing_debit, closing_credit) = if closing_net.sign() == num_bigint::Sign::Plus {
+                (super::currency_amounts::base_value(&closing_net)?, 0.0)
+            } else if closing_net.sign() == num_bigint::Sign::Minus {
+                (0.0, super::currency_amounts::base_value(&(-closing_net))?)
             } else {
                 (0.0, 0.0)
             };
@@ -4495,6 +4847,532 @@ pub async fn recalculate_balances(
 mod account_balance_posting_tests {
     use super::{update_balances_on_approve, update_balances_on_reverse_approve};
     use crate::db::Database;
+    use tauri::Manager;
+
+    async fn closed_approval_attempt(batch: bool) {
+        use crate::commands::auth::{initialize_admin, login, InitializeAdminInput, LoginRequest};
+        let path =
+            std::env::temp_dir().join(format!("closed-voucher-write-{}", uuid::Uuid::new_v4()));
+        let database = Database::new(path.clone()).await.unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(database);
+        let db = app.state::<Database>();
+        let password = uuid::Uuid::new_v4().to_string();
+        initialize_admin(
+            InitializeAdminInput {
+                username: "closeguard".into(),
+                password: password.clone(),
+                real_name: "期间验收员".into(),
+            },
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        let token = login(
+            LoginRequest {
+                username: "closeguard".into(),
+                password,
+            },
+            db.clone(),
+        )
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+        for statement in [
+            "INSERT INTO companies (id,code,name) VALUES ('c1','CG','隔离关账验收')",
+            "INSERT INTO accounting_periods (id,company_id,period_year,period_month,start_date,end_date,status) VALUES ('p1','c1',2026,11,'2026-11-01','2026-11-30','closed')",
+            "INSERT INTO voucher_words (id,company_id,word_code,word_name) VALUES ('w1','c1','记','记')",
+            "INSERT INTO account_codes (company_id,code,name,account_type,normal_balance,level,is_detail) VALUES ('c1','1001','库存现金','asset','debit',1,1),('c1','2001','短期借款','liability','credit',1,1)",
+            "INSERT INTO vouchers (id,company_id,period_id,voucher_word_id,voucher_number,sequence_num,voucher_date,status,total_debit,total_credit) VALUES ('v1','c1','p1','w1','记字第001号',1,'2026-11-30','draft',-0.29,-0.29)",
+            "INSERT INTO voucher_entries (id,voucher_id,line_num,account_code,account_name,direction,amount) VALUES ('e1','v1',1,'1001','库存现金','debit',-0.29),('e2','v1',2,'2001','短期借款','credit',-0.29)",
+        ] { sqlx::query(statement).execute(db.pool()).await.unwrap(); }
+        let result = if batch {
+            super::batch_approve_vouchers(vec!["v1".into()], "c1".into(), token, db.clone()).await
+        } else {
+            super::approve_voucher("v1".into(), "c1".into(), token, db.clone())
+                .await
+                .map(|_| ())
+        };
+        let status: String = sqlx::query_scalar("SELECT status FROM vouchers WHERE id='v1'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        let balances: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM account_balances WHERE period_id='p1'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let logs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM voucher_logs WHERE voucher_id='v1' AND operation_type='approve'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "removes closed voucher fixture");
+        assert!(
+            result
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.contains("已结账")),
+            "closed voucher was approved: {result:?}"
+        );
+        assert_eq!(status, "draft");
+        assert_eq!((balances, logs), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn closed_period_rejects_individual_voucher_approval_without_posting() {
+        closed_approval_attempt(false).await;
+    }
+
+    #[tokio::test]
+    async fn closed_period_rejects_batch_voucher_approval_without_posting() {
+        closed_approval_attempt(true).await;
+    }
+
+    #[tokio::test]
+    async fn recycle_list_includes_original_entries_red_amounts_and_company_scope() {
+        let data_dir =
+            std::env::temp_dir().join(format!("voucher-recycle-contract-{}", uuid::Uuid::new_v4()));
+        let database = Database::new(data_dir.clone()).await.unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(database);
+        let db = app.state::<Database>();
+        for statement in [
+            "INSERT INTO companies (id, code, name) VALUES ('c1', 'R1', '回收验收一'), ('c2', 'R2', '回收验收二')",
+            "INSERT INTO accounting_periods (id, company_id, period_year, period_month, start_date, end_date) VALUES ('p1', 'c1', 2026, 11, '2026-11-01', '2026-11-30'), ('p2', 'c2', 2026, 11, '2026-11-01', '2026-11-30')",
+            "INSERT INTO voucher_words (id, company_id, word_code, word_name) VALUES ('w1', 'c1', '记', '记'), ('w2', 'c2', '记', '记')",
+            "INSERT INTO vouchers (id, company_id, period_id, voucher_word_id, voucher_number, sequence_num, voucher_date, is_deleted, deleted_at, total_debit, total_credit) VALUES ('v1', 'c1', 'p1', 'w1', '记字第001号', 1, '2026-11-01', 1, '2026-11-26', -25, -25), ('v2', 'c2', 'p2', 'w2', '记字第001号', 1, '2026-11-01', 1, '2026-11-26', 10, 10), ('active', 'c1', 'p1', 'w1', '记字第002号', 2, '2026-11-02', 0, NULL, 0, 0)",
+            "INSERT INTO voucher_entries (id, voucher_id, line_num, account_code, account_name, direction, amount) VALUES ('e1', 'v1', 1, '1001', '库存现金', 'debit', -25), ('e2', 'v1', 2, '2203', '预收账款', 'credit', -25)",
+        ] { sqlx::query(statement).execute(db.pool()).await.unwrap(); }
+        let rows = super::get_deleted_vouchers("c1".into(), db.clone())
+            .await
+            .unwrap();
+        let json = serde_json::to_value(rows).unwrap();
+        assert_eq!(json.as_array().unwrap().len(), 1);
+        assert_eq!(json[0]["id"], "v1");
+        assert!(
+            json[0]["entries"].is_array(),
+            "recycle UI requires full original entries"
+        );
+        assert_eq!(json[0]["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(json[0]["entries"][0]["amount"], -25.0);
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&data_dir, "removes recycle test database");
+    }
+
+    #[tokio::test]
+    async fn red_letter_voucher_create_edit_approve_reverse_and_carry_keep_signed_turnover() {
+        use crate::commands::auth::{initialize_admin, login, InitializeAdminInput, LoginRequest};
+        let data_dir =
+            std::env::temp_dir().join(format!("red-letter-lifecycle-{}", uuid::Uuid::new_v4()));
+        let database = Database::new(data_dir.clone())
+            .await
+            .expect("test database");
+        let app = tauri::test::mock_app();
+        app.manage(database);
+        let db = app.state::<Database>();
+        let password = format!("test-{}", uuid::Uuid::new_v4());
+        initialize_admin(
+            InitializeAdminInput {
+                username: "redtester".into(),
+                password: password.clone(),
+                real_name: "红字验收员".into(),
+            },
+            db.clone(),
+        )
+        .await
+        .expect("test actor");
+        let token = login(
+            LoginRequest {
+                username: "redtester".into(),
+                password,
+            },
+            db.clone(),
+        )
+        .await
+        .expect("test login")
+        .token
+        .expect("token");
+        for statement in [
+            "INSERT INTO companies (id, code, name) VALUES ('c1', 'RED', '红字验收账套')",
+            "INSERT INTO companies (id, code, name) VALUES ('c2', 'FX-OTHER', '外币隔离账套')",
+            "INSERT INTO currencies (id,company_id,code,name,exchange_rate,is_base) VALUES ('red-usd','c1','USD','美元',7.2,0)",
+            "INSERT INTO currencies (id,company_id,code,name,exchange_rate,is_base) VALUES ('other-usd','c2','USD','另一账套美元',7.2,0),('red-cny','c1','CNY','人民币',1,1)",
+            "INSERT INTO accounting_periods (id, company_id, period_year, period_month, start_date, end_date) VALUES ('p1', 'c1', 2026, 10, '2026-10-01', '2026-10-31'), ('p2', 'c1', 2026, 11, '2026-11-01', '2026-11-30')",
+            "INSERT INTO voucher_words (id, company_id, word_code, word_name) VALUES ('w1', 'c1', '记', '记')",
+            "INSERT INTO account_codes (company_id, code, name, account_type, normal_balance, level, is_detail) VALUES ('c1', '1001', '库存现金', 'asset', 'debit', 1, 1), ('c1', '2203', '预收账款', 'liability', 'credit', 1, 1)",
+            "INSERT INTO account_balances (id, period_id, account_code, opening_debit, closing_debit) VALUES ('b1', 'p1', '1001', 100, 100), ('b2', 'p2', '1001', 100, 100)",
+            "INSERT INTO account_balances (id, period_id, account_code, opening_credit, closing_credit) VALUES ('b3', 'p1', '2203', 100, 100), ('b4', 'p2', '2203', 100, 100)",
+        ] { sqlx::query(statement).execute(db.pool()).await.expect("seed accounting context"); }
+        let entry_values = |amount: f64| {
+            serde_json::json!([
+                { "account_code": "1001", "account_name": "库存现金", "direction": "debit", "amount": amount, "currency_id":"red-usd", "exchange_rate":5, "original_amount":amount/5.0 },
+                { "account_code": "2203", "account_name": "预收账款", "direction": "credit", "amount": amount }
+            ])
+        };
+        for currency in ["other-usd", "red-cny", "missing-currency"] {
+            let mut entries = entry_values(-30.0);
+            entries[0]["currency_id"] = serde_json::json!(currency);
+            let error = super::create_voucher(serde_json::from_value(serde_json::json!({"company_id":"c1","period_id":"p1","voucher_word_id":"w1","voucher_date":"2026-10-21","entries":entries})).unwrap(), token.clone(), db.clone()).await.unwrap_err();
+            assert!(error.contains("外币币种"));
+        }
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vouchers")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            count, 0,
+            "rejected currency references must roll back the complete voucher"
+        );
+        let created = super::create_voucher(serde_json::from_value(serde_json::json!({ "company_id": "c1", "period_id": "p1", "voucher_word_id": "w1", "voucher_date": "2026-10-21", "summary": "红字调整", "entries": entry_values(-30.0) })).unwrap(), token.clone(), db.clone()).await.expect("create signed voucher");
+        assert_eq!(created.voucher.total_debit, -30.0);
+        assert_eq!(created.entries[0].original_amount, Some(-6.0));
+        let updated = super::update_voucher(serde_json::from_value(serde_json::json!({ "id": created.voucher.id, "version": created.voucher.version, "entries": entry_values(-40.0) })).unwrap(), "c1".into(), token.clone(), db.clone()).await.expect("edit signed voucher");
+        assert_eq!(updated.entries[0].amount, -40.0);
+        assert_eq!(updated.entries[0].original_amount, Some(-8.0));
+        assert_eq!(
+            updated.entries[0].exchange_rate,
+            Some(5.0),
+            "transaction rate is independent of currency default rate"
+        );
+        let copy = super::copy_voucher(
+            updated.voucher.id.clone(),
+            "c1".into(),
+            token.clone(),
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(copy.entries[0].original_amount, Some(-8.0));
+        sqlx::query("UPDATE voucher_entries SET original_amount=NULL WHERE id=?")
+            .bind(&copy.entries[0].id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(super::approve_voucher(
+            copy.voucher.id.clone(),
+            "c1".into(),
+            token.clone(),
+            db.clone()
+        )
+        .await
+        .unwrap_err()
+        .contains("原币金额"));
+        assert!(super::batch_approve_vouchers(
+            vec![copy.voucher.id.clone()],
+            "c1".into(),
+            token.clone(),
+            db.clone()
+        )
+        .await
+        .unwrap_err()
+        .contains("原币金额"));
+        let status: String = sqlx::query_scalar("SELECT status FROM vouchers WHERE id=?")
+            .bind(&copy.voucher.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(status, "draft");
+        let legacy = super::fetch_entries(&copy.voucher.id, db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            legacy[0].original_amount, None,
+            "reading legacy vouchers must not manufacture originals"
+        );
+        super::delete_voucher(copy.voucher.id, "c1".into(), token.clone(), db.clone())
+            .await
+            .unwrap();
+        for query in [
+            "INSERT INTO auxiliary_categories (id, company_id, name, code) VALUES ('red-category', 'c1', '项目', 'project')",
+            "INSERT INTO auxiliary_items (id, category_id, company_id, code, name) VALUES ('red-item', 'red-category', 'c1', 'P1', '红字调整项目')",
+        ] { sqlx::query(query).execute(db.pool()).await.unwrap(); }
+        sqlx::query("INSERT INTO voucher_entry_auxiliaries (id, entry_id, auxiliary_category_id, auxiliary_item_id) VALUES ('red-link', ?, 'red-category', 'red-item')")
+            .bind(&updated.entries[0].id).execute(db.pool()).await.unwrap();
+        super::approve_voucher(
+            updated.voucher.id.clone(),
+            "c1".into(),
+            token.clone(),
+            db.clone(),
+        )
+        .await
+        .expect("approve red voucher");
+        let posted: (f64, f64) = sqlx::query_as(
+            "SELECT period_debit, closing_debit FROM account_balances WHERE id = 'b1'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(posted, (-40.0, 60.0));
+        let carried: f64 =
+            sqlx::query_scalar("SELECT opening_debit FROM account_balances WHERE id = 'b2'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(carried, 60.0);
+        let trial = crate::commands::periods::get_trial_balance("p1".into(), db.clone())
+            .await
+            .expect("signed trial balance");
+        assert_eq!(trial.total_period_debit, -40.0);
+        assert_eq!(trial.total_period_credit, -40.0);
+        super::reverse_approve_voucher(
+            updated.voucher.id.clone(),
+            "c1".into(),
+            token.clone(),
+            db.clone(),
+        )
+        .await
+        .expect("undo red approval");
+        let restored: (f64, f64) = sqlx::query_as(
+            "SELECT period_debit, closing_debit FROM account_balances WHERE id = 'b1'",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(restored, (0.0, 100.0));
+        super::approve_voucher(
+            updated.voucher.id.clone(),
+            "c1".into(),
+            token.clone(),
+            db.clone(),
+        )
+        .await
+        .expect("approve again");
+        let reversal =
+            super::reverse_voucher(updated.voucher.id, "c1".into(), token.clone(), db.clone())
+                .await
+                .expect("reverse red voucher");
+        assert_eq!(reversal.total_debit, 40.0);
+        let reversal_entries = super::fetch_entries(&reversal.id, db.pool()).await.unwrap();
+        assert_eq!(reversal_entries[0].original_amount, Some(8.0));
+        assert_eq!(reversal_entries[0].exchange_rate, Some(5.0));
+        let net: (f64, f64, f64) = sqlx::query_as("SELECT period_debit, period_credit, closing_debit FROM account_balances WHERE id = 'b1'").fetch_one(db.pool()).await.unwrap();
+        assert_eq!(net, (0.0, 0.0, 100.0));
+        let auxiliary = crate::commands::auxiliary::get_auxiliary_ledger(
+            "red-item".into(),
+            "c1".into(),
+            Some("p1".into()),
+            None,
+            None,
+            None,
+            db.clone(),
+        )
+        .await
+        .expect("read signed auxiliary ledger");
+        assert_eq!(
+            auxiliary.rows.iter().map(|row| row.amount).sum::<f64>(),
+            0.0
+        );
+        let auxiliary_balance = crate::commands::auxiliary::get_auxiliary_balance(
+            "red-category".into(),
+            "p1".into(),
+            "c1".into(),
+            db.clone(),
+        )
+        .await
+        .expect("read signed auxiliary balance");
+        assert_eq!(auxiliary_balance.rows[0].period_debit, 0.0);
+        let ledger =
+            crate::commands::periods::get_subsidiary_ledger("p1".into(), "1001".into(), db.clone())
+                .await
+                .expect("read signed subsidiary ledger");
+        assert_eq!(ledger.iter().map(|row| row.debit).sum::<f64>(), 0.0);
+        assert_eq!(ledger.last().unwrap().balance, 100.0);
+        let general = crate::commands::periods::get_general_ledger("p1".into(), None, db.clone())
+            .await
+            .expect("read signed general ledger");
+        assert_eq!(
+            general
+                .iter()
+                .find(|row| row.account_code == "1001")
+                .unwrap()
+                .entries
+                .len(),
+            2
+        );
+        let reconciliation =
+            crate::commands::periods::get_accounting_reconciliation("p1".into(), db.clone())
+                .await
+                .expect("reconcile signed turnover");
+        assert_eq!(
+            reconciliation
+                .checks
+                .iter()
+                .find(|check| check.code == "voucher_to_balance")
+                .unwrap()
+                .difference,
+            0.0
+        );
+        sqlx::query("INSERT INTO settlement_rules (id, company_id, name, rule_type, source_formula, target_account_code, voucher_word_id, is_enabled) VALUES ('red-settle', 'c1', '调整结转', 'custom', '1001', '2203', 'w1', 1)")
+            .execute(db.pool()).await.unwrap();
+        assert!(
+            crate::commands::settlement::preview_settlement_rule(
+                "red-settle".into(),
+                "c1".into(),
+                "p1".into(),
+                db.clone(),
+            )
+            .await
+            .is_err(),
+            "reversed source and reversal must leave no amount to carry over"
+        );
+        super::recalculate_balances("c1".into(), token.clone(), db.clone())
+            .await
+            .unwrap();
+        let recalculated: f64 = sqlx::query_scalar("SELECT period_debit FROM account_balances WHERE period_id = 'p1' AND account_code = '1001'")
+            .fetch_one(db.pool()).await.unwrap();
+        assert_eq!(recalculated, 0.0);
+        let export = super::export_vouchers_excel("c1".into(), Some("p1".into()), db.clone())
+            .await
+            .unwrap();
+        let parsed = super::parse_voucher_excel(export.clone(), "standard".into())
+            .await
+            .unwrap();
+        assert!(parsed
+            .rows
+            .iter()
+            .any(|row| row.currency_id.as_deref() == Some("red-usd")
+                && row.original_amount == Some(-8.0)
+                && row.exchange_rate == Some(5.0)
+                && row.amount == -40.0));
+        std::fs::remove_file(export).unwrap();
+        let imported_foreign = super::import_vouchers("c1".into(), Some("p1".into()), "w1".into(), vec![serde_json::from_value(serde_json::json!({
+            "voucher_date":"2026-10-21", "summary":"原币导入",
+            "entries":[
+                {"account_code":"1001","direction":"debit","amount":-40,"summary":"外币","currency_id":"red-usd","original_amount":-8,"exchange_rate":5},
+                {"account_code":"2203","direction":"credit","amount":-40,"summary":"本币"}
+            ]
+        })).unwrap()], token.clone(), db.clone()).await.unwrap();
+        assert_eq!(imported_foreign.success, 1);
+        let imported_entries = super::fetch_entries(&imported_foreign.voucher_ids[0], db.pool())
+            .await
+            .unwrap();
+        assert_eq!(imported_entries[0].original_amount, Some(-8.0));
+        assert_eq!(imported_entries[0].exchange_rate, Some(5.0));
+        let overflow: super::ImportVoucherInput = serde_json::from_value(serde_json::json!({
+            "voucher_date": "2026-10-21", "summary": "红字溢出",
+            "entries": [
+                { "account_code": "1001", "direction": "debit", "amount": -f64::MAX, "summary": "红字" },
+                { "account_code": "1001", "direction": "debit", "amount": -f64::MAX, "summary": "红字" },
+                { "account_code": "2203", "direction": "credit", "amount": -f64::MAX, "summary": "红字" },
+                { "account_code": "2203", "direction": "credit", "amount": -f64::MAX, "summary": "红字" }
+            ]
+        })).unwrap();
+        let imported = super::import_vouchers(
+            "c1".into(),
+            Some("p1".into()),
+            "w1".into(),
+            vec![overflow],
+            token,
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported.success, 0);
+        assert_eq!(imported.errors.len(), 1);
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&data_dir, "remove red-letter test data");
+    }
+
+    #[test]
+    fn red_letter_validation_preserves_sign_and_rejects_nonfinite_zero_or_unbalanced_entries() {
+        let mut entries: Vec<crate::db::CreateVoucherEntryInput> = serde_json::from_value(serde_json::json!([
+            { "account_code": "1002", "account_name": "银行存款", "direction": "debit", "amount": -100.0 },
+            { "account_code": "2203", "account_name": "预收账款", "direction": "credit", "amount": -100.0 }
+        ])).expect("signed entry input");
+        assert_eq!(
+            super::validate_entries(&entries).expect("red voucher passes"),
+            (-100.0, -100.0)
+        );
+        for amount in [0.0, f64::NAN, f64::INFINITY] {
+            entries[0].amount = amount;
+            assert!(super::validate_entries(&entries).is_err());
+        }
+        entries[0].amount = -50.0;
+        assert!(super::validate_entries(&entries).is_err());
+    }
+
+    #[test]
+    fn foreign_currency_validation_requires_explicit_consistent_original_amount() {
+        let valid = serde_json::json!([
+            {"account_code":"1002","account_name":"银行存款","direction":"debit","amount":71.25,"currency_id":"usd","exchange_rate":7.125,"original_amount":10},
+            {"account_code":"2203","account_name":"预收账款","direction":"credit","amount":71.25}
+        ]);
+        let entries: Vec<crate::db::CreateVoucherEntryInput> =
+            serde_json::from_value(valid.clone()).unwrap();
+        assert!(super::validate_entries(&entries).is_ok());
+        for sign in [1.0, -1.0] {
+            super::super::currency_amounts::validate_currency_amount(
+                Some("usd"),
+                Some(sign),
+                Some(1.005),
+                sign * 1.01,
+            )
+            .unwrap();
+            super::super::currency_amounts::validate_currency_amount(
+                Some("usd"),
+                Some(sign * 599999.999999),
+                Some(1000.00000001),
+                sign * 600000000.0,
+            )
+            .unwrap();
+        }
+        assert!(super::super::currency_amounts::validate_currency_amount(
+            Some("usd"),
+            Some(1000000000.0),
+            Some(1.0),
+            1000000000.0
+        )
+        .is_err());
+        assert!(super::super::currency_amounts::validate_currency_amount(
+            Some("usd"),
+            Some(1.0),
+            Some(1000000.00000001),
+            1000000.0
+        )
+        .is_err());
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(super::super::currency_amounts::validate_currency_amount(
+                Some("usd"),
+                Some(invalid),
+                Some(7.125),
+                71.25
+            )
+            .is_err());
+            assert!(super::super::currency_amounts::validate_currency_amount(
+                Some("usd"),
+                Some(10.0),
+                Some(invalid),
+                71.25
+            )
+            .is_err());
+        }
+        for patch in [
+            serde_json::json!({"original_amount":null}),
+            serde_json::json!({"original_amount":0}),
+            serde_json::json!({"original_amount":-10}),
+            serde_json::json!({"original_amount":9}),
+            serde_json::json!({"original_amount":10.0000001}),
+            serde_json::json!({"exchange_rate":null}),
+            serde_json::json!({"exchange_rate":0}),
+            serde_json::json!({"exchange_rate":7.125000001}),
+            serde_json::json!({"currency_id":null}),
+        ] {
+            let mut rows = valid.clone();
+            for (key, value) in patch.as_object().unwrap() {
+                rows[0][key] = value.clone();
+            }
+            let entries: Vec<crate::db::CreateVoucherEntryInput> =
+                serde_json::from_value(rows).unwrap();
+            assert!(
+                super::validate_entries(&entries).is_err(),
+                "invalid patch accepted: {patch}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn voucher_posting_and_reversal_keep_closing_balance_on_one_side() {
@@ -4567,5 +5445,183 @@ mod account_balance_posting_tests {
             &data_dir,
             "removes voucher balance test data directory",
         );
+    }
+    #[tokio::test]
+    async fn cent_posting_unapproval_and_forward_carry_do_not_leave_binary_float_residue() {
+        let path =
+            std::env::temp_dir().join(format!("voucher-cent-posting-{}", uuid::Uuid::new_v4()));
+        let database = Database::new(path.clone()).await.unwrap();
+        for sql in [
+            "INSERT INTO companies(id,code,name) VALUES('c','CENT','分位过账测试')",
+            "INSERT INTO accounting_periods(id,company_id,period_year,period_month,start_date,end_date) VALUES('p','c',2026,11,'2026-11-01','2026-11-30'),('next','c',2026,12,'2026-12-01','2026-12-31')",
+            "INSERT INTO account_codes(company_id,code,name,account_type,normal_balance) VALUES('c','1001','现金','asset','debit')",
+            "INSERT INTO voucher_words(id,company_id,word_code,word_name) VALUES('w','c','J','记')",
+            "INSERT INTO vouchers(id,company_id,period_id,voucher_word_id,voucher_number,sequence_num,voucher_date,total_debit,total_credit) VALUES('v','c','p','w','记1',1,'2026-11-30',0.2,0.2)",
+            "INSERT INTO voucher_entries(id,voucher_id,line_num,account_code,account_name,direction,amount) VALUES('e','v',1,'1001','现金','debit',0.2)",
+            "INSERT INTO account_balances(id,period_id,account_code,period_debit,closing_debit) VALUES('b','p','1001',0.1,0.1),('bn','next','1001',0.29,0.29)",
+        ]{sqlx::query(sql).execute(database.pool()).await.unwrap();}
+        let mut tx = database.pool().begin().await.unwrap();
+        update_balances_on_approve("v", "p", &mut tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let posted: (f64, f64) =
+            sqlx::query_as("SELECT period_debit,closing_debit FROM account_balances WHERE id='b'")
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        assert_eq!(posted, (0.3, 0.3));
+        let carried: f64 =
+            sqlx::query_scalar("SELECT closing_debit FROM account_balances WHERE id='bn'")
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        assert_eq!(carried, 0.59);
+        let mut tx = database.pool().begin().await.unwrap();
+        update_balances_on_reverse_approve("v", "p", &mut tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let restored: (f64, f64) =
+            sqlx::query_as("SELECT period_debit,closing_debit FROM account_balances WHERE id='b'")
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        assert_eq!(restored, (0.1, 0.1));
+        let carried: f64 =
+            sqlx::query_scalar("SELECT closing_debit FROM account_balances WHERE id='bn'")
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        assert_eq!(carried, 0.39);
+        database.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove cent posting fixture");
+    }
+    #[tokio::test]
+    async fn balance_recalculation_keeps_cent_turnover_and_opening_carry_exact() {
+        use crate::commands::auth::{initialize_admin, login, InitializeAdminInput, LoginRequest};
+        let path =
+            std::env::temp_dir().join(format!("voucher-cent-recalc-{}", uuid::Uuid::new_v4()));
+        let app = tauri::test::mock_app();
+        app.manage(Database::new(path.clone()).await.unwrap());
+        let db = app.state::<Database>();
+        let password = format!("test-{}", uuid::Uuid::new_v4());
+        initialize_admin(
+            InitializeAdminInput {
+                username: "centtest".into(),
+                password: password.clone(),
+                real_name: "分位复核员".into(),
+            },
+            db.clone(),
+        )
+        .await
+        .unwrap();
+        let token = login(
+            LoginRequest {
+                username: "centtest".into(),
+                password,
+            },
+            db.clone(),
+        )
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+        for sql in [
+            "INSERT INTO companies(id,code,name,enable_year,enable_month) VALUES('c','CENT-RECALC','分位重算',2026,11)",
+            "INSERT INTO accounting_periods(id,company_id,period_year,period_month,start_date,end_date) VALUES('p','c',2026,11,'2026-11-01','2026-11-30'),('next','c',2026,12,'2026-12-01','2026-12-31')",
+            "INSERT INTO account_codes(company_id,code,name,account_type,normal_balance) VALUES('c','1001','现金','asset','debit'),('c','2201','应付','liability','credit')",
+            "INSERT INTO voucher_words(id,company_id,word_code,word_name) VALUES('w','c','J','记')",
+            "INSERT INTO initial_balances(id,period_id,account_code,opening_debit) VALUES('initial','p','1001',0.29)",
+            "INSERT INTO vouchers(id,company_id,period_id,voucher_word_id,voucher_number,sequence_num,voucher_date,status,total_debit,total_credit) VALUES('v1','c','p','w','记1',1,'2026-11-20','approved',0.1,0.1),('v2','c','p','w','记2',2,'2026-11-21','approved',0.2,0.2)",
+            "INSERT INTO voucher_entries(id,voucher_id,line_num,account_code,account_name,direction,amount) VALUES('a1','v1',1,'1001','现金','debit',0.1),('b1','v1',2,'2201','应付','credit',0.1),('a2','v2',1,'1001','现金','debit',0.2),('b2','v2',2,'2201','应付','credit',0.2)",
+        ]{sqlx::query(sql).execute(db.pool()).await.unwrap();}
+        super::recalculate_balances("c".into(), token.clone(), db.clone())
+            .await
+            .unwrap();
+        let actual:(f64,f64)=sqlx::query_as("SELECT period_debit,closing_debit FROM account_balances WHERE period_id='p' AND account_code='1001'").fetch_one(db.pool()).await.unwrap();
+        assert_eq!(actual, (0.3, 0.59));
+        let credit:(f64,f64)=sqlx::query_as("SELECT period_credit,closing_credit FROM account_balances WHERE period_id='p' AND account_code='2201'").fetch_one(db.pool()).await.unwrap();
+        assert_eq!(credit, (0.3, 0.3));
+        let future:f64=sqlx::query_scalar("SELECT opening_debit FROM account_balances WHERE period_id='next' AND account_code='1001'").fetch_one(db.pool()).await.unwrap();
+        assert_eq!(future, 0.59);
+        let before: Vec<crate::db::AccountBalance> =
+            sqlx::query_as("SELECT * FROM account_balances ORDER BY id")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        sqlx::query("UPDATE voucher_entries SET amount=0.123 WHERE id='a1'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let error = super::recalculate_balances("c".into(), token, db.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains("精度"));
+        let after: Vec<crate::db::AccountBalance> =
+            sqlx::query_as("SELECT * FROM account_balances ORDER BY id")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(after).unwrap(),
+            "invalid source must roll back every partially recalculated balance"
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove cent recalculation fixture");
+    }
+    #[test]
+    fn local_voucher_totals_preserve_cents_and_reject_balanced_subcent_amounts() {
+        let mut rows: Vec<crate::db::CreateVoucherEntryInput> =
+            serde_json::from_value(serde_json::json!([
+                {"account_code":"1001","account_name":"现金","direction":"debit","amount":0.1},
+                {"account_code":"1001","account_name":"现金","direction":"debit","amount":0.2},
+                {"account_code":"2201","account_name":"应付","direction":"credit","amount":0.3}
+            ]))
+            .unwrap();
+        assert_eq!(super::validate_entries(&rows).unwrap(), (0.3, 0.3));
+        rows[0].amount = 0.123;
+        rows[1].amount = 0.177;
+        assert!(super::validate_entries(&rows).unwrap_err().contains("精度"));
+    }
+    #[tokio::test]
+    async fn saved_local_voucher_amounts_recheck_header_and_precision_before_approval() {
+        let path =
+            std::env::temp_dir().join(format!("voucher-cent-guard-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(path.clone()).await.unwrap();
+        for sql in [
+            "INSERT INTO companies(id,code,name) VALUES('c','CENT-GUARD','分位审核核对')",
+            "INSERT INTO accounting_periods(id,company_id,period_year,period_month,start_date,end_date) VALUES('p','c',2026,11,'2026-11-01','2026-11-30')",
+            "INSERT INTO voucher_words(id,company_id,word_code,word_name) VALUES('w','c','J','记')",
+            "INSERT INTO vouchers(id,company_id,period_id,voucher_word_id,voucher_number,sequence_num,voucher_date,total_debit,total_credit) VALUES('v','c','p','w','记1',1,'2026-11-30',0.3,0.3)",
+            "INSERT INTO voucher_entries(id,voucher_id,line_num,account_code,account_name,direction,amount) VALUES('e1','v',1,'1001','现金','debit',0.1),('e2','v',2,'1001','现金','debit',0.2),('e3','v',3,'2201','应付','credit',0.3)",
+        ]{sqlx::query(sql).execute(db.pool()).await.unwrap();}
+        let mut tx = db.pool().begin().await.unwrap();
+        super::validate_saved_currency_entries("v", "c", &mut tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        sqlx::query("UPDATE vouchers SET total_debit=0.31 WHERE id='v'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let mut tx = db.pool().begin().await.unwrap();
+        assert!(super::validate_saved_currency_entries("v", "c", &mut tx)
+            .await
+            .unwrap_err()
+            .contains("表头"));
+        tx.rollback().await.unwrap();
+        sqlx::query("UPDATE vouchers SET total_debit=0.3 WHERE id='v'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE voucher_entries SET amount=CASE id WHEN 'e1' THEN 0.123 WHEN 'e2' THEN 0.177 ELSE amount END WHERE voucher_id='v'").execute(db.pool()).await.unwrap();
+        let mut tx = db.pool().begin().await.unwrap();
+        assert!(super::validate_saved_currency_entries("v", "c", &mut tx)
+            .await
+            .unwrap_err()
+            .contains("精度"));
+        tx.rollback().await.unwrap();
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "remove cent approval guard fixture");
     }
 }

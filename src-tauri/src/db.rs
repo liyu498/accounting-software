@@ -16,7 +16,7 @@ pub enum DbError {
 }
 
 pub type DbPool = Pool<Sqlite>;
-const LATEST_SCHEMA_VERSION: i64 = 15;
+pub(crate) const LATEST_SCHEMA_VERSION: i64 = 28;
 
 #[cfg(unix)]
 pub(crate) fn secure_private_directory(path: &Path) -> Result<(), std::io::Error> {
@@ -828,6 +828,328 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
             "CREATE INDEX IF NOT EXISTS idx_inventory_bom_items_scope ON inventory_bom_items(company_id, bom_id, sort_order)",
         ],
     },
+    SchemaMigration {
+        version: 16,
+        name: "auxiliary_opening_allocations",
+        checksum: "auxiliary-opening-allocations-v16",
+        statements: &[
+            r#"CREATE TABLE auxiliary_opening_sets (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                account_code TEXT NOT NULL,
+                category_id TEXT NOT NULL REFERENCES auxiliary_categories(id),
+                updated_by TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                FOREIGN KEY (company_id, account_code) REFERENCES account_codes(company_id, code),
+                UNIQUE (company_id, period_id, account_code, category_id)
+            )"#,
+            r#"CREATE TABLE auxiliary_opening_allocations (
+                id TEXT PRIMARY KEY,
+                set_id TEXT NOT NULL REFERENCES auxiliary_opening_sets(id) ON DELETE CASCADE,
+                company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL REFERENCES auxiliary_items(id),
+                opening_debit REAL NOT NULL DEFAULT 0 CHECK (opening_debit >= 0),
+                opening_credit REAL NOT NULL DEFAULT 0 CHECK (opening_credit >= 0),
+                CHECK (opening_debit = 0 OR opening_credit = 0),
+                UNIQUE (set_id, item_id)
+            )"#,
+            "CREATE INDEX idx_auxiliary_opening_scope ON auxiliary_opening_sets(company_id, period_id, category_id)",
+        ],
+    },
+    SchemaMigration {
+        version: 17,
+        name: "explicit_bank_account_identity",
+        checksum: "explicit-bank-account-identity-v17",
+        statements: &[
+            "ALTER TABLE bank_transactions ADD COLUMN company_account_id TEXT REFERENCES company_accounts(id)",
+            "CREATE INDEX idx_bank_account_period ON bank_transactions(company_id,company_account_id,period)",
+        ],
+    },
+    SchemaMigration {
+        version: 18,
+        name: "explicit_transfer_accounts",
+        checksum: "explicit-transfer-accounts-v18",
+        statements: &[
+            "ALTER TABLE account_transfers ADD COLUMN from_account_id TEXT REFERENCES company_accounts(id)",
+            "ALTER TABLE account_transfers ADD COLUMN to_account_id TEXT REFERENCES company_accounts(id)",
+            "ALTER TABLE account_transfers ADD COLUMN fee_subject_code TEXT",
+            "CREATE INDEX idx_transfer_from_account ON account_transfers(company_id,from_account_id,period)",
+            "CREATE INDEX idx_transfer_to_account ON account_transfers(company_id,to_account_id,period)",
+        ],
+    },
+    SchemaMigration {
+        version: 19,
+        name: "explicit_voucher_original_currency_amount",
+        checksum: "explicit-voucher-original-currency-amount-v19",
+        statements: &[
+            "ALTER TABLE voucher_entries ADD COLUMN original_amount REAL",
+        ],
+    },
+    SchemaMigration {
+        version: 20,
+        name: "period_end_currency_quotes",
+        checksum: "period-end-currency-quotes-v20",
+        statements: &[
+            r#"CREATE TABLE currency_closing_rates (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                currency_id TEXT NOT NULL REFERENCES currencies(id),
+                exchange_rate REAL NOT NULL CHECK(exchange_rate>0),
+                rate_date TEXT NOT NULL,
+                source TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                UNIQUE(company_id,period_id,currency_id)
+            )"#,
+            "CREATE INDEX idx_currency_closing_scope ON currency_closing_rates(company_id,period_id,currency_id)",
+        ],
+    },
+    SchemaMigration {
+        version: 21,
+        name: "explicit_currency_opening_allocations",
+        checksum: "explicit-currency-opening-allocations-v21",
+        statements: &[
+            r#"CREATE TABLE currency_opening_sets (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                account_code TEXT NOT NULL,
+                base_currency_id TEXT NOT NULL REFERENCES currencies(id),
+                base_currency_balance REAL NOT NULL,
+                source TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version>0),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                FOREIGN KEY(company_id,account_code) REFERENCES account_codes(company_id,code),
+                UNIQUE(company_id,period_id,account_code)
+            )"#,
+            r#"CREATE TABLE currency_opening_lines (
+                id TEXT PRIMARY KEY,
+                set_id TEXT NOT NULL REFERENCES currency_opening_sets(id) ON DELETE CASCADE,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                currency_id TEXT NOT NULL REFERENCES currencies(id),
+                original_balance REAL NOT NULL,
+                base_balance REAL NOT NULL,
+                UNIQUE(set_id,currency_id)
+            )"#,
+            "CREATE INDEX idx_currency_opening_scope ON currency_opening_sets(company_id,period_id,account_code)",
+            "CREATE INDEX idx_currency_opening_currency ON currency_opening_lines(currency_id,set_id)",
+        ],
+    },
+    SchemaMigration {
+        version: 22,
+        name: "joint_auxiliary_currency_openings",
+        checksum: "joint-auxiliary-currency-openings-v22",
+        statements: &[
+            r#"CREATE TABLE currency_opening_dimensions (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                account_code TEXT NOT NULL,
+                parent_set_id TEXT NOT NULL REFERENCES currency_opening_sets(id),
+                source_basis_json TEXT NOT NULL,
+                zero_currencies_json TEXT NOT NULL,
+                source_note TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version>0),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                FOREIGN KEY(company_id,account_code) REFERENCES account_codes(company_id,code),
+                UNIQUE(company_id,period_id,account_code)
+            )"#,
+            r#"CREATE TABLE currency_opening_dimension_cells (
+                id TEXT PRIMARY KEY,
+                definition_id TEXT NOT NULL REFERENCES currency_opening_dimensions(id) ON DELETE CASCADE,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                currency_id TEXT NOT NULL REFERENCES currencies(id),
+                combination_key TEXT NOT NULL,
+                original_balance REAL NOT NULL,
+                base_balance REAL NOT NULL,
+                UNIQUE(definition_id,currency_id,combination_key)
+            )"#,
+            r#"CREATE TABLE currency_opening_dimension_items (
+                cell_id TEXT NOT NULL REFERENCES currency_opening_dimension_cells(id) ON DELETE CASCADE,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                auxiliary_category_id TEXT NOT NULL REFERENCES auxiliary_categories(id),
+                auxiliary_item_id TEXT NOT NULL REFERENCES auxiliary_items(id),
+                PRIMARY KEY(cell_id,auxiliary_category_id)
+            )"#,
+            "CREATE INDEX idx_currency_dimension_item ON currency_opening_dimension_items(auxiliary_item_id)",
+        ],
+    },
+    SchemaMigration {
+        version: 23,
+        name: "explicit_currency_account_policies",
+        checksum: "explicit-currency-account-policies-v23",
+        statements: &[
+            r#"CREATE TABLE currency_account_policies (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                account_code TEXT NOT NULL,
+                classification TEXT NOT NULL CHECK(classification IN ('monetary','historical_cost','manual_valuation')),
+                treatment TEXT NOT NULL CHECK(treatment IN ('profit_loss','manual','none')),
+                opening_mode TEXT NOT NULL CHECK(opening_mode IN ('registered','zero_inception')),
+                balance_start_period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                source TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version>0),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                FOREIGN KEY(company_id,account_code) REFERENCES account_codes(company_id,code),
+                UNIQUE(company_id,period_id,account_code)
+            )"#,
+            "CREATE INDEX idx_currency_policy_account ON currency_account_policies(company_id,account_code,period_id)",
+        ],
+    },
+    SchemaMigration {
+        version: 24,
+        name: "versioned_currency_entry_attributions",
+        checksum: "versioned-currency-entry-attributions-v24",
+        statements: &[
+            r#"CREATE TABLE currency_entry_attributions (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                entry_id TEXT NOT NULL REFERENCES voucher_entries(id),
+                entry_basis_json TEXT NOT NULL,
+                source TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version>0),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                UNIQUE(company_id,period_id,entry_id)
+            )"#,
+            r#"CREATE TABLE currency_entry_attribution_parts (
+                id TEXT PRIMARY KEY,
+                attribution_id TEXT NOT NULL REFERENCES currency_entry_attributions(id) ON DELETE CASCADE,
+                currency_id TEXT NOT NULL REFERENCES currencies(id),
+                base_amount REAL NOT NULL CHECK(base_amount<>0),
+                UNIQUE(attribution_id,currency_id)
+            )"#,
+            "CREATE INDEX idx_currency_entry_attribution_scope ON currency_entry_attributions(company_id,entry_id,period_id)",
+        ],
+    },
+    SchemaMigration {
+        version: 25,
+        name: "managed_currency_revaluation_batches",
+        checksum: "managed-currency-revaluation-batches-v25",
+        statements: &[
+            r#"CREATE TABLE currency_revaluation_batches (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id),
+                period_id TEXT NOT NULL REFERENCES accounting_periods(id),
+                voucher_id TEXT NOT NULL UNIQUE REFERENCES vouchers(id),
+                reversal_voucher_id TEXT UNIQUE REFERENCES vouchers(id),
+                state TEXT NOT NULL CHECK(state IN ('draft','approved','cancelled','reversed')),
+                version INTEGER NOT NULL CHECK(version>0),
+                source_fingerprint TEXT NOT NULL,
+                plan_fingerprint TEXT NOT NULL,
+                preview_json TEXT NOT NULL,
+                voucher_basis_json TEXT NOT NULL,
+                reversal_basis_json TEXT,
+                owned_attributions_json TEXT NOT NULL,
+                reversal_attributions_json TEXT NOT NULL,
+                post_fingerprint TEXT,
+                source_note TEXT NOT NULL,
+                total_debit REAL NOT NULL,
+                total_credit REAL NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                updated_by TEXT NOT NULL
+            )"#,
+            "CREATE UNIQUE INDEX idx_currency_revaluation_active ON currency_revaluation_batches(company_id,period_id) WHERE state IN ('draft','approved')",
+            "CREATE INDEX idx_currency_revaluation_history ON currency_revaluation_batches(company_id,period_id,created_at,id)",
+            "ALTER TABLE vouchers ADD COLUMN currency_revaluation_batch_id TEXT REFERENCES currency_revaluation_batches(id) DEFERRABLE INITIALLY DEFERRED",
+        ],
+    },
+    SchemaMigration {
+        version: 26,
+        name: "agency_closing_precheck_snapshots",
+        checksum: "agency-closing-precheck-snapshots-v26",
+        statements: &[
+            r#"CREATE TABLE agency_closing_prechecks (
+                task_id TEXT PRIMARY KEY REFERENCES agency_batch_tasks(id) ON DELETE CASCADE,
+                version INTEGER NOT NULL CHECK(version>0),
+                report_json TEXT NOT NULL,
+                checked_by TEXT NOT NULL,
+                checked_at TEXT NOT NULL
+            )"#,
+        ],
+    },
+    SchemaMigration {
+        version: 27,
+        name: "export_original_artifacts",
+        checksum: "export-original-artifacts-v27",
+        statements: &[
+            r#"CREATE TABLE IF NOT EXISTS export_jobs (
+                id TEXT PRIMARY KEY,
+                scope_kind TEXT NOT NULL CHECK (scope_kind IN ('account', 'agency')),
+                company_id TEXT REFERENCES companies(id),
+                file_name TEXT NOT NULL,
+                module_name TEXT NOT NULL,
+                format TEXT NOT NULL,
+                data_scope TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                operator TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT '已完成',
+                template_kind TEXT NOT NULL,
+                row_count INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                CHECK ((scope_kind='account' AND company_id IS NOT NULL)
+                    OR (scope_kind='agency' AND company_id IS NULL))
+            )"#,
+            "ALTER TABLE export_jobs ADD COLUMN source_resource TEXT",
+            r#"CREATE TABLE export_artifacts (
+                job_id TEXT PRIMARY KEY REFERENCES export_jobs(id) ON DELETE CASCADE,
+                content BLOB,
+                sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+                byte_length INTEGER NOT NULL CHECK(byte_length>0 AND byte_length<=26214400),
+                deleted_at TEXT,
+                deleted_by TEXT,
+                CHECK((content IS NOT NULL AND deleted_at IS NULL AND deleted_by IS NULL)
+                   OR (content IS NULL AND deleted_at IS NOT NULL AND deleted_by IS NOT NULL))
+            )"#,
+        ],
+    },
+    SchemaMigration {
+        version: 28,
+        name: "attachment_original_content_and_entity_links",
+        checksum: "attachment-original-content-and-entity-links-v28",
+        statements: &[
+            r#"CREATE TABLE attachment_contents (
+                id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+                byte_length INTEGER NOT NULL CHECK(byte_length>0 AND byte_length<=104857600),
+                mime_type TEXT NOT NULL,
+                content BLOB,
+                stored_by TEXT NOT NULL,
+                stored_at TEXT NOT NULL,
+                UNIQUE(company_id,sha256)
+            )"#,
+            r#"CREATE TABLE attachment_original_links (
+                record_id TEXT PRIMARY KEY REFERENCES local_file_records(id) ON DELETE CASCADE,
+                source_resource TEXT,
+                entity_kind TEXT,
+                entity_id TEXT,
+                content_id TEXT REFERENCES attachment_contents(id) ON DELETE CASCADE,
+                original_deleted_at TEXT,
+                original_deleted_by TEXT,
+                CHECK((entity_kind IS NULL AND entity_id IS NULL) OR (entity_kind IS NOT NULL AND entity_id IS NOT NULL)),
+                CHECK((original_deleted_at IS NULL AND original_deleted_by IS NULL) OR (original_deleted_at IS NOT NULL AND original_deleted_by IS NOT NULL))
+            )"#,
+            "CREATE INDEX idx_attachment_content_refs ON attachment_original_links(content_id,original_deleted_at)",
+            "CREATE INDEX idx_attachment_entity_refs ON attachment_original_links(entity_kind,entity_id)",
+        ],
+    },
 ];
 type AccountCodeSeed = (
     &'static str,
@@ -938,7 +1260,10 @@ impl Database {
             .execute(&pool)
             .await?;
 
-        Self::run_migrations(&pool).await?;
+        if let Err(error) = Self::run_migrations(&pool).await {
+            pool.close().await;
+            return Err(error);
+        }
 
         Ok(Self {
             pool: Arc::new(pool),
@@ -952,6 +1277,26 @@ impl Database {
 
     pub fn app_data_dir(&self) -> PathBuf {
         self.app_data_dir.as_ref().clone()
+    }
+
+    pub(crate) fn validate_backup_migrations(
+        applied: &[(i64, String, String)],
+    ) -> Result<i64, String> {
+        if applied.is_empty() || applied.len() > SCHEMA_MIGRATIONS.len() {
+            return Err("备份没有可识别的完整迁移记录，或版本高于当前程序".into());
+        }
+        for (actual, expected) in applied.iter().zip(SCHEMA_MIGRATIONS) {
+            if actual.0 != expected.version
+                || actual.1 != expected.name
+                || actual.2 != expected.checksum
+            {
+                return Err(format!(
+                    "备份迁移记录在版本 {} 不完整或不匹配",
+                    expected.version
+                ));
+            }
+        }
+        Ok(applied.last().expect("nonempty migration history").0)
     }
 
     async fn apply_versioned_migration(
@@ -2884,6 +3229,9 @@ impl Database {
             .await?;
 
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_entry_auxiliaries_entry ON voucher_entry_auxiliaries(entry_id)")
+            .execute(pool)
+            .await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_auxiliary_entry_dimension ON voucher_entry_auxiliaries(auxiliary_category_id, entry_id, auxiliary_item_id)")
             .execute(pool)
             .await?;
 
@@ -8141,6 +8489,8 @@ pub struct Voucher {
     pub settlement_rule_id: Option<String>,
     pub is_deleted: i32,
     pub deleted_at: Option<String>,
+    #[serde(default)]
+    pub currency_revaluation_batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -8161,6 +8511,7 @@ pub struct VoucherEntry {
     pub unit: Option<String>,
     pub currency_id: Option<String>,
     pub exchange_rate: Option<f64>,
+    pub original_amount: Option<f64>,
     pub created_at: String,
     #[serde(default)]
     pub auxiliary_items: Vec<VoucherEntryAuxiliaryValue>,
@@ -8185,6 +8536,7 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for VoucherEntry {
             unit: row.try_get("unit")?,
             currency_id: row.try_get("currency_id")?,
             exchange_rate: row.try_get("exchange_rate")?,
+            original_amount: row.try_get("original_amount")?,
             created_at: row.try_get("created_at")?,
             auxiliary_items: Vec::new(),
         })
@@ -8381,6 +8733,7 @@ pub struct CreateAccountCodeInput {
     pub has_quantity: Option<i32>,
     pub default_unit: Option<String>,
     pub has_auxiliary: Option<i32>,
+    pub expected_account: Option<AccountCode>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -8433,6 +8786,7 @@ pub struct CreateVoucherEntryInput {
     pub unit: Option<String>,
     pub currency_id: Option<String>,
     pub exchange_rate: Option<f64>,
+    pub original_amount: Option<f64>,
     pub auxiliary_items: Option<Vec<EntryAuxiliaryInput>>,
 }
 
@@ -8481,6 +8835,7 @@ pub struct AuxiliaryItem {
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct AccountAuxiliaryLink {
     pub id: String,
+    pub company_id: String,
     pub account_code: String,
     pub auxiliary_category_id: String,
     pub is_required: i32,
@@ -8500,6 +8855,7 @@ pub struct CreateAuxiliaryCategoryInput {
     pub name: String,
     pub code: String,
     pub sort_order: Option<i32>,
+    pub expected_category: Option<AuxiliaryCategory>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -8509,6 +8865,7 @@ pub struct CreateAuxiliaryItemInput {
     pub code: String,
     pub name: String,
     pub remarks: Option<String>,
+    pub expected_item: Option<AuxiliaryItem>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -8517,6 +8874,8 @@ pub struct LinkAccountAuxiliaryInput {
     pub company_id: String,
     pub auxiliary_category_id: String,
     pub is_required: Option<i32>,
+    pub expected_link: Option<AccountAuxiliaryLink>,
+    pub expected_account: Option<AccountCode>,
 }
 
 // ==================== Employee Structs ====================
@@ -8691,6 +9050,7 @@ pub struct BankTransaction {
     pub company_id: String,
     pub period: String,
     pub account_name: String,
+    pub company_account_id: Option<String>,
     pub serial_no: String,
     pub transaction_date: String,
     pub counterparty: Option<String>,
@@ -8712,6 +9072,7 @@ pub struct CreateBankTransactionInput {
     pub company_id: String,
     pub period: String,
     pub account_name: String,
+    pub company_account_id: Option<String>,
     pub serial_no: String,
     pub transaction_date: String,
     pub counterparty: Option<String>,
@@ -8727,6 +9088,7 @@ pub struct UpdateBankTransactionInput {
     pub id: String,
     pub company_id: String,
     pub account_name: String,
+    pub company_account_id: Option<String>,
     pub serial_no: String,
     pub transaction_date: String,
     pub counterparty: Option<String>,
@@ -8786,6 +9148,7 @@ pub struct UpdateDocumentRecordInput {
     pub attachment_status: Option<String>,
     pub stamp_tax_item: Option<String>,
     pub stamp_tax_rate: Option<f64>,
+    pub expected_record: Option<DocumentRecord>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
@@ -9008,6 +9371,9 @@ pub struct AccountTransfer {
     pub transfer_date: String,
     pub from_account: String,
     pub to_account: String,
+    pub from_account_id: Option<String>,
+    pub to_account_id: Option<String>,
+    pub fee_subject_code: Option<String>,
     pub amount: f64,
     pub fee: f64,
     pub serial_no: Option<String>,
@@ -9024,6 +9390,9 @@ pub struct CreateAccountTransferInput {
     pub transfer_date: String,
     pub from_account: String,
     pub to_account: String,
+    pub from_account_id: Option<String>,
+    pub to_account_id: Option<String>,
+    pub fee_subject_code: Option<String>,
     pub amount: f64,
     pub fee: Option<f64>,
     pub serial_no: Option<String>,
@@ -9035,6 +9404,9 @@ pub struct UpdateAccountTransferInput {
     pub transfer_date: String,
     pub from_account: String,
     pub to_account: String,
+    pub from_account_id: Option<String>,
+    pub to_account_id: Option<String>,
+    pub fee_subject_code: Option<String>,
     pub amount: f64,
     pub fee: Option<f64>,
     pub serial_no: Option<String>,
@@ -9391,6 +9763,9 @@ pub struct UpdateInventoryBomInput {
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct InventoryStockBalance {
+    pub company_id: String,
+    pub through_period: String,
+    pub warehouse_id: Option<String>,
     pub inventory_item_id: String,
     pub item_code: String,
     pub item_name: String,
@@ -9438,7 +9813,24 @@ pub struct SaveInventoryOpeningBalanceInput {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct InventoryOpeningSubject {
+    pub account_code: String,
+    pub account_name: Option<String>,
+    pub detail_amount: f64,
+    pub ledger_amount: f64,
+    pub difference_amount: f64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InventoryOpeningReconciliation {
+    pub company_id: String,
+    pub period_id: String,
+    pub period: String,
+    pub opening_period_id: String,
+    pub opening_period_label: String,
+    pub can_edit: bool,
+    pub can_finalize: bool,
+    pub subjects: Vec<InventoryOpeningSubject>,
     pub detail_amount: f64,
     pub ledger_amount: f64,
     pub difference_amount: f64,
@@ -9838,9 +10230,11 @@ pub struct ReviewAgencyBatchTaskInput {
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct RunAgencyBatchTaskInput {
     pub id: String,
+    #[serde(default)]
+    pub resume: bool,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct LocalFileRecord {
     pub id: String,
     pub record_kind: String,
@@ -9911,11 +10305,12 @@ pub struct CopyLocalVoucherAttachmentsInput {
     pub target_document: String,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct ExportJobRecord {
     pub id: String,
     pub scope_kind: String,
     pub company_id: Option<String>,
+    pub source_resource: Option<String>,
     pub file_name: String,
     pub module_name: String,
     pub format: String,
@@ -9927,12 +10322,23 @@ pub struct ExportJobRecord {
     pub row_count: i64,
     pub expires_at: Option<String>,
     pub created_at: String,
+    pub artifact_sha256: Option<String>,
+    pub artifact_size: Option<i64>,
+    pub artifact_deleted_at: Option<String>,
+    pub artifact_state: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ExportArtifactInput {
+    pub base64: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CreateExportJobInput {
     pub scope_kind: String,
     pub company_id: Option<String>,
+    pub source_resource: Option<String>,
     pub file_name: String,
     pub module_name: String,
     pub format: String,
@@ -9941,6 +10347,7 @@ pub struct CreateExportJobInput {
     pub status: Option<String>,
     pub template_kind: String,
     pub row_count: i64,
+    pub artifact: Option<ExportArtifactInput>,
 }
 
 // ==================== Automation and Adapter Structs ====================
@@ -9998,6 +10405,8 @@ pub struct UpdateAutomationJobStatusInput {
     pub confidence: Option<f64>,
     pub result_summary: Option<String>,
     pub risk_level: Option<String>,
+    pub expected_job: Option<AutomationJob>,
+    pub expected_run: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
@@ -10030,6 +10439,7 @@ pub struct UpsertAiProviderConfigInput {
     pub timeout_seconds: i64,
     pub max_file_bytes: i64,
     pub is_enabled: i32,
+    pub expected_config: Option<AiProviderConfig>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -10038,6 +10448,8 @@ pub struct RunAiRecognitionJobInput {
     pub company_id: String,
     pub provider_config_id: String,
     pub disclosure_confirmed: bool,
+    pub expected_job: Option<AutomationJob>,
+    pub expected_config: Option<AiProviderConfig>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
@@ -10128,6 +10540,8 @@ pub struct UpsertAdapterAuthorizationInput {
     pub last_checked_at: Option<String>,
     pub expires_at: Option<String>,
     pub risk_message: Option<String>,
+    #[serde(default)]
+    pub expected_original: Option<AdapterAuthorization>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
@@ -10436,9 +10850,66 @@ mod tests {
         .await
         .expect("insert legacy business row");
 
+        sqlx::query("CREATE TABLE bank_transactions (id TEXT PRIMARY KEY,company_id TEXT,period TEXT,account_name TEXT)").execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO bank_transactions VALUES ('legacy-bank','c1','2026-01','同名基本户')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query("CREATE TABLE account_transfers (id TEXT PRIMARY KEY,company_id TEXT,period TEXT,from_account TEXT,to_account TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO account_transfers VALUES ('legacy-transfer','c1','2026-01','旧转出','旧转入')").execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE voucher_entries (id TEXT PRIMARY KEY, amount REAL, exchange_rate REAL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO voucher_entries VALUES ('legacy-foreign-entry',71.25,7.125)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE vouchers (id TEXT PRIMARY KEY, company_id TEXT, summary TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO vouchers VALUES ('legacy-voucher','c1','旧凭证')")
+            .execute(&pool)
+            .await
+            .unwrap();
         Database::run_versioned_migrations(&pool)
             .await
             .expect("upgrade legacy database");
+        let managed: (String, Option<String>) = sqlx::query_as(
+            "SELECT summary,currency_revaluation_batch_id FROM vouchers WHERE id='legacy-voucher'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(managed, ("旧凭证".into(), None));
+        let foreign: (f64,f64,Option<f64>) = sqlx::query_as("SELECT amount,exchange_rate,original_amount FROM voucher_entries WHERE id='legacy-foreign-entry'").fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            foreign,
+            (71.25, 7.125, None),
+            "migration must not derive an original amount from a historic base amount and rate"
+        );
+        let transfer_refs: (Option<String>,Option<String>,Option<String>) = sqlx::query_as("SELECT from_account_id,to_account_id,fee_subject_code FROM account_transfers WHERE id='legacy-transfer'").fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            transfer_refs,
+            (None, None, None),
+            "legacy transfers must not guess account identities or a fee subject"
+        );
+        let unassigned: Option<String> = sqlx::query_scalar(
+            "SELECT company_account_id FROM bank_transactions WHERE id='legacy-bank'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            unassigned, None,
+            "legacy bank identity must never be guessed"
+        );
 
         let versions: Vec<i64> =
             sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")

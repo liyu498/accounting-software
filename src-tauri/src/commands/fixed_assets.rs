@@ -1,5 +1,5 @@
 use crate::commands::auth::authenticated_actor;
-use crate::commands::period_guard::ensure_period_label_open;
+use crate::commands::period_guard::ensure_period_label_open_on_connection;
 use crate::db::{
     CreateFixedAssetInput, Database, DepreciationBatch, FixedAsset, FixedAssetDepreciationLine,
     UpdateFixedAssetInput,
@@ -12,6 +12,9 @@ fn round_money(value: f64) -> f64 {
 }
 
 fn period_index(period: &str) -> Result<i64, String> {
+    if period.len() != 7 {
+        return Err("账期格式应为 YYYY-MM".into());
+    }
     let (year, month) = period
         .split_once('-')
         .ok_or_else(|| "账期格式应为 YYYY-MM".to_string())?;
@@ -21,18 +24,40 @@ fn period_index(period: &str) -> Result<i64, String> {
     let month = month
         .parse::<i64>()
         .map_err(|_| "账期月份无效".to_string())?;
-    if year < 1900 || !(1..=12).contains(&month) {
+    if year < 1900 || !(1..=12).contains(&month) || format!("{year:04}-{month:02}") != period {
         return Err("账期格式应为 YYYY-MM".to_string());
     }
     Ok(year * 12 + month - 1)
 }
 
 fn next_month_period(start_date: &str) -> Result<String, String> {
+    validate_start_date(start_date)?;
     let source_period = start_date
         .get(..7)
         .ok_or_else(|| "固定资产启用日期无效".to_string())?;
     let index = period_index(source_period)? + 1;
     Ok(format!("{:04}-{:02}", index / 12, index % 12 + 1))
+}
+fn validate_start_date(value: &str) -> Result<(), String> {
+    let date =
+        chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| "固定资产启用日期无效")?;
+    if date.format("%Y-%m-%d").to_string() != value {
+        return Err("固定资产启用日期无效".into());
+    }
+    period_index(&date.format("%Y-%m").to_string())?;
+    Ok(())
+}
+fn validate_money(value: f64) -> Result<(), String> {
+    let scaled = value * 100.0;
+    if !value.is_finite()
+        || value < 0.0
+        || value >= 100_000_000_000.0
+        || (value != 0.0 && scaled.round() == 0.0)
+        || (scaled - scaled.round()).abs() > f64::EPSILON * scaled.abs().max(1.0) * 8.0
+    {
+        return Err("资产金额必须有限、非负、最多两位小数且小于一千亿元".into());
+    }
+    Ok(())
 }
 
 fn account_code(subject: &str) -> Result<&str, String> {
@@ -71,7 +96,7 @@ struct CurrentAssetPolicy {
 }
 
 async fn asset_category_for_asset(
-    pool: &SqlitePool,
+    connection: &mut sqlx::SqliteConnection,
     company_id: &str,
     category_id: &str,
 ) -> Result<AssetCategoryPolicy, String> {
@@ -86,7 +111,7 @@ async fn asset_category_for_asset(
     )
     .bind(category_id.trim())
     .bind(company_id)
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await
     .map_err(|error| format!("查询资产类别失败: {error}"))?
     .ok_or_else(|| "资产类别不存在或不属于当前账套".to_string())
@@ -102,6 +127,9 @@ fn validate_asset_values(
     opening_accumulated_depreciation: f64,
     opening_depreciation_months: i64,
 ) -> Result<(), String> {
+    validate_start_date(start_date)?;
+    validate_money(original_value)?;
+    validate_money(opening_accumulated_depreciation)?;
     if asset_code.trim().is_empty()
         || asset_name.trim().is_empty()
         || start_date.trim().is_empty()
@@ -111,7 +139,7 @@ fn validate_asset_values(
         || opening_accumulated_depreciation < 0.0
         || opening_depreciation_months < 0
         || opening_depreciation_months > useful_life_months
-        || opening_accumulated_depreciation > original_value * (1.0 - residual_rate) + 0.005
+        || opening_accumulated_depreciation > round_money(original_value * (1.0 - residual_rate))
     {
         return Err(
             "资产信息不完整；原值和折旧期限必须大于零，残值率应在 0% 至 100% 之间，期初累计折旧及月数不得超过可折旧上限"
@@ -122,7 +150,7 @@ fn validate_asset_values(
 }
 
 async fn asset_has_depreciation_business(
-    pool: &SqlitePool,
+    connection: &mut sqlx::SqliteConnection,
     company_id: &str,
     asset_id: &str,
     asset_period: &str,
@@ -144,10 +172,18 @@ async fn asset_has_depreciation_business(
     .bind(asset_id)
     .bind(company_id)
     .bind(asset_period)
-    .fetch_one(pool)
+    .fetch_one(connection)
     .await
     .map(|value| value != 0)
     .map_err(|error| format!("查询固定资产折旧业务失败: {error}"))
+}
+
+#[derive(Debug, Clone, serde::Serialize, FromRow)]
+pub struct FixedAssetView {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    asset: FixedAsset,
+    policy_locked: bool,
 }
 
 #[tauri::command]
@@ -155,8 +191,9 @@ pub async fn get_fixed_assets(
     company_id: String,
     period: String,
     db: State<'_, Database>,
-) -> Result<Vec<FixedAsset>, String> {
-    sqlx::query_as("SELECT * FROM fixed_assets WHERE company_id = ? AND period <= ? AND status != '已处置' ORDER BY start_date DESC, created_at DESC")
+) -> Result<Vec<FixedAssetView>, String> {
+    period_index(&period)?;
+    sqlx::query_as("SELECT asset.*, EXISTS(SELECT 1 FROM fixed_asset_depreciation_lines line WHERE line.company_id=asset.company_id AND line.asset_id=asset.id UNION ALL SELECT 1 FROM depreciation_batches batch WHERE batch.company_id=asset.company_id AND batch.period>=asset.period AND batch.asset_count>0 AND NOT EXISTS(SELECT 1 FROM fixed_asset_depreciation_lines line WHERE line.batch_id=batch.id)) AS policy_locked FROM fixed_assets asset WHERE asset.company_id = ? AND asset.period <= ? AND asset.status != '已处置' ORDER BY asset.start_date DESC, asset.created_at DESC, asset.id")
         .bind(company_id)
         .bind(period)
         .fetch_all(db.pool())
@@ -203,12 +240,22 @@ pub(crate) async fn prepare_depreciation_batch_record(
     actor: &str,
 ) -> Result<DepreciationBatch, String> {
     let target_period_index = period_index(period)?;
-    ensure_period_label_open(pool, company_id, period, "计算固定资产折旧").await?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| format!("开始计算折旧失败: {error}"))?;
+    ensure_period_label_open_on_connection(
+        &mut transaction,
+        company_id,
+        period,
+        "计算固定资产折旧",
+    )
+    .await?;
     let existing: Option<DepreciationBatch> =
         sqlx::query_as("SELECT * FROM depreciation_batches WHERE company_id = ? AND period = ?")
             .bind(company_id)
             .bind(period)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(|error| format!("查询折旧批次失败: {error}"))?;
     if existing
@@ -222,11 +269,7 @@ pub(crate) async fn prepare_depreciation_batch_record(
         .as_ref()
         .map(|batch| batch.id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|error| format!("开始计算折旧失败: {error}"))?;
-    sqlx::query(
+    let initialized = sqlx::query(
         r#"INSERT INTO depreciation_batches
            (id, company_id, period, asset_count, depreciation_amount, status)
            VALUES (?, ?, ?, 0, 0, '待复核')
@@ -245,6 +288,9 @@ pub(crate) async fn prepare_depreciation_batch_record(
     .execute(&mut *transaction)
     .await
     .map_err(|error| format!("初始化折旧批次失败: {error}"))?;
+    if initialized.rows_affected() != 1 {
+        return Err("已有凭证的折旧批次不能重新计算".into());
+    }
     sqlx::query("DELETE FROM fixed_asset_depreciation_lines WHERE company_id = ? AND period = ?")
         .bind(company_id)
         .bind(period)
@@ -266,6 +312,16 @@ pub(crate) async fn prepare_depreciation_batch_record(
     let mut asset_count = 0_i64;
     let mut depreciation_total = 0.0_f64;
     for asset in assets {
+        validate_asset_values(
+            &asset.asset_code,
+            &asset.asset_name,
+            &asset.start_date,
+            asset.original_value,
+            asset.useful_life_months,
+            asset.residual_rate,
+            asset.opening_accumulated_depreciation,
+            asset.opening_depreciation_months,
+        )?;
         let start_period = next_month_period(&asset.start_date)?;
         let start_index = period_index(&start_period)?;
         let elapsed_months = target_period_index - start_index;
@@ -471,11 +527,22 @@ pub(crate) async fn create_fixed_asset_record(
         opening_accumulated_depreciation,
         opening_depreciation_months,
     )?;
-    let category = asset_category_for_asset(pool, &input.company_id, &input.category_id).await?;
+    period_index(&input.period)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("开始资产登记失败: {e}"))?;
+    let category = asset_category_for_asset(&mut tx, &input.company_id, &input.category_id).await?;
     if category.is_enabled != 1 {
         return Err("所选资产类别已停用".to_string());
     }
-    ensure_period_label_open(pool, &input.company_id, &input.period, "新增固定资产").await?;
+    ensure_period_label_open_on_connection(
+        &mut tx,
+        &input.company_id,
+        &input.period,
+        "新增固定资产",
+    )
+    .await?;
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO fixed_assets (
@@ -510,15 +577,19 @@ pub(crate) async fn create_fixed_asset_record(
             .map(str::trim)
             .filter(|value| !value.is_empty()),
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("新增固定资产失败: {error}"))?;
-    sqlx::query_as("SELECT * FROM fixed_assets WHERE id = ? AND company_id = ?")
+    let row = sqlx::query_as("SELECT * FROM fixed_assets WHERE id = ? AND company_id = ?")
         .bind(id)
         .bind(&input.company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|error| format!("查询新增固定资产失败: {error}"))
+        .map_err(|error| format!("查询新增固定资产失败: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交资产登记失败: {e}"))?;
+    Ok(row)
 }
 
 #[tauri::command]
@@ -549,6 +620,10 @@ pub(crate) async fn update_fixed_asset_record(
         opening_accumulated_depreciation,
         opening_depreciation_months,
     )?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("开始资产修改失败: {e}"))?;
     let current: CurrentAssetPolicy = sqlx::query_as(
         r#"SELECT period, category_id, start_date, original_value, useful_life_months,
                   residual_rate, depreciation_method, asset_account,
@@ -558,12 +633,18 @@ pub(crate) async fn update_fixed_asset_record(
     )
     .bind(&input.id)
     .bind(&input.company_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|error| format!("查询固定资产账期失败: {error}"))?
     .ok_or_else(|| "未找到当前账套的固定资产".to_string())?;
-    ensure_period_label_open(pool, &input.company_id, &current.period, "修改固定资产").await?;
-    let category = asset_category_for_asset(pool, &input.company_id, &input.category_id).await?;
+    ensure_period_label_open_on_connection(
+        &mut tx,
+        &input.company_id,
+        &current.period,
+        "修改固定资产",
+    )
+    .await?;
+    let category = asset_category_for_asset(&mut tx, &input.company_id, &input.category_id).await?;
     let category_changed = current.category_id.as_deref() != Some(category.id.as_str());
     if category_changed && category.is_enabled != 1 {
         return Err("所选资产类别已停用".to_string());
@@ -572,12 +653,12 @@ pub(crate) async fn update_fixed_asset_record(
         || current.start_date != input.start_date.trim()
         || (current.original_value - input.original_value).abs() >= 0.005
         || current.useful_life_months != input.useful_life_months
-        || (current.residual_rate - residual_rate).abs() >= 0.000_001
+        || current.residual_rate != residual_rate
         || (current.opening_accumulated_depreciation - opening_accumulated_depreciation).abs()
             >= 0.005
         || current.opening_depreciation_months != opening_depreciation_months;
     if policy_changed
-        && asset_has_depreciation_business(pool, &input.company_id, &input.id, &current.period)
+        && asset_has_depreciation_business(&mut tx, &input.company_id, &input.id, &current.period)
             .await?
     {
         return Err(
@@ -633,18 +714,22 @@ pub(crate) async fn update_fixed_asset_record(
     )
     .bind(&input.id)
     .bind(&input.company_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("更新固定资产失败: {error}"))?;
     if affected.rows_affected() == 0 {
         return Err("未找到可编辑的固定资产".to_string());
     }
-    sqlx::query_as("SELECT * FROM fixed_assets WHERE id = ? AND company_id = ?")
+    let row = sqlx::query_as("SELECT * FROM fixed_assets WHERE id = ? AND company_id = ?")
         .bind(&input.id)
         .bind(&input.company_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|error| format!("查询更新固定资产失败: {error}"))
+        .map_err(|error| format!("查询更新固定资产失败: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("提交资产修改失败: {e}"))?;
+    Ok(row)
 }
 
 #[tauri::command]
@@ -661,6 +746,157 @@ mod tests {
     use crate::commands::asset_categories::{
         delete_asset_category_record, update_asset_category_record, AssetCategoryInput,
     };
+
+    async fn registration_fixture() -> (Database, std::path::PathBuf) {
+        let path =
+            std::env::temp_dir().join(format!("asset-registration-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(path.clone()).await.unwrap();
+        sqlx::query("INSERT INTO companies(id,code,name) VALUES ('company-1','C1','测试'),('company-2','C2','其他')").execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO accounting_periods(id,company_id,period_year,period_month,start_date,end_date,status) VALUES ('p1','company-1',2026,5,'2026-05-01','2026-05-31','open'),('p2','company-1',2026,6,'2026-06-01','2026-06-30','open')").execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO account_codes(code,company_id,name,account_type,normal_balance,level,is_detail,is_enabled) VALUES ('1601','company-1','固定资产','asset','debit',1,1,1),('1602','company-1','累计折旧','asset','credit',1,1,1),('6602','company-1','折旧费用','expense','debit',1,1,1)").execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO asset_categories(id,company_id,code,name,useful_life_months,residual_rate,depreciation_method,asset_account,accumulated_depreciation_account,expense_account,is_enabled) VALUES ('category-office','company-1','EQ','设备',60,0.05,'平均年限法','1601','1602','6602',1)").execute(db.pool()).await.unwrap();
+        (db, path)
+    }
+    #[tokio::test]
+    async fn asset_registration_rejects_invalid_dates_nonfinite_and_subcent_values() {
+        let (db, path) = registration_fixture().await;
+        for bad in [0.001, f64::NAN, f64::INFINITY, 100_000_000_000.0] {
+            let mut input = create_input("category-office");
+            input.original_value = bad;
+            assert!(
+                create_fixed_asset_record(db.pool(), &input).await.is_err(),
+                "bad asset original accepted: {bad}"
+            );
+        }
+        for bad in [0.001, f64::NAN, f64::INFINITY] {
+            let mut input = create_input("category-office");
+            input.opening_accumulated_depreciation = Some(bad);
+            assert!(create_fixed_asset_record(db.pool(), &input).await.is_err());
+        }
+        let mut bad = create_input("category-office");
+        bad.start_date = "2026-02-30".into();
+        assert!(create_fixed_asset_record(db.pool(), &bad).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fixed_assets")
+                .fetch_one(db.pool())
+                .await
+                .unwrap(),
+            0
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "asset inputs");
+    }
+    #[tokio::test]
+    async fn asset_registration_failed_readback_rolls_back_new_and_updated_policy() {
+        let (db, path) = registration_fixture().await;
+        let row = create_fixed_asset_record(db.pool(), &create_input("category-office"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER asset_update_readback AFTER UPDATE ON fixed_assets BEGIN DELETE FROM fixed_assets WHERE id=NEW.id; END").execute(db.pool()).await.unwrap();
+        assert!(
+            update_fixed_asset_record(db.pool(), &update_input(&row.id, "category-office"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT asset_name FROM fixed_assets WHERE id=?")
+                .bind(&row.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap(),
+            "测试设备"
+        );
+        sqlx::query("DROP TRIGGER asset_update_readback")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER asset_create_readback AFTER INSERT ON fixed_assets BEGIN DELETE FROM fixed_assets WHERE id=NEW.id; END").execute(db.pool()).await.unwrap();
+        let mut new = create_input("category-office");
+        new.asset_code = "FA002".into();
+        assert!(create_fixed_asset_record(db.pool(), &new).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fixed_assets")
+                .fetch_one(db.pool())
+                .await
+                .unwrap(),
+            1
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "asset rollback");
+    }
+    #[tokio::test]
+    async fn depreciation_rejects_damaged_stored_assets_without_replacing_previous_batch() {
+        let (db, path) = registration_fixture().await;
+        let row = create_fixed_asset_record(db.pool(), &create_input("category-office"))
+            .await
+            .unwrap();
+        let original =
+            prepare_depreciation_batch_record(db.pool(), "company-1", "2026-06", "tester")
+                .await
+                .unwrap();
+        sqlx::query("UPDATE fixed_assets SET start_date='2026-05-99' WHERE id=?")
+            .bind(&row.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(
+            prepare_depreciation_batch_record(db.pool(), "company-1", "2026-06", "tester")
+                .await
+                .is_err()
+        );
+        let amount: f64 =
+            sqlx::query_scalar("SELECT depreciation_amount FROM depreciation_batches WHERE id=?")
+                .bind(original.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(amount, 190.0);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fixed_asset_depreciation_lines")
+                .fetch_one(db.pool())
+                .await
+                .unwrap(),
+            1
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "asset calculation guards");
+    }
+    #[tokio::test]
+    async fn asset_card_policy_lock_includes_prior_period_depreciation_history() {
+        use tauri::Manager;
+        let (db, path) = registration_fixture().await;
+        create_fixed_asset_record(db.pool(), &create_input("category-office"))
+            .await
+            .unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(db.clone());
+        let state = app.state::<Database>();
+        let before = serde_json::to_value(
+            get_fixed_assets("company-1".into(), "2026-07".into(), state.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            before[0].get("policy_locked"),
+            Some(&serde_json::json!(false))
+        );
+        prepare_depreciation_batch_record(db.pool(), "company-1", "2026-06", "tester")
+            .await
+            .unwrap();
+        let after = serde_json::to_value(
+            get_fixed_assets("company-1".into(), "2026-07".into(), state)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            after[0].get("policy_locked"),
+            Some(&serde_json::json!(true))
+        );
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "asset history flag");
+    }
 
     fn create_input(category_id: &str) -> CreateFixedAssetInput {
         CreateFixedAssetInput {
@@ -739,6 +975,11 @@ mod tests {
         .await
         .expect("insert asset categories");
 
+        for code in ["1601", "1602", "6602", "6603", "5101"] {
+            sqlx::query("INSERT INTO account_codes(code,company_id,name,account_type,normal_balance,level,is_detail,is_enabled) VALUES (?,'company-1',?,'asset','debit',1,1,1)")
+                .bind(code).bind(code).execute(db.pool()).await.unwrap();
+        }
+
         let foreign_error = create_fixed_asset_record(db.pool(), &create_input("category-foreign"))
             .await
             .expect_err("cross-company category must be rejected");
@@ -811,6 +1052,12 @@ mod tests {
                 .await
                 .expect_err("asset policy must lock after depreciation business");
         assert!(policy_error.contains("已有折旧业务"));
+        let mut tiny_rate_change = update_input(&asset.id, "category-machine");
+        tiny_rate_change.residual_rate = Some(0.0500001);
+        assert!(update_fixed_asset_record(db.pool(), &tiny_rate_change)
+            .await
+            .expect_err("even a small residual rate change must respect history lock")
+            .contains("已有折旧业务"));
 
         let name_only =
             update_fixed_asset_record(db.pool(), &update_input(&asset.id, "category-machine"))

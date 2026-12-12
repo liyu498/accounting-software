@@ -19,7 +19,7 @@ interface ChinaRegionSelectProps {
   className?: string
 }
 
-const defaultClassName = 'h-9 min-w-0 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500'
+const defaultClassName = 'h-9 min-w-0 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500'
 
 function withCurrent(options: string[], currentValue: string) {
   if (!currentValue || options.includes(currentValue)) return options

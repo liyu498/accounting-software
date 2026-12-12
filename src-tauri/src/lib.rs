@@ -13,7 +13,6 @@ mod release_performance;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use db::Database;
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -35,13 +34,13 @@ pub fn run() {
 
             log::info!("App data directory: {:?}", app_data_dir);
 
-            let (applied_restore, restore_failure) = tauri::async_runtime::block_on(async {
-                commands::backups::apply_pending_restore_safely(&app_data_dir).await
-            });
-
-            let database =
-                tauri::async_runtime::block_on(async { Database::new(app_data_dir).await })
-                    .expect("Failed to initialize database");
+            let instance_guard = commands::backup_activation::lock_instance(&app_data_dir)
+                .map_err(std::io::Error::other)?;
+            let database = tauri::async_runtime::block_on(async {
+                commands::backup_activation::open_database(app_data_dir).await
+            })
+            .map_err(std::io::Error::other)?;
+            app.manage(instance_guard);
 
             match tauri::async_runtime::block_on(async {
                 commands::backups::maintain_automatic_backups(&database).await
@@ -60,20 +59,6 @@ pub fn run() {
                         log::error!("Unable to record automatic backup failure: {audit_error}");
                     }
                 }
-            }
-
-            if let Some(applied) = applied_restore.as_ref() {
-                tauri::async_runtime::block_on(async {
-                    commands::backups::record_applied_restore(&database, applied).await
-                })
-                .expect("Failed to record completed database restore");
-            }
-            if let Some(error) = restore_failure.as_deref() {
-                log::error!("Pending database restore failed: {}", error);
-                tauri::async_runtime::block_on(async {
-                    commands::backups::record_restore_failure(&database, error).await
-                })
-                .expect("Failed to record database restore failure");
             }
 
             log::info!("Database initialized successfully");
@@ -114,6 +99,7 @@ pub fn run() {
                     commands::agency::review_agency_batch_task,
                     commands::agency::run_agency_batch_task,
                     commands::agency::get_agency_batch_task_items,
+                    commands::agency_closing::get_agency_closing_precheck,
                     commands::agency::get_agency_health_checks,
                     commands::agency::get_agency_automation_jobs,
                     commands::agency::get_agency_adapter_authorizations,
@@ -124,6 +110,7 @@ pub fn run() {
                     commands::automation::create_automation_job,
                     commands::automation::update_automation_job_status,
                     commands::automation::get_ai_provider_configs,
+                    commands::automation::get_ai_recognition_runs,
                     commands::automation::upsert_ai_provider_config,
                     commands::automation::run_ai_recognition_job,
                     commands::automation::get_tax_declaration_tasks,
@@ -157,6 +144,8 @@ pub fn run() {
                     commands::backups::verify_local_backup,
                     commands::backups::export_local_backup,
                     commands::backups::schedule_local_backup_restore,
+                    commands::backups::get_local_backup_status,
+                    commands::backups::cancel_local_backup_restore,
                     // Employee archive commands
                     commands::employees::get_employees,
                     commands::employees::create_employee,
@@ -181,8 +170,21 @@ pub fn run() {
                     commands::local_files::update_local_file_record,
                     commands::local_files::delete_local_file_record,
                     commands::local_files::copy_local_voucher_attachments,
+                    commands::attachment_originals::register_attachment_originals,
+                    commands::attachment_originals::get_attachment_records,
+                    commands::attachment_originals::get_attachment_targets,
+                    commands::attachment_originals::associate_attachment_original,
+                    commands::attachment_originals::read_attachment_original,
+                    commands::attachment_originals::verify_attachment_original,
+                    commands::attachment_originals::download_attachment_original,
+                    commands::attachment_originals::delete_attachment_original,
+                    commands::attachment_originals::copy_attachment_associations,
                     commands::export_jobs::get_export_jobs,
+                    commands::export_jobs::get_export_activity,
                     commands::export_jobs::create_export_job,
+                    commands::export_artifacts::verify_export_artifact,
+                    commands::export_artifacts::download_export_artifact,
+                    commands::export_artifacts::delete_export_artifact,
                     commands::business_orders::get_business_orders,
                     commands::business_orders::create_business_order,
                     commands::business_orders::update_business_order,
@@ -239,6 +241,7 @@ pub fn run() {
                     // Company commands
                     commands::companies::get_companies,
                     commands::companies::get_company,
+                    commands::companies::get_company_profile_context,
                     commands::companies::create_company,
                     commands::companies::update_company,
                     commands::companies::delete_company,
@@ -285,6 +288,8 @@ pub fn run() {
                     commands::periods::get_accounting_reconciliation,
                     // Initial balance commands
                     commands::periods::save_initial_balance,
+                    commands::periods::get_initial_balances,
+                    commands::periods::delete_initial_balance,
                     commands::periods::validate_initial_balances,
                     commands::periods::finalize_initial_balances,
                     // Ledger commands
@@ -298,6 +303,7 @@ pub fn run() {
                     // Report template management
                     commands::periods::get_report_templates,
                     commands::periods::get_report_items,
+                    commands::periods::get_report_formula_notes,
                     commands::periods::clone_report_template_for_company,
                     commands::periods::create_report_item,
                     commands::periods::update_report_item,
@@ -362,6 +368,9 @@ pub fn run() {
                     commands::auxiliary::get_voucher_entry_auxiliaries,
                     commands::auxiliary::get_auxiliary_ledger,
                     commands::auxiliary::get_auxiliary_balance,
+                    commands::auxiliary_ledger::get_auxiliary_opening_balances,
+                    commands::auxiliary_ledger::save_auxiliary_opening_balances,
+                    commands::counterparty_book::get_counterparty_book_report,
                     commands::auxiliary::get_account_auxiliary_setup,
                     // Invoice commands
                     commands::invoices::get_invoices,
@@ -415,7 +424,27 @@ pub fn run() {
                     commands::currencies::create_currency,
                     commands::currencies::update_currency,
                     commands::currencies::delete_currency,
+                    commands::currencies::get_currency_settings,
+                    commands::currencies::get_currency_closing_rates,
+                    commands::currencies::save_currency_closing_rate,
+                    commands::currencies::delete_currency_closing_rate,
                     commands::currencies::calculate_exchange_adjustment,
+                    commands::currency_opening::get_currency_opening_context,
+                    commands::currency_opening::save_currency_opening,
+                    commands::currency_opening::delete_currency_opening,
+                    commands::currency_dimensions::get_currency_opening_dimensions,
+                    commands::currency_dimensions::save_currency_opening_dimensions,
+                    commands::currency_dimensions::delete_currency_opening_dimensions,
+                    commands::currency_valuation::get_currency_account_policies,
+                    commands::currency_valuation::save_currency_account_policy,
+                    commands::currency_valuation::delete_currency_account_policy,
+                    commands::currency_valuation::get_currency_valuation_sources,
+                    commands::currency_revaluation::preview_currency_revaluation,
+                    commands::currency_revaluation_batches::get_currency_revaluation_context,
+                    commands::currency_revaluation_batches::get_currency_revaluation_batch,
+                    commands::currency_revaluation_batches::create_currency_revaluation_draft,
+                    commands::currency_attributions::save_currency_entry_attribution,
+                    commands::currency_attributions::delete_currency_entry_attribution,
                     // Role & permission commands
                     commands::roles::get_roles,
                     commands::roles::create_role,

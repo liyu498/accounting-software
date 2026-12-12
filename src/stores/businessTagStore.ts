@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { invoke } from '../lib/tauri'
+import { validateBusinessTags, validateBusinessTagReceipt } from '../lib/businessTagWorkflow.js'
 
 export interface BusinessTag {
   id: string
@@ -23,6 +24,7 @@ export interface BusinessTagInput {
   autoRule?: string
   remarks?: string
   isEnabled?: boolean
+  expectedTag?: BusinessTag
 }
 
 interface BusinessTagState {
@@ -32,6 +34,8 @@ interface BusinessTagState {
   bankTransactionTagIds: Record<string, string[]>
   isLoading: boolean
   error: string | null
+  readCompanyId: string | null
+  readError: string | null
   fetchBusinessTags: (companyId: string) => Promise<void>
   createBusinessTag: (input: BusinessTagInput) => Promise<BusinessTag>
   updateBusinessTag: (id: string, input: BusinessTagInput) => Promise<BusinessTag>
@@ -48,21 +52,25 @@ const toCommandInput = (input: BusinessTagInput) => ({
   company_id: input.companyId, name: input.name, applicable_modules: input.applicableModules,
   color_name: input.colorName, auto_rule: input.autoRule, remarks: input.remarks,
   is_enabled: input.isEnabled === undefined ? undefined : input.isEnabled ? 1 : 0,
+  expected_tag: input.expectedTag,
 })
+let tagListCompanyId:string|null=null
+let tagReadSequence=0
 
 export const useBusinessTagStore = create<BusinessTagState>((set) => ({
-  businessTags: [], invoiceTagIds: {}, voucherTagIds: {}, bankTransactionTagIds: {}, isLoading: false, error: null,
+  businessTags: [], invoiceTagIds: {}, voucherTagIds: {}, bankTransactionTagIds: {}, isLoading: false, error: null, readCompanyId:null, readError:null,
   fetchBusinessTags: async (companyId) => {
-    set({ isLoading: true, error: null })
-    try { set({ businessTags: await invoke<BusinessTag[]>('get_business_tags', { companyId }), isLoading: false }) }
-    catch (error) { set({ error: String(error), isLoading: false }) }
+    const request=++tagReadSequence;tagListCompanyId=companyId
+    set({ businessTags:[], isLoading: true, error: null, readCompanyId:companyId, readError:null })
+    try { const rows=validateBusinessTags(await invoke<BusinessTag[]>('get_business_tags', { companyId }),companyId);if(request===tagReadSequence)set({ businessTags:rows, isLoading: false }) }
+    catch (error) { if(request===tagReadSequence)set({ businessTags:[], error: String(error), readError:String(error), isLoading: false }) }
   },
   createBusinessTag: async (input) => {
-    try { const tag = await invoke<BusinessTag>('create_business_tag', { input: toCommandInput(input) }); set((state) => ({ businessTags: [...state.businessTags, tag] })); return tag }
+    try { const values=toCommandInput(input);const tag = validateBusinessTagReceipt(values,await invoke<BusinessTag>('create_business_tag', { input: values }),null);if(tagListCompanyId===input.companyId){tagReadSequence++;set((state) => ({ businessTags: [...state.businessTags, tag],isLoading:false }))} return tag }
     catch (error) { set({ error: String(error) }); throw error }
   },
   updateBusinessTag: async (id, input) => {
-    try { const tag = await invoke<BusinessTag>('update_business_tag', { id, input: toCommandInput(input) }); set((state) => ({ businessTags: state.businessTags.map((item) => item.id === id ? tag : item) })); return tag }
+    try { if(!input.expectedTag||input.expectedTag.id!==id)throw new Error('缺少标签原定义，请重新读取');const values=toCommandInput(input);const tag = validateBusinessTagReceipt(values,await invoke<BusinessTag>('update_business_tag', { id, input: values }),input.expectedTag);if(tagListCompanyId===input.companyId){tagReadSequence++;set((state) => ({ businessTags: state.businessTags.map((item) => item.id === id ? tag : item),isLoading:false }))} return tag }
     catch (error) { set({ error: String(error) }); throw error }
   },
   deleteBusinessTag: async (id, companyId) => {

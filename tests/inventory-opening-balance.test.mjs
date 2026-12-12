@@ -11,7 +11,7 @@ test("inventory opening balances are locked through an audited period workflow",
   const commandModules = read("src-tauri/src/commands.rs");
   const commandRegistry = read("src-tauri/src/lib.rs");
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /audited_inventory_opening_balances/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_opening_balances/);
   assert.match(database, /inventory_opening_finalized_at/);

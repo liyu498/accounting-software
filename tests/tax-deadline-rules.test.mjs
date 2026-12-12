@@ -67,8 +67,9 @@ test("calendar and initialization use calculated schedules without invented date
   assert.match(preview, /get_tax_deadline_rules/);
   assert.match(preview, /get_tax_declaration_schedules/);
 
-  assert.match(calendar, /getTaxDeclarationSchedules/);
-  assert.match(calendar, /schedule\.dueDate/);
+  assert.match(calendar, /useTaxData\(true\)/);
+  assert.match(read("src/lib/taxWorkflow.js"), /api\.getTaxDeclarationSchedules/);
+  assert.match(calendar, /dueDate/);
   assert.match(calendar, /规则未配置/);
   assert.doesNotMatch(calendar, /截止日待配置/);
   assert.match(initialization, /期限规则/);

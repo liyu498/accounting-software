@@ -20,9 +20,12 @@ pub async fn create_employee(
     input: CreateEmployeeInput,
     db: State<'_, Database>,
 ) -> Result<Employee, String> {
-    if input.employee_code.trim().is_empty() || input.name.trim().is_empty() {
-        return Err("人员编码和姓名不能为空".to_string());
-    }
+    super::personnel_validation::employee_fields(
+        &input.employee_code,
+        &input.name,
+        input.employment_status.as_deref(),
+        input.entry_date.as_deref(),
+    )?;
 
     let id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
@@ -60,9 +63,12 @@ pub async fn update_employee(
     input: UpdateEmployeeInput,
     db: State<'_, Database>,
 ) -> Result<Employee, String> {
-    if input.employee_code.trim().is_empty() || input.name.trim().is_empty() {
-        return Err("人员编码和姓名不能为空".to_string());
-    }
+    super::personnel_validation::employee_fields(
+        &input.employee_code,
+        &input.name,
+        input.employment_status.as_deref(),
+        input.entry_date.as_deref(),
+    )?;
 
     let affected = sqlx::query(
         r#"

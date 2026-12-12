@@ -20,6 +20,9 @@ type ParsedVoucherRow = {
   account_full_name: string
   direction: string
   amount: number
+  currency_id?: string | null
+  original_amount?: number | null
+  exchange_rate?: number | null
   errors: string[]
 }
 
@@ -40,6 +43,9 @@ type ImportVoucher = {
     account_full_name?: string
     direction: string
     amount: number
+    currency_id?: string | null
+    original_amount?: number | null
+    exchange_rate?: number | null
     summary: string
   }>
 }
@@ -84,6 +90,9 @@ function groupRows(rows: ParsedVoucherRow[]) {
       account_full_name: row.account_full_name || undefined,
       direction: row.direction,
       amount: row.amount,
+      currency_id: row.currency_id,
+      original_amount: row.original_amount,
+      exchange_rate: row.exchange_rate,
       summary: row.summary || voucher.summary,
     })
     groups.set(key, voucher)
@@ -311,10 +320,10 @@ export function VoucherImportDialog({ companyId, periodId, onClose, onImported }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3" role="dialog" aria-modal="true" aria-label="批量导入凭证">
-      <section className="flex max-h-[calc(100vh-1.5rem)] w-full max-w-5xl flex-col border border-slate-300 bg-white text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100">
+      <section className="flex max-h-[calc(100vh-1.5rem)] w-full max-w-5xl flex-col border border-slate-300 bg-white text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-[#141b23] dark:text-slate-100">
         <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <div>
-            <div className="flex items-center gap-2"><FileSpreadsheet className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" /><h2 className="text-base font-semibold">批量导入凭证</h2></div>
+            <div className="flex items-center gap-2"><FileSpreadsheet className="h-4 w-4 text-[#145369] dark:text-sky-400" /><h2 className="text-base font-semibold">批量导入凭证</h2></div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">解析 Excel 后先校验预览，再由人工确认写入当前账套；浏览器数据仅保存在本机。</p>
           </div>
           <button type="button" onClick={onClose} className="p-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white" title="关闭"><X className="h-4 w-4" /></button>
@@ -339,12 +348,12 @@ export function VoucherImportDialog({ companyId, periodId, onClose, onImported }
               </select>
             </label>
             <label className="text-xs text-slate-600 dark:text-slate-300">凭证字
-              <select value={voucherWordId} onChange={(event) => setVoucherWordId(event.target.value)} className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm dark:border-slate-700 dark:bg-[#0d1423]">
+              <select value={voucherWordId} onChange={(event) => setVoucherWordId(event.target.value)} className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-sm dark:border-[#2e3a4a] dark:bg-[#0e131a]">
                 <option value="">选择凭证字</option>{voucherWords.map((word) => <option key={word.id} value={word.id}>{word.word_name}</option>)}
               </select>
             </label>
-            <button type="button" disabled={busy} onClick={() => void downloadTemplate()} className="mt-5 inline-flex h-9 items-center justify-center gap-1 border border-slate-300 px-3 text-xs hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"><Download className="h-3.5 w-3.5" />下载模板</button>
-            <button type="button" disabled={busy} onClick={() => void chooseFile()} className="mt-5 inline-flex h-9 items-center justify-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"><Upload className="h-3.5 w-3.5" />{busy ? '处理中' : '选择文件'}</button>
+            <button type="button" disabled={busy} onClick={() => void downloadTemplate()} className="mt-5 inline-flex h-9 items-center justify-center gap-1 rounded-md border border-slate-300 px-3 text-xs font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-[#2e3a4a] dark:hover:bg-[#1d2633]"><Download className="h-3.5 w-3.5" />下载模板</button>
+            <button type="button" disabled={busy} onClick={() => void chooseFile()} className="mt-5 inline-flex h-9 items-center justify-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50"><Upload className="h-3.5 w-3.5" />{busy ? '处理中' : '选择文件'}</button>
           </div>
 
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-5 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
@@ -370,7 +379,7 @@ export function VoucherImportDialog({ companyId, periodId, onClose, onImported }
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">账套与账期由当前工作台锁定，导入后回到列表逐张复核。</p>
-          <div className="flex gap-2"><button type="button" onClick={onClose} className="h-8 border border-slate-300 px-3 text-xs dark:border-slate-700">取消</button><button type="button" disabled={!canImport || busy} onClick={() => void importRows()} className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-600">确认导入 {grouped.vouchers.length || 0} 张</button></div>
+          <div className="flex gap-2"><button type="button" onClick={onClose} className="h-8 rounded-md border border-slate-300 px-3 text-xs dark:border-[#2e3a4a]">取消</button><button type="button" disabled={!canImport || busy} onClick={() => void importRows()} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-50">确认导入 {grouped.vouchers.length || 0} 张</button></div>
         </footer>
       </section>
     </div>

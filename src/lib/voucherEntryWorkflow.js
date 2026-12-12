@@ -14,7 +14,14 @@ function emptyEntry(direction) {
     unit: "",
     currencyId: "",
     exchangeRate: "",
+    originalAmount: "",
   };
+}
+
+export function padVoucherEntryRows(entries, minimum = 6) {
+  const rows = [...entries];
+  while (rows.length < minimum) rows.push(emptyEntry(rows.length === 1 ? "credit" : "debit"));
+  return rows;
 }
 
 function normalizedText(value) {
@@ -78,6 +85,7 @@ export function createNextVoucherDraft(currentDraft, nextVoucherNumber) {
     voucherNumber: nextVoucherNumber,
     summary: "",
     attachmentCount: "0",
+    referenceNumber: "",
     entries: [emptyEntry("debit"), emptyEntry("credit")],
   };
 }

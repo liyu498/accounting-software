@@ -1,64 +1,80 @@
-import React from 'react'
+import {
+  BarChart3,
+  Building2,
+  CheckSquare,
+  Download,
+  KeyRound,
+  Notebook,
+} from 'lucide-react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
-import { LogOut } from 'lucide-react'
+import { AGENCY_NAV_GROUPS } from '../../lib/navigationConfig'
 import { cn } from '../../lib/utils'
-import { useAuthStore } from '../../stores/authStore'
+import { DesktopShell } from '../../components/layout/DesktopShell'
+import { ModuleSubNav } from '../../components/layout/ModuleSubNav'
 import { agencyNavItems } from './agencyNav'
+
+const agencyIcons: Record<string, React.ReactNode> = {
+  'agency-clients': <Building2 className="h-4 w-4" />,
+  'agency-batch': <CheckSquare className="h-4 w-4" />,
+  'agency-auth': <KeyRound className="h-4 w-4" />,
+  'agency-stats': <BarChart3 className="h-4 w-4" />,
+  'agency-downloads': <Download className="h-4 w-4" />,
+  'agency-service': <Notebook className="h-4 w-4" />,
+}
 
 export function AgencyLayout() {
   const location = useLocation()
-  const { user, logout } = useAuthStore()
-  const activeItem = agencyNavItems.find((item) => item.path === location.pathname)
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#eef3f8] text-slate-900">
-      <header className="border-b border-slate-200 bg-[#f8fbff]">
-        <div className="mx-auto flex h-12 max-w-[1440px] items-center justify-between px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <Link to="/" className="flex h-8 w-8 items-center justify-center rounded bg-[#1f65a7] text-sm font-semibold text-white">
-              账
-            </Link>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold">代理机构工作台</div>
-              <div className="text-[11px] text-slate-500">跨客户账套经营、批量处理和交付控制</div>
-            </div>
-            <div className="hidden h-5 w-px bg-slate-200 md:block" />
-            <Link to="/" className="inline-flex rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:border-[#1f65a7] hover:text-[#1f65a7]">
-              返回客户账套列表
-            </Link>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <span className="hidden rounded border border-slate-200 bg-white px-2 py-1 sm:inline-flex">{user?.username || 'admin'}</span>
-            <button type="button" onClick={logout} className="inline-flex h-8 items-center gap-1 rounded px-2 hover:bg-slate-100">
-              <LogOut className="h-4 w-4" />
-              退出
-            </button>
-          </div>
+    <DesktopShell
+      mode="agency"
+      headerLeft={
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+            代理机构工作台
+          </span>
+          <span className="hidden rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300 sm:inline-flex">
+            跨客户批量管理
+          </span>
         </div>
-      </header>
-
-      <div className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-10 max-w-[1440px] items-center gap-1 overflow-x-auto px-6">
-          {agencyNavItems.map((item) => (
-            <Link
-              key={item.id}
-              to={item.path}
-              className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded px-2.5 text-xs transition-colors',
-                activeItem?.id === item.id ? 'bg-[#1f65a7] text-white' : 'text-slate-600 hover:bg-[#eef6ff] hover:text-[#1f65a7]'
-              )}
-            >
-              {item.icon}
-              {item.label}
-            </Link>
-          ))}
-          <span className="ml-auto shrink-0 text-xs text-slate-600 dark:text-slate-300">机构级批量处理，不进入单公司账套</span>
+      }
+      subHeader={<ModuleSubNav />}
+      sidebarContent={(closeMobile) => (
+        <div className="space-y-0.5">
+          {AGENCY_NAV_GROUPS.map((item) => {
+            const active = item.matchPaths.includes(location.pathname)
+            const description = agencyNavItems.find((nav) => nav.path === item.path)?.description
+            return (
+              <Link
+                key={item.id}
+                to={item.path}
+                title={description}
+                onClick={closeMobile}
+                className={cn(
+                  'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
+                    : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#19212b] dark:hover:text-white',
+                )}
+              >
+                <span
+                  className={cn(
+                    'shrink-0',
+                    active ? 'text-[#145369] dark:text-[#67c6df]' : 'text-slate-400 dark:text-slate-500',
+                  )}
+                >
+                  {agencyIcons[item.id]}
+                </span>
+                <span className="truncate">{item.label}</span>
+              </Link>
+            )
+          })}
         </div>
-      </div>
-
-      <main className="mx-auto w-full max-w-[1440px] flex-1 overflow-auto p-4">
+      )}
+    >
+      <div className="mx-auto w-full max-w-[1440px]">
         <Outlet />
-      </main>
-    </div>
+      </div>
+    </DesktopShell>
   )
 }

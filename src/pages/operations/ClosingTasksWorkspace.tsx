@@ -1,256 +1,76 @@
-import { BadgeCheck, CircleAlert, FileBarChart2, FileText, LockKeyhole, RefreshCw, ShieldCheck, type LucideIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
-import { isTauri } from '../../lib/tauri'
-import { useCompanyStore } from '../../stores/companyStore'
-import { usePeriodStore, type AccountingReconciliationResult, type BalanceSheetResult, type TrialBalanceResult } from '../../stores/periodStore'
-import { useSettlementRuleStore, type SettlementRule, type SettlementRulePreview } from '../../stores/settlementRuleStore'
-import { useVoucherStore, type Voucher } from '../../stores/voucherStore'
+import { Eye, FilePlus2, LockKeyhole, RefreshCw } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
+import { closingChecklist, validateEndPeriod } from '../../lib/periodEndWorkflow.js'
+import { invoke } from '../../lib/tauri'
+import { usePeriodEndData } from '../../lib/usePeriodEndData'
+import { usePeriodStore, type AccountingPeriod } from '../../stores/periodStore'
 
-type CheckStatus = 'passed' | 'pending' | 'blocked' | 'closed'
+const button='inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-medium hover:border-slate-400 disabled:opacity-50 dark:border-[#2e3a4a] dark:hover:border-slate-500'
+const cell='break-words border-b border-slate-200 px-2.5 py-2.5 align-top dark:border-[#26303d]'
+const muted='text-slate-500 dark:text-slate-400'
+const amount=(value:number|null)=>value===null?'未取数':value.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
+const labels:Record<string,string>={passed:'已通过',blocked:'阻断',ready:'待生成',draft:'待审核',approved:'已审核',no_activity:'无发生额',invalid:'配置或来源异常',closed:'历史只读'}
 
-type ClosingCheck = {
-  id: string
-  order: string
-  title: string
-  source: string
-  condition: string
-  value: string
-  detail: string
-  status: CheckStatus
-  path: string
-}
-
-type SettlementExecutionStatus = 'ready' | 'draft' | 'approved' | 'no_activity' | 'invalid'
-
-type SettlementExecutionState = {
-  rule: SettlementRule
-  status: SettlementExecutionStatus
-  detail: string
-  preview?: SettlementRulePreview
-  voucher?: Voucher
-}
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 2 }).format(value)
-}
-
-function checkLabel(status: CheckStatus) {
-  return { passed: '已通过', pending: '待取数', blocked: '阻断', closed: '已结账' }[status]
-}
-
-function checkClass(status: CheckStatus) {
-  if (status === 'passed' || status === 'closed') return 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300'
-  if (status === 'blocked') return 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300'
-  return 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300'
-}
-
-function panelClassName() {
-  return 'border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]'
-}
-
-function settlementStatusLabel(status: SettlementExecutionStatus) {
-  return { ready: '待生成', draft: '待审核', approved: '已完成', no_activity: '无发生额', invalid: '配置异常' }[status]
-}
-
-function settlementStatusClass(status: SettlementExecutionStatus) {
-  if (status === 'approved' || status === 'no_activity') return checkClass('passed')
-  if (status === 'ready') return checkClass('pending')
-  return checkClass('blocked')
-}
-
-export function ClosingTasksWorkspace() {
-  const navigate = useNavigate()
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId)
-  const selectedCompany = useCompanyStore((state) => state.companies.find((company) => company.id === state.selectedCompanyId))
-  const periods = usePeriodStore((state) => state.periods)
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId)
-  const fetchTrialBalance = usePeriodStore((state) => state.fetchTrialBalance)
-  const getAccountingReconciliation = usePeriodStore((state) => state.getAccountingReconciliation)
-  const getBalanceSheet = usePeriodStore((state) => state.getBalanceSheet)
-  const closePeriod = usePeriodStore((state) => state.closePeriod)
-  const queryVouchers = useVoucherStore((state) => state.queryVouchers)
-  const fetchSettlementRules = useSettlementRuleStore((state) => state.fetchSettlementRules)
-  const previewSettlementRule = useSettlementRuleStore((state) => state.previewSettlementRule)
-  const createSettlementVoucherDraft = useSettlementRuleStore((state) => state.createSettlementVoucherDraft)
-  const companyId = selectedCompanyId || (isTauri ? null : 'browser-preview-company')
-  const browserPeriod = useMemo(() => isTauri ? undefined : loadBrowserPreviewOpenPeriod(companyId), [companyId])
-  const period = periods.find((candidate) => candidate.id === currentPeriodId) || browserPeriod
-  const periodId = currentPeriodId || browserPeriod?.id || null
-  const periodLabel = previewPeriodLabel(period) || '未选择账期'
-  const isClosed = period?.status === 'closed'
-
-  const [vouchers, setVouchers] = useState<Voucher[]>([])
-  const [trialBalance, setTrialBalance] = useState<TrialBalanceResult | null>(null)
-  const [reconciliation, setReconciliation] = useState<AccountingReconciliationResult | null>(null)
-  const [balanceSheet, setBalanceSheet] = useState<BalanceSheetResult | null>(null)
-  const [settlementStates, setSettlementStates] = useState<SettlementExecutionState[]>([])
-  const [loading, setLoading] = useState(true)
-  const [closing, setClosing] = useState(false)
-  const [generatingRuleId, setGeneratingRuleId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-
-  const refresh = useCallback(async () => {
-    if (!companyId || !periodId) {
-      setVouchers([])
-      setTrialBalance(null)
-      setReconciliation(null)
-      setBalanceSheet(null)
-      setSettlementStates([])
-      setLoading(false)
-      return
-    }
-
-    setLoading(true)
-    try {
-      const [nextVouchers, nextTrialBalance, nextReconciliation, nextBalanceSheet, nextRules] = await Promise.all([
-        queryVouchers({ company_id: companyId, period_id: periodId, page: 1, page_size: 100 }),
-        fetchTrialBalance(periodId),
-        getAccountingReconciliation(periodId),
-        getBalanceSheet(periodId),
-        fetchSettlementRules(companyId),
-      ])
-      const activeVouchers = nextVouchers.filter((voucher) => voucher.is_deleted !== 1)
-      const enabledRules = nextRules.filter((rule) => rule.is_enabled === 1)
-      const nextSettlementStates = await Promise.all(enabledRules.map(async (rule): Promise<SettlementExecutionState> => {
-        const existingVoucher = activeVouchers.find((voucher) => voucher.settlement_rule_id === rule.id && voucher.status !== 'reversed')
-        if (existingVoucher) {
-          return existingVoucher.status === 'approved'
-            ? { rule, status: 'approved', detail: `${existingVoucher.voucher_number} 已审核`, voucher: existingVoucher }
-            : { rule, status: 'draft', detail: `${existingVoucher.voucher_number} 尚未审核`, voucher: existingVoucher }
-        }
-        try {
-          const preview = await previewSettlementRule(rule.id, companyId, periodId)
-          return { rule, status: 'ready', detail: `${preview.entries.length} 条分录，借贷各 ${formatCurrency(preview.totalAmount)}`, preview }
-        } catch (error) {
-          const message = String(error)
-          return message.includes('没有可结转的来源科目发生额')
-            ? { rule, status: 'no_activity', detail: '当前账期来源科目无发生额，无需生成凭证' }
-            : { rule, status: 'invalid', detail: message.replace(/^Error:\s*/, '') }
-        }
-      }))
-      setVouchers(activeVouchers)
-      setTrialBalance(nextTrialBalance)
-      setReconciliation(nextReconciliation)
-      setBalanceSheet(nextBalanceSheet)
-      setSettlementStates(nextSettlementStates)
-    } catch (error) {
-      setNotice(`读取结账预检失败：${String(error)}`)
-    } finally {
-      setLoading(false)
-    }
-  }, [companyId, fetchSettlementRules, fetchTrialBalance, getAccountingReconciliation, getBalanceSheet, periodId, previewSettlementRule, queryVouchers])
-
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  const checks = useMemo<ClosingCheck[]>(() => {
-    if (!period) return []
-    const drafts = vouchers.filter((voucher) => voucher.status === 'draft')
-    const unbalanced = vouchers.filter((voucher) => Math.abs(voucher.total_debit - voucher.total_credit) >= 0.005)
-    const voucherStatus: CheckStatus = unbalanced.length > 0 ? 'blocked' : drafts.length > 0 ? 'blocked' : 'passed'
-    const trialStatus: CheckStatus = !trialBalance ? 'pending' : trialBalance.is_balanced ? 'passed' : 'blocked'
-    const reconciliationStatus: CheckStatus = !reconciliation ? 'pending' : reconciliation.is_reconciled ? 'passed' : 'blocked'
-    const balanceStatus: CheckStatus = !balanceSheet ? 'pending' : balanceSheet.is_balanced ? 'passed' : 'blocked'
-    const settlementBlocked = settlementStates.length === 0 || settlementStates.some((state) => !['approved', 'no_activity'].includes(state.status))
-    const settlementStatus: CheckStatus = settlementBlocked ? 'blocked' : 'passed'
-    const ready = [settlementStatus, voucherStatus, trialStatus, reconciliationStatus, balanceStatus].every((status) => status === 'passed')
-    const lockStatus: CheckStatus = isClosed ? 'closed' : ready ? 'passed' : 'blocked'
-    return [
-      { id: 'settlement', order: '1', title: '期末结转', source: '结转规则与凭证', condition: '规则无需结转或凭证已审核', value: `${settlementStates.length} 条`, detail: settlementStates.length === 0 ? '未配置启用的结转规则，请先维护规则' : settlementBlocked ? `${settlementStates.filter((state) => !['approved', 'no_activity'].includes(state.status)).length} 条规则待处理` : '全部启用规则已完成', status: settlementStatus, path: '/settings/settlement-rules' },
-      { id: 'voucher', order: '2', title: '凭证审核与平衡', source: '会计凭证', condition: '无草稿且借贷平衡', value: `${vouchers.length} 张`, detail: unbalanced.length > 0 ? `${unbalanced.length} 张借贷不平` : drafts.length > 0 ? `${drafts.length} 张待审核` : '全部凭证已审核且借贷平衡', status: voucherStatus, path: '/vouchers' },
-      { id: 'trial', order: '3', title: '科目余额试算', source: '科目余额表', condition: '本期借贷平衡', value: trialBalance ? formatCurrency(trialBalance.total_period_debit) : '未取数', detail: !trialBalance ? '尚未取得试算结果' : trialBalance.is_balanced ? '本期借贷合计一致' : '试算借贷不平衡', status: trialStatus, path: '/reports/trial-balance' },
-      { id: 'reconciliation', order: '4', title: '账簿与报表勾稽', source: '科目表、凭证、总账、科目余额表、资产负债表、利润表、权益变动表', condition: '适用的控制检查全部通过', value: reconciliation ? `${reconciliation.passed_count}/${reconciliation.checks.length} 项` : '未取数', detail: !reconciliation ? '尚未执行账簿与报表勾稽检查' : reconciliation.is_reconciled ? '科目覆盖、余额滚存、凭证汇总、试算平衡及适用的法定报表勾稽均通过' : reconciliation.checks.filter((check) => check.status === 'blocked').map((check) => check.name).join('、'), status: reconciliationStatus, path: '/reports/financial-statements' },
-      { id: 'balance', order: '5', title: '资产负债表校验', source: '资产负债表', condition: '资产=负债+权益', value: balanceSheet ? formatCurrency(balanceSheet.total_assets) : '未取数', detail: !balanceSheet ? '尚未取得资产负债表' : balanceSheet.is_balanced ? '资产负债表已平衡' : '资产负债表不平衡', status: balanceStatus, path: '/reports/balance-sheet' },
-      { id: 'lock', order: '6', title: '账期锁定', source: '结账管理', condition: '预检通过并人工确认', value: isClosed ? '已锁定' : '待确认', detail: isClosed ? '账期已结账，凭证不可再反审核' : ready ? '可以发起人工结账确认' : '存在未完成或阻断项', status: lockStatus, path: '/settings/period-management' },
-    ]
-  }, [balanceSheet, isClosed, period, reconciliation, settlementStates, trialBalance, vouchers])
-
-  const blockers = checks.filter((check) => check.status === 'blocked')
-  const pending = checks.filter((check) => check.status === 'pending')
-  const passed = checks.filter((check) => check.status === 'passed' || check.status === 'closed')
-  const canClose = Boolean(companyId && periodId && !isClosed && blockers.length === 0 && pending.length === 0)
-
-  const handleClose = async () => {
-    if (!periodId) {
-      setNotice('请先选择需要结账的账期。')
-      return
-    }
-    if (isClosed) {
-      setNotice('当前账期已结账，无需重复执行。')
-      return
-    }
-    if (!canClose) {
-      setNotice('当前预检尚未全部通过，不能结账。')
-      return
-    }
-    if (!window.confirm(`确认结账 ${periodLabel} 吗？结账后凭证将被锁定，反审核需先按受控流程重新打开账期。`)) return
-    setClosing(true)
-    try {
-      await closePeriod(periodId)
-      setNotice(`${periodLabel} 已结账并锁定。`)
-      await refresh()
-    } catch (error) {
-      setNotice(`结账失败：${String(error)}`)
-    } finally {
-      setClosing(false)
-    }
+export function ClosingTasksWorkspace(){
+  const state=usePeriodEndData('closing');const{data,ready,current,periodLabel}=state
+  const [view,setView]=useState<'checks'|'rules'|'controls'>('checks');const [busy,setBusy]=useState(false);const [notice,setNotice]=useState('');const [failure,setFailure]=useState<string|null>(null)
+  const [confirming,setConfirming]=useState(false);const [acknowledged,setAcknowledged]=useState(false);const [previewId,setPreviewId]=useState('')
+  useEffect(()=>{setBusy(false);setNotice('');setFailure(null);setConfirming(false);setPreviewId('');setAcknowledged(false);setView('checks')},[state.key])
+  const result=closingChecklist(data);const checks=result.checks;const settlements=data?.settlements||[];const controls=data?.reconciliation.checks||[]
+  const previewState=settlements.find(row=>row.rule.id===previewId);const preview=previewState?.preview
+  const writable=ready&&current?.status==='open'&&!busy
+  const canClose=writable&&result.canClose
+  const value=(row:typeof checks[number])=>row.value==null?'未取数':typeof row.value==='number'?amount(row.value):row.value
+  const refresh=()=>{setPreviewId('');setConfirming(false);setNotice('');void state.refresh()}
+  const generate=async()=>{
+    if(!writable||!previewState||previewState.status!=='ready'||!preview)return
+    const stamp=state.captureScope();setBusy(true);setFailure(null)
+    try{
+      const response=await invoke<{id:string;ruleId:string;voucherNumber:string;totalDebit:number;totalCredit:number}>('create_settlement_voucher_draft',{ruleId:previewState.rule.id,companyId:state.companyId,periodId:state.scope.periodId})
+      if(!response.id||response.ruleId!==previewState.rule.id||!response.voucherNumber||![response.totalDebit,response.totalCredit].every(Number.isFinite)||response.totalDebit<=0||response.totalDebit!==response.totalCredit)throw new Error('结转草稿响应归属或金额无效，请刷新检查')
+      if(state.isCurrent(stamp)){setPreviewId('');setNotice('已生成 '+response.voucherNumber+'，必须在凭证列表复核并审核后再结账。');await state.refresh()}
+    }catch(error){if(state.isCurrent(stamp))setFailure(documentErrorMessage(error))}finally{if(state.isCurrent(stamp))setBusy(false)}
   }
-
-  const handleGenerateSettlement = async (state: SettlementExecutionState) => {
-    if (!companyId || !periodId || state.status !== 'ready' || !state.preview) return
-    if (!window.confirm(`确认按“${state.rule.name}”生成 ${periodLabel} 结转草稿吗？生成后必须在凭证列表复核并审核，系统不会自动过账。`)) return
-    setGeneratingRuleId(state.rule.id)
-    try {
-      const draft = await createSettlementVoucherDraft(state.rule.id, companyId, periodId)
-      setNotice(`已生成结转草稿 ${draft.voucherNumber}，请复核并审核后再结账。`)
-      await refresh()
-    } catch (error) {
-      setNotice(`生成结转草稿失败：${String(error)}`)
-    } finally {
-      setGeneratingRuleId(null)
-    }
+  const close=async(event:FormEvent)=>{
+    event.preventDefault();if(!canClose||!acknowledged)return
+    const stamp=state.captureScope();setBusy(true);setFailure(null)
+    try{
+      const closed=await invoke<AccountingPeriod>('close_period',{input:{period_id:state.scope.periodId}})
+      if(validateEndPeriod(closed,state.companyId)!==periodLabel||closed.id!==state.scope.periodId||closed.status!=='closed')throw new Error('结账响应归属或状态无效，请刷新检查')
+      if(state.isCurrent(stamp)){setConfirming(false);usePeriodStore.setState(store=>({periods:store.periods.map(row=>row.id===closed.id&&row.company_id===closed.company_id?closed:row),dataVersion:store.dataVersion+1}));setNotice(periodLabel+' 已结账并锁定。');await state.refresh()}
+    }catch(error){if(state.isCurrent(stamp))setFailure(documentErrorMessage(error))}finally{if(state.isCurrent(stamp))setBusy(false)}
   }
-
-  return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-    <section className={panelClassName()}>
-      <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-        <div><div className="flex items-center gap-2"><LockKeyhole className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" /><h1 className="text-base font-semibold">期末结转与结账</h1></div><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">围绕结转规则、凭证审核、试算平衡、资产负债表校验和账期锁定完成结账前检查。</p></div>
-        <div className="flex flex-wrap gap-2"><button type="button" onClick={() => void refresh()} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw className="h-3.5 w-3.5" />刷新预检</button><button type="button" disabled={!canClose || closing} onClick={() => void handleClose()} className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-50"><LockKeyhole className="h-3.5 w-3.5" />确认结账</button></div>
-      </header>
-
-      {!isTauri && <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">浏览器预览的结账操作只会锁定本机预览账期；不会提交税局、银行或其他外部系统。</div>}
-
-      <div className="grid gap-3 border-b border-slate-200 p-3 lg:grid-cols-[minmax(0,1fr)_20rem] dark:border-slate-800"><div className="border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-5 text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100"><div className="flex items-center gap-1.5 font-medium"><ShieldCheck className="h-3.5 w-3.5" />当前检查范围</div><p className="mt-1">账套：{selectedCompany?.name || (companyId ? '浏览器预览账套' : '未选择')}；账期：{periodLabel}。检查范围仅限当前账期的未删除凭证和对应报表取数。</p></div><div className="border border-slate-200 px-3 py-2 text-xs leading-5 text-slate-600 dark:border-slate-800 dark:text-slate-300"><p className="font-medium text-slate-800 dark:text-slate-100">结账边界</p><p className="mt-1">系统不会自动结账。只有预检全部通过并经人工二次确认后，才会锁定当前账期。</p></div></div>
-
-      <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800"><Metric icon={FileText} label="结账检查" value={`${checks.length} 项`} /><Metric icon={BadgeCheck} label="已通过" value={`${passed.length} 项`} tone="text-emerald-600 dark:text-emerald-400" /><Metric icon={CircleAlert} label="待取数" value={`${pending.length} 项`} tone="text-amber-600 dark:text-amber-400" /><Metric icon={CircleAlert} label="阻断结账" value={`${blockers.length} 项`} tone={blockers.length ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-slate-100'} /></div>
-
-      {notice && <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{notice}</div>}
-      {!companyId && <Placeholder message="请选择账套后进行结账预检。" />}
-      {companyId && !periodId && <Placeholder message="请选择有效账期后进行结账预检。" />}
-      {companyId && periodId && loading && <Placeholder message="正在读取当前账期结账预检..." />}
-      {companyId && periodId && !loading && <>
-        <section className="border-b border-slate-200 dark:border-slate-800"><div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between"><div><h2 className="text-sm font-semibold">结转规则执行</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">金额由当前账期已审核凭证实时计算；只生成草稿，不自动审核或过账。</p></div><button type="button" onClick={() => navigate('/settings/settlement-rules')} className="inline-flex h-8 items-center border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">维护规则</button></div>
-          {settlementStates.length === 0 ? <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">当前账套没有启用的结转规则。</div> : <div className="divide-y divide-slate-100 dark:divide-slate-800">{settlementStates.map((state) => <div key={state.rule.id} className="grid gap-2 px-4 py-3 text-xs sm:grid-cols-[minmax(0,1fr)_8rem_9rem_auto] sm:items-center"><div className="min-w-0"><p className="font-medium text-slate-900 dark:text-slate-100">{state.rule.name}</p><p className="mt-1 break-words text-slate-500 dark:text-slate-400">{state.detail}</p></div><div className="tabular-nums text-slate-700 dark:text-slate-200">{state.preview ? formatCurrency(state.preview.totalAmount) : state.voucher ? formatCurrency(state.voucher.total_debit) : '-'}</div><div><span className={`inline-flex border px-2 py-0.5 ${settlementStatusClass(state.status)}`}>{settlementStatusLabel(state.status)}</span></div><div className="sm:text-right">{state.status === 'ready' ? <button type="button" disabled={generatingRuleId === state.rule.id} onClick={() => void handleGenerateSettlement(state)} className="inline-flex h-8 items-center bg-[#1f65a7] px-3 font-medium text-white hover:bg-[#174f82] disabled:opacity-50">生成结转草稿</button> : state.voucher ? <button type="button" onClick={() => navigate(`/vouchers/detail/${state.voucher?.id}`)} className="inline-flex h-8 items-center border border-slate-300 px-3 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">查看凭证</button> : <span className="text-slate-400">无需操作</span>}</div></div>)}</div>}
-        </section>
-        <div className="hidden lg:block"><table className="w-full table-fixed text-left text-xs"><thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400"><tr><th className="w-[6%] px-4 py-3 font-medium">顺序</th><th className="w-[18%] px-4 py-3 font-medium">检查项</th><th className="w-[14%] px-4 py-3 font-medium">数据来源</th><th className="w-[16%] px-4 py-3 font-medium">通过条件</th><th className="w-[12%] px-4 py-3 text-right font-medium">取数结果</th><th className="w-[18%] px-4 py-3 font-medium">检查说明</th><th className="w-[8%] px-4 py-3 font-medium">状态</th><th className="w-[8%] px-4 py-3 text-right font-medium">处理</th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{checks.map((check) => <tr key={check.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40"><td className="px-4 py-3 tabular-nums">{check.order}</td><td className="px-4 py-3 font-medium">{check.title}</td><td className="truncate px-4 py-3" title={check.source}>{check.source}</td><td className="truncate px-4 py-3" title={check.condition}>{check.condition}</td><td className="px-4 py-3 text-right tabular-nums">{check.value}</td><td className="truncate px-4 py-3" title={check.detail}>{check.detail}</td><td className="px-4 py-3"><span className={`inline-flex border px-2 py-0.5 text-xs ${checkClass(check.status)}`}>{checkLabel(check.status)}</span></td><td className="px-4 py-3 text-right"><button type="button" onClick={() => navigate(check.path)} className="inline-flex h-7 items-center border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">查看</button></td></tr>)}</tbody></table></div>
-        <div className="space-y-2 p-3 lg:hidden">{checks.map((check) => <article key={check.id} className="border border-slate-200 p-3 dark:border-slate-800"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs text-slate-500 dark:text-slate-400">检查 {check.order} · {check.source}</p><h2 className="mt-1 text-sm font-medium">{check.title}</h2></div><span className={`shrink-0 border px-2 py-0.5 text-xs ${checkClass(check.status)}`}>{checkLabel(check.status)}</span></div><div className="mt-3 grid grid-cols-2 gap-3"><Info label="通过条件" value={check.condition} /><Info label="取数结果" value={check.value} /></div><p className="mt-3 text-xs leading-5 text-slate-600 dark:text-slate-300">{check.detail}</p><button type="button" onClick={() => navigate(check.path)} className="mt-3 inline-flex h-8 items-center border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">查看来源</button></article>)}</div>
-        <div className="flex items-center justify-between border-t border-slate-200 px-4 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400"><span>当前账期：{periodLabel}</span><span>{isClosed ? '账期已锁定' : blockers.length ? `存在 ${blockers.length} 项阻断` : pending.length ? `仍有 ${pending.length} 项待取数` : '可人工确认结账'}</span></div>
-      </>}
-    </section>
+  const exportHeaders=view==='checks'?['检查项','结果','状态','依据']:view==='rules'?['执行顺序','规则','状态','说明','实际凭证ID','实际凭证号','预览借方合计']:['控制检查','来源','来源金额','目标','目标金额','差异','状态','说明']
+  const exportRows=view==='checks'?checks.map(row=>[row.title,row.value??'未取数',labels[row.status],row.detail]):view==='rules'?settlements.map(row=>[row.rule.priority,row.rule.name,labels[row.status],row.detail,row.voucher?.id||'未关联',row.voucher?.voucher_number||'未关联',row.preview?.totalDebit??row.voucher?.total_debit??'未重算']):controls.map(row=>[row.name,row.source,row.available===false?'未取数':row.source_amount,row.target,row.available===false?'未取数':row.target_amount,row.available===false?'未取数':row.difference,labels[row.status],row.detail])
+  return <main data-operational-export-root className="@container min-h-full min-w-0 bg-white text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">期末结转与结账</h1><p className={'mt-1 break-words text-xs '+muted}>{state.company?.name||'未选择账套'} · {periodLabel||'未选择账期'} · {current?.status==='closed'?'已结账，只读':'结账前检查'}</p></div><div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新结账预检" title="重新读取完整结账预检" className={button+' w-8 px-0'} disabled={busy} onClick={refresh}><RefreshCw className="h-3.5 w-3.5"/></button><OperationalExportActions sourceResource="ledger" title={view==='checks'?'结账检查':view==='rules'?'结转规则执行':'账表勾稽'} companyName={state.company?.name} periodLabel={periodLabel} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{'来源金额':'0.00','目标金额':'0.00','差异':'0.00','预览借方合计':'0.00','执行顺序':'0'}} disabled={!ready||busy}/><button type="button" className={button+' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!canClose} onClick={()=>{setFailure(null);setAcknowledged(false);setConfirming(true)}}><LockKeyhole className="h-3.5 w-3.5"/>确认结账</button></div></header>
+    {notice&&<p role="status" className="break-words border-b border-slate-200 px-4 py-2 text-sm dark:border-[#26303d]">{notice}</p>}
+    {(state.error||state.scopeError)&&<p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{documentErrorMessage(state.error||state.scopeError)}</p>}
+    <dl className="grid grid-cols-2 divide-x divide-slate-200 border-b border-slate-200 sm:grid-cols-4 dark:divide-[#26303d] dark:border-[#26303d]">{[['完整凭证',ready?data!.vouchers.length+' 张':'—'],['启用结转规则',ready?settlements.length+' 条':'—'],['已通过检查',ready?checks.filter(row=>row.status==='passed').length+' 项':'—'],['阻断检查',ready?checks.filter(row=>row.status==='blocked').length+' 项':'—']].map(([label,value])=><div key={label} className="min-w-0 p-3"><dt className={'text-xs '+muted}>{label}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value}</dd></div>)}</dl>
+    <nav aria-label="期末处理视图" className="flex flex-wrap gap-1 border-b border-slate-200 px-3 dark:border-[#26303d]">{([['checks','结账检查'],['rules','结转执行'],['controls','账表勾稽']] as const).map(([value,label])=><button key={value} type="button" aria-pressed={view===value} className={'h-10 border-b-2 px-3 text-xs font-medium '+(view===value?'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]':'border-transparent')} onClick={()=>setView(value)}>{label}</button>)}</nav>
+    {!state.companyId||!current?<p className="p-6 text-sm">请选择当前账套的有效账期。</p>:state.loading?<p className="p-6 text-sm">正在读取完整凭证、规则和账表检查...</p>:null}
+    {ready&&<>
+      {view==='checks'&&<><table aria-label="结账检查清单" className="hidden w-full table-fixed text-left text-xs @[54rem]:table"><colgroup>{['24%','20%','36%','12%','8%'].map((width,index)=><col key={index} style={{width}}/>)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['检查项','取数结果','实际依据','状态','处理'].map(label=><th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead><tbody>{checks.map(row=><tr key={row.id}><td className={cell}>{row.title}</td><td className={cell+' tabular-nums'}>{value(row)}</td><td className={cell}>{row.detail}</td><td className={cell}>{labels[row.status]}</td><td className={cell}><Link to={row.path} aria-label={'处理检查 '+row.id} title="打开检查来源" className={button+' w-8 px-0'}><Eye className="h-3.5 w-3.5"/></Link></td></tr>)}</tbody></table><div className="divide-y divide-slate-200 @[54rem]:hidden dark:divide-[#26303d]">{checks.map(row=><article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex justify-between gap-3"><h2 className="font-semibold">{row.title}</h2><span>{labels[row.status]}</span></div><p className="mt-2 tabular-nums">{value(row)}</p><p className={'mt-2 break-words leading-6 '+muted}>{row.detail}</p><Link to={row.path} aria-label={'处理检查 '+row.id} title="打开检查来源" className={button+' mt-2 w-8 px-0'}><Eye className="h-3.5 w-3.5"/></Link></article>)}</div></>}
+      {view==='rules'&&<><div className="flex flex-wrap justify-between gap-2 border-b border-slate-200 p-3 text-xs dark:border-[#26303d]"><span>{settlements.length} 条启用规则</span><Link className="text-[#145369] underline dark:text-[#67c6df]" to="/settings/settlement-rules">维护结转规则</Link></div>{settlements.length?<div className="divide-y divide-slate-200 dark:divide-[#26303d]">{settlements.map(row=><article key={row.rule.id} className="grid min-w-0 gap-3 p-3 text-xs @[46rem]:grid-cols-[minmax(0,1fr)_9rem_8rem_auto]"><div className="min-w-0"><h2 className="break-words font-semibold">{row.rule.priority} · {row.rule.name}</h2><p className={'mt-1 break-words leading-6 '+muted}>{row.detail}</p></div><p className="tabular-nums">{amount(row.preview?.totalDebit??row.voucher?.total_debit??null)}</p><p>{labels[row.status]}</p><div>{row.voucher?<Link aria-label={'查看结转凭证 '+row.rule.name} to={'/vouchers/detail/'+row.voucher.id} className={button} title="查看实际结转凭证"><Eye className="h-3.5 w-3.5"/></Link>:row.preview?<button type="button" aria-label={'预览结转 '+row.rule.name} title="查看实际结转分录" disabled={!writable} className={button} onClick={()=>{setPreviewId(row.rule.id);setFailure(null)}}><Eye className="h-3.5 w-3.5"/></button>:null}</div></article>)}</div>:<p className="p-6 text-sm">没有启用的结转规则；不能视为已完成结转。</p>}</>}
+      {view==='controls'&&<div className="divide-y divide-slate-200 dark:divide-[#26303d]">{controls.map(row=><article key={row.code} className="min-w-0 p-3 text-xs"><div className="flex justify-between gap-3"><h2 className="break-words font-semibold">{row.name}</h2><span>{labels[row.status]}</span></div><dl className="mt-3 grid gap-3 sm:grid-cols-3">{[[row.source,row.available===false?null:row.source_amount],[row.target,row.available===false?null:row.target_amount],['差异',row.available===false?null:row.difference]].map(([label,value],index)=><div key={index} className="min-w-0"><dt className={'break-words '+muted}>{label}</dt><dd className="mt-1 tabular-nums">{amount(value as number|null)}</dd></div>)}</dl><p className={'mt-3 break-words leading-6 '+muted}>{row.detail}</p></article>)}</div>}
+      <p className={'border-t border-slate-200 p-3 text-xs dark:border-[#26303d] '+muted}>本次取数 {data!.checkedAt} · {current.status==='closed'?'历史账期只读；本次结果不是当时结账快照':result.canClose?'本次预检通过，仍须人工确认':'存在阻断项，不能结账'}</p>
+    </>}
+    <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className={'mt-2 max-w-[75ch] leading-6 '+muted}>系统不会自动结账。结转只生成草稿，必须在凭证列表复核并审核。服务端重新验证期间顺序、草稿、结转和账表控制；预检通过不代替最终锁定校验。资产负债表、利润表、权益变动表等勾稽依适用准则返回。浏览器缺少完整数据库账簿时显示未取数并阻断，不伪装通过。</p><Link to="/settings/audit-log" className="mt-2 inline-block text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></details>
+    {preview&&<DocumentDialog title={previewState.rule.name+' · 结转分录'} label="结转分录预览" busy={busy} onClose={()=>setPreviewId('')} width="max-w-4xl">
+      {failure&&<p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{failure}</p>}
+      <div className="flex flex-wrap gap-3 border-b border-slate-200 p-4 text-xs dark:border-[#26303d]"><span>{preview.periodLabel}</span><span>{preview.voucherDate}</span><span>{preview.voucherWordName}字</span></div>
+      <table aria-label="结转预览分录" className="w-full table-fixed text-left text-xs">
+        <colgroup><col style={{width:'40%'}}/><col style={{width:'30%'}}/><col style={{width:'30%'}}/></colgroup>
+        <thead><tr>{['会计科目 / 摘要','借方金额','贷方金额'].map(label=><th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead>
+        <tbody>{preview.entries.map((entry,index)=><tr key={index}><td className={cell}>{entry.accountCode} · {entry.accountName}<p className={'mt-1 '+muted}>{entry.summary}</p><p className="mt-2 [overflow-wrap:anywhere]">{entry.auxiliaryLabel??'未提供辅助资料'}</p></td><td className={cell+' break-all tabular-nums'}>{entry.direction==='debit'?amount(entry.amount):''}</td><td className={cell+' break-all tabular-nums'}>{entry.direction==='credit'?amount(entry.amount):''}</td></tr>)}</tbody>
+        <tfoot><tr><th scope="row" className={cell}>合计</th><td className={cell+' tabular-nums'}>{amount(preview.totalDebit)}</td><td className={cell+' tabular-nums'}>{amount(preview.totalCredit)}</td></tr></tfoot>
+      </table>
+      <footer className="flex flex-wrap justify-end gap-2 p-4"><button type="button" disabled={busy} className={button} onClick={()=>setPreviewId('')}>取消</button><button type="button" disabled={!writable} className={button+' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} onClick={()=>void generate()}><FilePlus2 className="h-3.5 w-3.5"/>{busy?'生成中...':'生成结转草稿'}</button></footer>
+    </DocumentDialog>}
+    {confirming&&<DocumentDialog title={periodLabel+' · 确认锁定账期'} label="结账确认" width="max-w-2xl" busy={busy} onClose={()=>setConfirming(false)}><form onSubmit={close}>{failure&&<p role="alert" className="break-words px-4 pt-3 text-sm text-red-700 dark:text-red-300">{failure}</p>}<fieldset disabled={busy} className="min-w-0 space-y-4 p-4 text-sm"><p>{state.company?.name} · {periodLabel}</p><p>已通过 {checks.filter(row=>row.status==='passed').length} 项本次预检，凭证 {data?.vouchers.length} 张。</p><label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={acknowledged} onChange={event=>setAcknowledged(event.target.checked)}/>确认锁定本账期，后续更改须先受控反结账</label></fieldset><footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4 dark:border-[#26303d]"><button type="button" disabled={busy} className={button} onClick={()=>setConfirming(false)}>取消</button><button type="submit" disabled={!canClose||!acknowledged} className={button+' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'}><LockKeyhole className="h-3.5 w-3.5"/>{busy?'锁定中...':'确认锁定账期'}</button></footer></form></DocumentDialog>}
   </main>
-}
-
-function Metric({ icon: Icon, label, value, tone = 'text-slate-900 dark:text-slate-100' }: { icon: LucideIcon; label: string; value: string; tone?: string }) {
-  return <div className="px-4 py-3"><div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"><span>{label}</span><Icon className="h-4 w-4" /></div><p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>{value}</p></div>
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return <div className="min-w-0"><p className="text-xs text-slate-500 dark:text-slate-400">{label}</p><p className="mt-1 break-words text-xs leading-5 text-slate-800 dark:text-slate-100">{value}</p></div>
-}
-
-function Placeholder({ message }: { message: string }) {
-  return <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">{message}</div>
 }

@@ -66,7 +66,7 @@ test('high-risk accounting actions derive their audit actor from the session', (
     },
     {
       file: 'src-tauri/src/commands/backups.rs',
-      commands: ['schedule_local_backup_restore'],
+      commands: ['create_local_backup','list_local_backups','verify_local_backup','export_local_backup','schedule_local_backup_restore','get_local_backup_status','cancel_local_backup_restore'],
     },
     {
       file: 'src-tauri/src/commands/local_files.rs',
@@ -99,7 +99,12 @@ test('high-risk accounting actions derive their audit actor from the session', (
     for (const command of group.commands) {
       const body = commandBody(source, command)
       assert.match(body, /auth_token: String/, `${command} must receive the authenticated session`)
-      assert.match(body, /authenticated_actor/, `${command} must derive the audit actor server-side`)
+      assert.match(body, group.file.endsWith('/backups.rs') ? /backup_actor/ : /authenticated_actor/, `${command} must derive the audit actor server-side`)
+    }
+    if(group.file.endsWith('/backups.rs')){
+      assert.match(source,/validate_session_token\(token\)/)
+      assert.match(source,/SELECT role,username,real_name FROM users WHERE id=\?/)
+      assert.match(source,/role != "admin"/)
     }
   }
 })
@@ -212,8 +217,12 @@ test('high-risk maintenance commands persist immutable operation audit records',
   }
   assert.match(vouchers, /async fn log_operation_audit[\s\S]*?operation_audit_logs/)
   assert.match(commandBody(periods, 'finalize_initial_balances'), /operation_audit_logs/)
-  assert.match(commandBody(automation, 'update_automation_job_status'), /operation_audit_logs/)
-  assert.match(commandBody(automation, 'upsert_adapter_authorization'), /operation_audit_logs/)
+  assert.match(commandBody(automation, 'update_automation_job_status'), /automation_records::review/)
+  const aiRecords = read('src-tauri/src/commands/automation_records.rs')
+  assert.match(aiRecords, /operation_audit_logs/)
+  assert.match(aiRecords, /pub\(super\) async fn review[\s\S]*audit\(/)
+  assert.match(commandBody(automation, 'upsert_adapter_authorization'), /adapter_metadata::save/)
+  assert.match(read('src-tauri/src/commands/adapter_metadata.rs'), /operation_audit_logs/)
   assert.match(commandBody(automation, 'upsert_adapter_provider_config'), /operation_audit_logs/)
   assert.match(commandBody(automation, 'verify_adapter_authorization'), /operation_audit_logs/)
   assert.match(commandBody(backups, 'schedule_local_backup_restore'), /operation_audit_logs/)
@@ -228,13 +237,12 @@ test('high-risk maintenance commands persist immutable operation audit records',
   assert.match(commandBody(costCarryovers, 'update_cost_carryover_record'), /operation_audit_logs/)
 })
 
-test('adapter authorization metadata cannot forge a verified external authorization', () => {
-  const automation = read('src-tauri/src/commands/automation.rs')
-  const body = commandBody(automation, 'upsert_adapter_authorization')
-  assert.match(body, /auth_status.*authorized|authorized.*auth_status/s)
-  assert.match(body, /return Err/)
-  assert.match(body, /begin\(\)/)
-  assert.match(body, /transaction\s*\.commit\(\)/)
+test('browser metadata maintenance cannot forge a verified external authorization', async () => {
+  const {saveAuthorizationPreview}=await import('../src/lib/agencyAuthorizationWorkflow.js')
+  let value=null
+  const storage={getItem:()=>value,setItem:(key,next)=>{value=next},removeItem:()=>{value=null}}
+  assert.throws(()=>saveAuthorizationPreview({company_id:'a',adapter_type:'bank',adapter_code:'bank',auth_status:'authorized',expected_original:null,last_checked_at:null},storage,[{id:'a',is_active:1,is_deleted:0}],'2026-12-10','预览维护人'))
+  assert.equal(value,null)
 })
 
 test('live data verifier follows server-derived audit actors', () => {

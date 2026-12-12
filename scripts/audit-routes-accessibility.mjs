@@ -3,6 +3,7 @@ import path from 'node:path'
 import AxeBuilder from '@axe-core/playwright'
 import { chromium } from 'playwright'
 import { spawnNpm, stopProcessTree } from './spawn-npm.mjs'
+import { auditWithContextRetry } from './route-audit-retry.mjs'
 
 const ROOT = process.cwd()
 const APP_SOURCE = fs.readFileSync(path.join(ROOT, 'src/App.tsx'), 'utf8')
@@ -91,6 +92,7 @@ async function main() {
   const routes = extractRoutes()
   const server = await ensureServer()
   const failures = []
+  const retries = []
   let browser
 
   try {
@@ -118,8 +120,11 @@ async function main() {
       for (const route of routes) {
         const url = `${BASE_URL}${route.startsWith('/') ? route : `/${route}`}`
         try {
-          await navigateWithRetry(page, url)
-          const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze()
+          const { result: results, retryReason } = await auditWithContextRetry({
+            prepare: () => navigateWithRetry(page, url),
+            analyze: () => new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze(),
+          })
+          if (retryReason) retries.push({ route, theme, reason: retryReason })
           if (results.violations.length > 0) {
             failures.push({
               route,
@@ -146,9 +151,10 @@ async function main() {
     themes: THEMES,
     wcagTags: WCAG_TAGS,
     failures: failures.length,
+    contextRetries: retries.length,
   }
   fs.mkdirSync(path.dirname(REPORT_PATH), { recursive: true })
-  fs.writeFileSync(REPORT_PATH, `${JSON.stringify({ summary, failures }, null, 2)}\n`)
+  fs.writeFileSync(REPORT_PATH, `${JSON.stringify({ summary, failures, retries }, null, 2)}\n`)
 
   if (failures.length > 0) {
     console.error('Route accessibility audit failed:')

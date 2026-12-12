@@ -40,6 +40,7 @@ test('statutory reports persist immutable scoped versions with server-derived ac
 test('report formula mutations retain immutable before and after notes', () => {
   const db = read('src-tauri/src/db.rs')
   const periods = read('src-tauri/src/commands/periods.rs')
+  const settings = read('src-tauri/src/commands/report_formula_settings.rs')
 
   assert.match(db, /CREATE TABLE IF NOT EXISTS report_formula_notes/)
   assert.match(db, /before_json TEXT/)
@@ -51,8 +52,11 @@ test('report formula mutations retain immutable before and after notes', () => {
     const body = commandBody(periods, command)
     assert.match(body, /auth_token: String/, `${command} must receive the authenticated session`)
     assert.match(body, /authenticated_actor/, `${command} must derive its actor server-side`)
-    assert.match(body, /write_report_formula_note/, `${command} must retain immutable change evidence`)
+    assert.match(body, /super::report_formula_settings::(?:save_item|update_item|delete_item)/, `${command} must invoke the transactional settings workflow`)
   }
+  assert.match(settings, /write_report_formula_note/)
+  assert.match(settings, /BEGIN IMMEDIATE/)
+  assert.match(settings, /note\(/)
 })
 
 test('financial statement workspace publishes and reopens versioned snapshots', () => {

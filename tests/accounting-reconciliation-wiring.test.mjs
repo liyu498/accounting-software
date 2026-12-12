@@ -9,6 +9,8 @@ test('accounting reconciliation is wired from Tauri through closing checks', () 
   const periodStore = read('src/stores/periodStore.ts')
   const browserBridge = read('src/lib/tauri.ts')
   const closingWorkspace = read('src/pages/operations/ClosingTasksWorkspace.tsx')
+  const workflow = read('src/lib/periodEndWorkflow.js')
+  const scopeHook = read('src/lib/usePeriodEndData.ts')
   const periodCommands = read('src-tauri/src/commands/periods.rs')
 
   assert.match(tauri, /commands::periods::get_accounting_reconciliation/)
@@ -17,9 +19,11 @@ test('accounting reconciliation is wired from Tauri through closing checks', () 
   assert.match(periodStore, /invoke<AccountingReconciliationResult>\('get_accounting_reconciliation'/)
   assert.match(browserBridge, /cmd === "get_accounting_reconciliation"/)
   assert.match(browserBridge, /balance_sheet_equation/)
-  assert.match(closingWorkspace, /getAccountingReconciliation/)
-  assert.match(closingWorkspace, /title: '账簿与报表勾稽'/)
-  assert.match(closingWorkspace, /reconciliation\.is_reconciled/)
+  assert.match(closingWorkspace, /usePeriodEndData\('closing'\)/)
+  assert.match(scopeHook, /readPeriodEndSnapshot\(scope,invoke/)
+  assert.match(workflow, /call\('get_accounting_reconciliation',\{periodId:scope.periodId\}\)/)
+  assert.match(workflow, /title:'账簿与报表勾稽'/)
+  assert.match(workflow, /reconciliation\.is_reconciled/)
   assert.match(closingWorkspace, /资产负债表、利润表、权益变动表/)
   assert.match(periodCommands, /"equity_statement_to_balance_sheet"/)
   assert.match(periodCommands, /"equity_change_classification"/)
@@ -27,9 +31,9 @@ test('accounting reconciliation is wired from Tauri through closing checks', () 
   assert.match(periodCommands, /"surplus_to_equity_classification"/)
   assert.match(periodCommands, /close_period_record\(db\.pool\(\), &input\.period_id, &actor\)/)
   assert.match(periodCommands, /pub\(crate\) async fn close_period_record/)
-  assert.match(periodCommands, /ensure_period_close_sequence\(pool, &company_id, period_id\)/)
+  assert.match(periodCommands, /ensure_period_close_sequence_on_connection\(&mut transaction, company_id, period_id\)/)
   assert.match(periodCommands, /ensure_settlement_rules_completed/)
-  assert.match(periodCommands, /ensure_period_reconciled\(pool, period_id\)/)
+  assert.match(periodCommands, /ensure_period_reconciled_on_connection\(&mut transaction, period_id\)/)
   assert.match(periodCommands, /ensure_period_reopen_sequence\(db\.pool\(\), &company_id, &period_id\)/)
   assert.match(periodCommands, /'账期管理', '结账'/)
   assert.match(periodCommands, /'账期管理', '反结账'/)
@@ -61,13 +65,13 @@ test('period-bound accounting source commands reject writes to closed periods', 
   const inventoryMovements = read('src-tauri/src/commands/inventory_movements.rs')
   assert.match(
     inventoryMovements,
-    /ensure_period_label_open\(db\.pool\(\), &company_id, &movement\.period, "生成成本结转"\)/,
+    /ensure_period_label_open_on_connection\(\s*&mut transaction,\s*&company_id,\s*&movement\.period,\s*"生成成本结转"/,
   )
 
   const costCarryovers = read('src-tauri/src/commands/cost_carryover_records.rs')
   assert.match(
     costCarryovers,
-    /ensure_period_label_open\([\s\S]*?&i\.company_id,[\s\S]*?&current\.period,[\s\S]*?"修改成本结转记录"/,
+    /ensure_period_label_open_on_connection\([\s\S]*?&mut transaction,[\s\S]*?&i\.company_id,[\s\S]*?&current\.period,[\s\S]*?"修改成本结转记录"/,
     'cost carryover review must reject updates to a closed period',
   )
 

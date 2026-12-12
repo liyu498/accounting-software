@@ -1,13 +1,14 @@
-import { BadgeCheck, Check, CircleAlert, Combine, Copy, FilePlus2, FileText, FileUp, ListChecks, MessageSquarePlus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, Undo2, type LucideIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { BadgeCheck, Bot, Check, Combine, Copy, FilePlus2, FileText, FileUp, MessageSquarePlus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, Undo2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
 import { VoucherImportDialog } from '../../components/operations/VoucherImportDialog'
 import { loadBrowserPreviewBusinessTags, loadBrowserPreviewVoucherTagIds } from '../../lib/browserPreviewBusinessTags.js'
 import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
-import { copyLocalVoucherAttachmentAssociations } from '../../lib/localFileRegistry'
-import { isTauri } from '../../lib/tauri'
+import {copyAttachmentAssociations} from '../../lib/attachmentOriginals'
+import { invoke, isTauri } from '../../lib/tauri'
+import { foreignCurrencyDescription } from '../../lib/foreignCurrencyAmount.js'
 import { createVoucherAnnotationPayloads } from '../../lib/voucherAnnotationWorkflow.js'
 import { createMergedVoucherDraft } from '../../lib/voucherMergeWorkflow.js'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
@@ -15,7 +16,7 @@ import { filterVoucherList, sortVoucherList } from '../../lib/voucherListFilters
 import { useBusinessTagStore, type BusinessTag } from '../../stores/businessTagStore'
 import { useCompanyStore } from '../../stores/companyStore'
 import { usePeriodStore } from '../../stores/periodStore'
-import { useVoucherStore, type Voucher } from '../../stores/voucherStore'
+import { readVoucherCollection, useVoucherStore, type Voucher } from '../../stores/voucherStore'
 
 type VoucherTab = 'all' | 'draft' | 'approved' | 'unbalanced'
 type AttachmentFilter = 'all' | 'with' | 'without'
@@ -36,10 +37,6 @@ function formatCurrency(value: number) {
   }).format(value)
 }
 
-function formatNumber(value: number) {
-  return new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value)
-}
-
 function isBalanced(voucher: Voucher) {
   return Math.abs(voucher.total_debit - voucher.total_credit) < 0.005
 }
@@ -58,7 +55,7 @@ function statusClass(status: string) {
 }
 
 function panelClassName() {
-  return 'border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]'
+  return 'overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]'
 }
 
 export function VoucherWorkspace() {
@@ -69,16 +66,14 @@ export function VoucherWorkspace() {
   const currentPeriodId = usePeriodStore((state) => state.currentPeriodId)
   const companyId = selectedCompanyId || (isTauri ? null : 'browser-preview-company')
   const browserPreviewPeriod = useMemo(() => isTauri ? undefined : loadBrowserPreviewOpenPeriod(companyId), [companyId])
-  const period = periods.find((item) => item.id === currentPeriodId) || browserPreviewPeriod
-  const periodId = currentPeriodId || browserPreviewPeriod?.id || null
+  const period = periods.find((item) => item.id === currentPeriodId && item.company_id === companyId) || browserPreviewPeriod
+  const periodId = period?.id || null
+  const setCurrentPeriod = usePeriodStore(state => state.setCurrentPeriod)
   const periodLabel = previewPeriodLabel(period) || '未选择账期'
   const periodClosed = period?.status === 'closed'
 
-  const queryVouchers = useVoucherStore((state) => state.queryVouchers)
-  const storedBusinessTags = useBusinessTagStore((state) => state.businessTags)
-  const storedVoucherTagIds = useBusinessTagStore((state) => state.voucherTagIds)
-  const fetchBusinessTags = useBusinessTagStore((state) => state.fetchBusinessTags)
-  const fetchVoucherTagIds = useBusinessTagStore((state) => state.fetchVoucherTagIds)
+  const fetchBusinessTags = useCallback((companyId: string) => invoke<BusinessTag[]>('get_business_tags', { companyId }), [])
+  const fetchVoucherTagIds = useCallback((voucherId: string, companyId: string) => invoke<string[]>('get_voucher_tag_ids', { voucherId, companyId }), [])
   const replaceVoucherTags = useBusinessTagStore((state) => state.replaceVoucherTags)
   const approveVoucher = useVoucherStore((state) => state.approveVoucher)
   const reverseApproveVoucher = useVoucherStore((state) => state.reverseApproveVoucher)
@@ -91,7 +86,7 @@ export function VoucherWorkspace() {
   const addVoucherAnnotation = useVoucherStore((state) => state.addVoucherAnnotation)
   const addVoucher = useVoucherStore((state) => state.addVoucher)
 
-  const [vouchers, setVouchers] = useState<Voucher[]>([])
+  const [loadedVouchers, setVouchers] = useState<Voucher[]>([])
   const [activeTab, setActiveTab] = useState<VoucherTab>('all')
   const [keyword, setKeyword] = useState('')
   const [showFilters, setShowFilters] = useState(false)
@@ -104,7 +99,7 @@ export function VoucherWorkspace() {
   const [showOriginalCurrency, setShowOriginalCurrency] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedVoucherIds, setSelectedIds] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [actionId, setActionId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -113,8 +108,24 @@ export function VoucherWorkspace() {
   const [annotationDraft, setAnnotationDraft] = useState('')
   const [previewBusinessTags, setPreviewBusinessTags] = useState<BusinessTag[]>([])
   const [previewVoucherTagIds, setPreviewVoucherTagIds] = useState<Record<string, string[]>>({})
+  const dataScope = JSON.stringify([companyId, periodId])
+  const scopeRef = useRef(dataScope)
+  scopeRef.current = dataScope
+  const requestRef = useRef(0)
+  const actionRequest = useRef(0)
+  const [loadedScope, setLoadedScope] = useState<string | null>(null)
+  const [readError, setReadError] = useState<string | null>(null)
+  const filterError = startDate && endDate && startDate > endDate ? '开始日期不能晚于结束日期。' : null
+  const dataReady = loadedScope === dataScope && !loading && !readError
+  const vouchers = useMemo(() => dataReady ? loadedVouchers : [], [dataReady, loadedVouchers])
 
   const refresh = useCallback(async () => {
+    const request = ++requestRef.current
+    const active = () => scopeRef.current === dataScope && requestRef.current === request
+    setVouchers([])
+    setLoadedScope(null)
+    setReadError(null)
+    setSelectedIds([])
     if (!companyId || !periodId) {
       setVouchers([])
       setSelectedIds([])
@@ -125,31 +136,47 @@ export function VoucherWorkspace() {
     }
     setLoading(true)
     try {
-      const result = await queryVouchers({ company_id: companyId, period_id: periodId, page: 1, page_size: 100 })
-      setVouchers(result)
-      setSelectedIds([])
+      const result = await readVoucherCollection({ company_id: companyId, period_id: periodId }, active)
+      if (!active()) return
       if (isTauri) {
-        await Promise.all([
-          fetchBusinessTags(companyId),
-          ...result.map((voucher) => fetchVoucherTagIds(voucher.id, companyId)),
-        ])
+        const tags = await fetchBusinessTags(companyId)
+        const links: Record<string, string[]> = {}
+        for (let offset = 0; offset < result.length; offset += 16) {
+          if (!active()) return
+          const batch = await Promise.all(result.slice(offset, offset + 16).map(async voucher => [voucher.id, await fetchVoucherTagIds(voucher.id, companyId)] as const))
+          Object.assign(links, Object.fromEntries(batch))
+        }
+        if (!active()) return
+        setPreviewBusinessTags(tags)
+        setPreviewVoucherTagIds(links)
       } else {
         setPreviewBusinessTags(loadBrowserPreviewBusinessTags(companyId))
         setPreviewVoucherTagIds(Object.fromEntries(result.map((voucher) => [voucher.id, loadBrowserPreviewVoucherTagIds(voucher.id, companyId)])))
       }
+      if (active()) setVouchers(result)
     } catch (error) {
-      setNotice(`读取凭证失败：${String(error)}`)
+      if (active()) setReadError(`读取凭证失败：${String(error)}`)
     } finally {
-      setLoading(false)
+      if (active()) { setLoading(false); setLoadedScope(dataScope) }
     }
-  }, [companyId, fetchBusinessTags, fetchVoucherTagIds, periodId, queryVouchers])
+  }, [companyId, dataScope, fetchBusinessTags, fetchVoucherTagIds, periodId])
 
   useEffect(() => {
+    setPage(1)
+    setNotice(null)
+    setActionId(null)
+    setShowAnnotationEditor(false)
+    setAnnotationDraft('')
+    setShowImportDialog(false)
+    actionRequest.current += 1
     void refresh()
   }, [refresh])
 
-  const businessTags = isTauri ? storedBusinessTags : previewBusinessTags
-  const voucherTagIds = isTauri ? storedVoucherTagIds : previewVoucherTagIds
+  useEffect(() => () => { requestRef.current += 1; actionRequest.current += 1 }, [])
+  useEffect(() => { setSelectedIds([]) }, [activeTab, keyword, startDate, endDate, accountKeyword, tagName, attachmentFilter])
+
+  const businessTags = previewBusinessTags
+  const voucherTagIds = previewVoucherTagIds
   const tagNamesByVoucher = useMemo(() => Object.fromEntries(vouchers.map((voucher) => [
     voucher.id,
     (voucherTagIds[voucher.id] || []).map((tagId) => businessTags.find((tag) => tag.id === tagId)?.name).filter((name): name is string => Boolean(name)),
@@ -166,6 +193,7 @@ export function VoucherWorkspace() {
     attachmentFilter,
   }, tagNamesByVoucher) as Voucher[], [accountKeyword, activeTab, attachmentFilter, endDate, keyword, startDate, tagName, tagNamesByVoucher, vouchers])
   const sortedVouchers = useMemo(() => sortVoucherList(visibleVouchers, sortMode) as Voucher[], [sortMode, visibleVouchers])
+  const selectedIds = useMemo(() => selectedVoucherIds.filter(id => visibleVouchers.some(voucher => voucher.id === id)), [selectedVoucherIds, visibleVouchers])
   const pagination = useMemo(() => paginateOperationalRows(sortedVouchers, page, pageSize), [page, pageSize, sortedVouchers])
 
   const metrics = useMemo(() => ({
@@ -175,13 +203,14 @@ export function VoucherWorkspace() {
     total: vouchers.reduce((sum, voucher) => sum + voucher.total_debit, 0),
   }), [vouchers])
 
-  const selectedDraftIds = useMemo(() => selectedIds.filter((id) => vouchers.some((voucher) => voucher.id === id && voucher.status === 'draft')), [selectedIds, vouchers])
-  const selectedApprovedIds = useMemo(() => selectedIds.filter((id) => vouchers.some((voucher) => voucher.id === id && voucher.status === 'approved')), [selectedIds, vouchers])
-  const canMutate = Boolean(companyId && periodId && !periodClosed)
-  const selectAllIds = pagination.rows.filter((voucher) => voucher.status === 'draft' || voucher.status === 'approved').map((voucher) => voucher.id)
+  const selectedDraftIds = useMemo(() => selectedIds.filter((id) => vouchers.some((voucher) => voucher.id === id && voucher.status === 'draft' && !voucher.currency_revaluation_batch_id)), [selectedIds, vouchers])
+  const selectedApprovedIds = useMemo(() => selectedIds.filter((id) => vouchers.some((voucher) => voucher.id === id && voucher.status === 'approved' && !voucher.currency_revaluation_batch_id)), [selectedIds, vouchers])
+  const canMutate = Boolean(companyId && periodId && !periodClosed && dataReady && !filterError && actionId === null)
+  const selectAllIds = pagination.rows.filter((voucher) => !voucher.currency_revaluation_batch_id && (voucher.status === 'draft' || voucher.status === 'approved')).map((voucher) => voucher.id)
   const allVisibleSelected = selectAllIds.length > 0 && selectAllIds.every((id) => selectedIds.includes(id))
 
   const ensureWriteAccess = () => {
+    if (!dataReady || filterError || actionId !== null) return false
     if (!companyId || !periodId) {
       setNotice('请先选择账套和账期。')
       return false
@@ -196,14 +225,18 @@ export function VoucherWorkspace() {
   const runAction = async (id: string, action: () => Promise<unknown>, successMessage: string) => {
     if (!ensureWriteAccess()) return
     setActionId(id)
+    const request = ++actionRequest.current
+    const active = () => scopeRef.current === dataScope && actionRequest.current === request
+    let message = successMessage
     try {
       await action()
-      setNotice(successMessage)
-      await refresh()
     } catch (error) {
-      setNotice(`操作失败：${String(error)}`)
+      message = `操作未全部完成：${String(error)}。请核对刷新后的凭证状态。`
     } finally {
-      setActionId(null)
+      if (active()) {
+        await refresh()
+        if (active()) { setNotice(message); setActionId(null) }
+      }
     }
   }
 
@@ -225,11 +258,11 @@ export function VoucherWorkspace() {
     if (!companyId) return
     void runAction(`copy-${voucher.id}`, async () => {
       const copiedVoucher = await copyVoucher(voucher.id, companyId)
-      await copyLocalVoucherAttachmentAssociations(
+      try{await copyAttachmentAssociations(
         { companyId, period: periodLabel },
         voucher.id,
         copiedVoucher.id,
-      )
+      )}catch(error){navigate(`/vouchers/edit/${copiedVoucher.id}`,{state:{voucherNotice:`草稿 ${copiedVoucher.voucher_number} 已复制，电子附件关联未完成：${String(error)}。请补齐现有草稿附件，勿再次复制凭证。`,attachmentCopySources:[voucher.id]}})}
       return copiedVoucher
     }, `已从 ${voucher.voucher_number} 复制一张草稿凭证，并保留其电子附件关联。`)
   }
@@ -276,10 +309,15 @@ export function VoucherWorkspace() {
       return
     }
     if (!window.confirm(`确认批量删除 ${selectedDraftIds.length} 张草稿凭证吗？删除后可在凭证回收站恢复。`)) return
-    void runAction('batch-delete', () => Promise.all(selectedDraftIds.map((id) => deleteVoucher(id, companyId))), `已将 ${selectedDraftIds.length} 张草稿凭证移入回收站。`)
+    void runAction('batch-delete', async () => {
+      const results = await Promise.allSettled(selectedDraftIds.map((id) => deleteVoucher(id, companyId)))
+      const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed.length) throw new Error(`${failed.length} 张凭证删除失败：${String(failed[0].reason)}`)
+    }, `已将 ${selectedDraftIds.length} 张草稿凭证移入回收站。`)
   }
 
   const handleMergeDrafts = async () => {
+    if (!ensureWriteAccess()) return
     if (!companyId || !periodId) {
       setNotice('请先选择账套和账期。')
       return
@@ -289,14 +327,18 @@ export function VoucherWorkspace() {
       return
     }
     setActionId('merge-drafts')
+    const request = ++actionRequest.current
+    const active = () => scopeRef.current === dataScope && actionRequest.current === request
+    let savedMerge:Voucher|null=null
     try {
       const sources = selectedDraftIds
         .map((id) => vouchers.find((voucher) => voucher.id === id))
         .filter((voucher): voucher is Voucher => Boolean(voucher))
       const input = createMergedVoucherDraft(sources, 'admin')
       const merged = await addVoucher(input)
+      savedMerge=merged
       for (const source of sources) {
-        await copyLocalVoucherAttachmentAssociations(
+        await copyAttachmentAssociations(
           { companyId, period: periodLabel },
           source.id,
           merged.id,
@@ -322,37 +364,49 @@ export function VoucherWorkspace() {
       ]
       const followUpResults = await Promise.allSettled(followUpWrites)
       const followUpFailures = followUpResults.filter((result) => result.status === 'rejected').length
+      if (!active()) return
       await refresh()
+      if (!active()) return
       setNotice(followUpFailures
         ? `已生成合并草稿 ${merged.voucher_number}，但有 ${followUpFailures} 项标签或批注留痕写入失败，请进入详情复核。`
         : `已将 ${sources.length} 张草稿非破坏性合并为 ${merged.voucher_number}，原凭证保持不变。`)
     } catch (error) {
-      setNotice(`合并凭证失败：${String(error)}`)
+      if(savedMerge&&active()){
+        navigate(`/vouchers/edit/${savedMerge.id}`,{state:{voucherNotice:`合并草稿 ${savedMerge.voucher_number} 已生成，但电子附件或后续留痕未全部完成：${String(error)}。请补齐现有草稿并核对标签及批注，勿再次合并。`,attachmentCopySources:selectedDraftIds}})
+        return
+      }
+      if (active()) { await refresh(); if (active()) setNotice(`合并凭证未全部完成：${String(error)}。请核对是否已生成草稿。`) }
     } finally {
-      setActionId(null)
+      if (active()) setActionId(null)
     }
   }
 
   const handleBatchAnnotation = async () => {
+    if (!dataReady || filterError || actionId !== null || selectedIds.length === 0) return
     if (!companyId) {
       setNotice('请先选择账套。')
       return
     }
     setActionId('batch-annotation')
+    const request = ++actionRequest.current
+    const active = () => scopeRef.current === dataScope && actionRequest.current === request
     try {
       const payloads = createVoucherAnnotationPayloads({
         voucherIds: selectedIds,
         companyId,
         content: annotationDraft,
       })
-      await Promise.all(payloads.map((payload) => addVoucherAnnotation(payload)))
+      const results = await Promise.allSettled(payloads.map((payload) => addVoucherAnnotation(payload)))
+      const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed.length) throw new Error(`${failed.length} 条批注未保存：${String(failed[0].reason)}`)
+      if (!active()) return
       setAnnotationDraft('')
       setShowAnnotationEditor(false)
       setNotice(`已为 ${payloads.length} 张凭证添加批注。`)
     } catch (error) {
-      setNotice(`添加批注失败：${String(error)}`)
+      if (active()) setNotice(`添加批注未全部完成：${String(error)}。请在凭证日志中核对已保存的批注。`)
     } finally {
-      setActionId(null)
+      if (active()) setActionId(null)
     }
   }
 
@@ -367,7 +421,9 @@ export function VoucherWorkspace() {
   }
 
   const toggleAll = () => {
-    setSelectedIds(allVisibleSelected ? [] : selectAllIds)
+    setSelectedIds(current => allVisibleSelected
+      ? current.filter(id => !selectAllIds.includes(id))
+      : [...new Set([...current, ...selectAllIds])])
   }
 
   const resetFilters = () => {
@@ -380,75 +436,80 @@ export function VoucherWorkspace() {
     setPage(1)
   }
 
-  const renderActions = (voucher: Voucher) => <div className="flex flex-wrap justify-end gap-1.5">
-    <button type="button" onClick={() => navigate(`/vouchers/detail/${voucher.id}`)} className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" title="查看凭证"><FileText className="h-3.5 w-3.5" />查看</button>
-    {voucher.status === 'draft' && <button type="button" disabled={!canMutate || actionId === `approve-${voucher.id}`} onClick={() => handleApprove(voucher)} className="inline-flex h-7 items-center gap-1 border border-emerald-300 px-2 text-xs text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30"><BadgeCheck className="h-3.5 w-3.5" />审核</button>}
-    {voucher.status === 'approved' && <button type="button" disabled={!canMutate || actionId === `reverse-approve-${voucher.id}`} onClick={() => handleReverseApprove(voucher)} className="inline-flex h-7 items-center gap-1 border border-amber-300 px-2 text-xs text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/30"><Undo2 className="h-3.5 w-3.5" />反审核</button>}
-    <button type="button" disabled={!canMutate || actionId === `copy-${voucher.id}`} onClick={() => handleCopy(voucher)} className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" title="复制为草稿"><Copy className="h-3.5 w-3.5" />复制</button>
-    {voucher.status === 'draft' && <button type="button" disabled={!canMutate || actionId === `delete-${voucher.id}`} onClick={() => handleDelete(voucher)} className="inline-flex h-7 items-center gap-1 border border-rose-300 px-2 text-xs text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/30" title="删除草稿并移入回收站"><Trash2 className="h-3.5 w-3.5" />删除</button>}
-    {voucher.status === 'approved' && <button type="button" disabled={!canMutate || actionId === `reverse-${voucher.id}`} onClick={() => handleReverse(voucher)} className="inline-flex h-7 items-center gap-1 border border-rose-300 px-2 text-xs text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/30" title="红冲凭证"><RotateCcw className="h-3.5 w-3.5" />红冲</button>}
+  const actionButton = (label: string, Icon: typeof FileText, onClick: () => void, tone = 'text-slate-700 dark:text-slate-300') => <button type="button" disabled={!canMutate} onClick={onClick} aria-label={label} title={label} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:hover:bg-[#1c2430] ${tone}`}><Icon className="h-3.5 w-3.5" /></button>
+  const renderActions = (voucher: Voucher) => <div role="group" aria-label={`${voucher.voucher_number}操作`} className="flex flex-wrap justify-end gap-1">
+    <button type="button" onClick={() => navigate(`/vouchers/detail/${voucher.id}`)} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]" title="查看凭证"><FileText className="h-3.5 w-3.5" />查看</button>
+    {voucher.currency_revaluation_batch_id ? <button type="button" onClick={() => navigate('/settings/currencies?view=revaluation')} title="调汇台账" className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 px-2 text-xs dark:border-[#344254]"><RotateCcw className="h-3.5 w-3.5" />调汇台账</button> : <>
+    {voucher.status === 'draft' && actionButton('审核', BadgeCheck, () => handleApprove(voucher), 'text-emerald-700 dark:text-emerald-300')}
+    {voucher.status === 'approved' && actionButton('反审核', Undo2, () => handleReverseApprove(voucher), 'text-amber-700 dark:text-amber-300')}
+    {actionButton('复制', Copy, () => handleCopy(voucher))}
+    {voucher.status === 'draft' && actionButton('删除', Trash2, () => handleDelete(voucher), 'text-rose-700 dark:text-rose-300')}
+    {voucher.status === 'approved' && actionButton('红冲', RotateCcw, () => handleReverse(voucher), 'text-rose-700 dark:text-rose-300')}
+    </>}
   </div>
-
-  return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+  return <main className="min-w-0 text-slate-900 dark:text-slate-100">
     <section className={panelClassName()} data-operational-export-root>
-      <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <div className="flex items-center gap-2"><FileText className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" /><h1 className="text-base font-semibold">会计凭证</h1></div>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">按账套与账期处理凭证草稿、审核、反审核、红冲、复制和断号整理。</p>
+      <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center gap-2.5">
+          <FileText className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
+          <h1 className="text-base font-semibold">会计凭证</h1>
+          {dataReady && <div className="hidden flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 sm:flex">
+            <span>本期凭证 {vouchers.length} 张</span>
+            <span>·</span>
+            <span className="text-emerald-700 dark:text-emerald-300">已审核 {metrics.approved}</span>
+            <span>·</span>
+            <span className="text-amber-700 dark:text-amber-300">待审核 {metrics.drafts}</span>
+            {metrics.unbalanced > 0 && <><span>·</span><span className="font-medium text-rose-700 dark:text-rose-300">待平衡 {metrics.unbalanced}</span></>}
+          </div>}
         </div>
         <div className="flex flex-wrap gap-2">
-          <OperationalExportActions title="会计凭证清单" companyName={selectedCompany?.name} periodLabel={periodLabel} exportHeaders={['凭证字号', '日期', '摘要', '来源参考号', '业务标签', '制单人', '审核人', '借方金额', '贷方金额', '附件', '审核状态']} exportRows={sortedVouchers.map((voucher) => [voucher.voucher_number, voucher.voucher_date, voucher.summary || '未填写摘要', voucher.reference_number || '未设置', (tagNamesByVoucher[voucher.id] || []).join(' / ') || '未设置', voucher.created_by || '未记录', voucher.approved_by || '未审核', formatCurrency(voucher.total_debit), formatCurrency(voucher.total_credit), `${voucher.attachment_count || 0} 张`, statusLabel(voucher.status)])} onNotice={setNotice} />
-          <button type="button" disabled={!canMutate} onClick={() => setShowImportDialog(true)} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"><FileUp className="h-3.5 w-3.5" />批量导入</button>
-          <button type="button" onClick={() => void refresh()} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
-          <button type="button" disabled={!periodId || periodClosed} onClick={() => navigate('/vouchers/new')} className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-50"><FilePlus2 className="h-3.5 w-3.5" />新增凭证</button>
+          <OperationalExportActions sourceResource="vouchers" disabled={!dataReady || Boolean(filterError) || actionId !== null} title="会计凭证清单" companyName={selectedCompany?.name} periodLabel={periodLabel} exportHeaders={['凭证字号', '日期', '摘要', '来源参考号', '业务标签', '制单人', '审核人', '借方金额', '贷方金额', '附件', '审核状态']} exportRows={sortedVouchers.map((voucher) => [voucher.voucher_number, voucher.voucher_date, voucher.summary || '未填写摘要', voucher.reference_number || '未设置', (tagNamesByVoucher[voucher.id] || []).join(' / ') || '未设置', voucher.created_by || '未记录', voucher.approved_by || '未审核', voucher.total_debit, voucher.total_credit, voucher.attachment_count || 0, statusLabel(voucher.status)])} onNotice={setNotice} />
+          <button type="button" onClick={() => navigate('/ai/suggestions')} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"><Bot className="h-3.5 w-3.5" />AI 建议</button>
+          <button type="button" disabled={!canMutate} onClick={() => setShowImportDialog(true)} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><FileUp className="h-3.5 w-3.5" />批量导入</button>
+          <button type="button" disabled={loading || actionId !== null} onClick={() => void refresh()} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
+          <button type="button" disabled={!canMutate} onClick={() => navigate('/vouchers/new')} className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"><FilePlus2 className="h-3.5 w-3.5" />新增凭证</button>
         </div>
       </header>
 
-      <div className="grid gap-3 border-b border-slate-200 p-3 lg:grid-cols-[minmax(0,1fr)_20rem] dark:border-slate-800">
-        <div className="border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-5 text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100"><div className="flex items-center gap-1.5 font-medium"><ListChecks className="h-3.5 w-3.5" />处理范围</div><p className="mt-1">当前账套：{selectedCompany?.name || (companyId ? '浏览器预览账套' : '未选择')}；当前账期：{periodLabel}。列表只读取该账期内未删除凭证。</p></div>
-        <div className="border border-slate-200 px-3 py-2 text-xs leading-5 text-slate-600 dark:border-slate-800 dark:text-slate-300"><p className="font-medium text-slate-800 dark:text-slate-100">操作边界</p><p className="mt-1">{periodClosed ? '已结账账期不允许反审核。' : '审核、反审核和红冲只更新当前本地账套，并保留操作状态。'}</p></div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-200 bg-slate-50/50 px-4 py-2 text-xs dark:border-[#26303d] dark:bg-[#19212b]/50">
+        <label className="flex items-center gap-2 text-slate-600 dark:text-slate-300">账期<select aria-label="凭证账期" value={periodId || ''} onChange={event => setCurrentPeriod(event.target.value)} className="h-7 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-[#344254] dark:bg-[#0e131a]">{!periodId && <option value="">请选择</option>}{periods.filter(item => item.company_id === companyId).map(item => <option key={item.id} value={item.id}>{item.period_year}-{String(item.period_month).padStart(2, '0')}</option>)}</select></label>
+        <div className="ml-auto flex items-center gap-3">
+          <button type="button" onClick={() => navigate('/settings/voucher-recycle')} className="inline-flex h-7 items-center gap-1 text-slate-600 hover:text-[#145369] dark:text-slate-300 dark:hover:text-[#67c6df]"><Trash2 className="h-3.5 w-3.5" />凭证回收箱</button>
+          <details className="max-w-full"><summary className="cursor-pointer py-1 text-slate-500 hover:text-slate-800 dark:text-slate-400">规则与日志</summary><div className="max-w-prose space-y-1.5 py-2 leading-5 text-slate-600 dark:text-slate-300"><p>当前账套：{selectedCompany?.name || '未选择'}；当前账期：{periodLabel}。列表只读取该账期内未删除凭证。</p><p>{periodClosed ? '已结账账期不允许反审核、删除或新增凭证。' : '审核、反审核、红冲与恢复均保留操作记录。'}删除草稿后可在回收箱恢复。</p></div></details>
+        </div>
       </div>
 
-      <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-        <Metric icon={FileText} label="本期凭证" value={`${vouchers.length} 张`} />
-        <Metric icon={BadgeCheck} label="已审核" value={`${metrics.approved} 张`} tone="text-emerald-600 dark:text-emerald-400" />
-        <Metric icon={CircleAlert} label="待审核" value={`${metrics.drafts} 张`} tone="text-amber-600 dark:text-amber-400" />
-        <Metric icon={CircleAlert} label="待平衡" value={`${metrics.unbalanced} 张`} tone={metrics.unbalanced ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-slate-100'} />
+      <div className="flex flex-col gap-2.5 border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
+        <div className="inline-flex w-fit flex-wrap rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-[#344254] dark:bg-[#0e131a]">{tabs.map((tab) => <button key={tab.id} type="button" onClick={() => { setActiveTab(tab.id); setPage(1) }} className={`h-7 rounded px-2.5 text-xs font-medium ${activeTab === tab.id ? 'bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]' : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'}`}>{tab.label}</button>)}</div>
+        <div className="flex w-full min-w-0 flex-wrap gap-2 lg:w-auto"><label className="relative block min-w-52 flex-1 lg:w-64"><Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" /><input type="search" aria-label="搜索凭证" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1) }} placeholder="搜索凭证、科目、来源或人员" className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label><select aria-label="凭证排序" value={sortMode} onChange={(event) => { setSortMode(event.target.value as VoucherSortMode); setPage(1) }} className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-700 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-200"><option value="date-desc">日期从新到旧</option><option value="date-asc">日期从旧到新</option><option value="number-asc">凭证号升序</option><option value="number-desc">凭证号降序</option><option value="amount-desc">金额从高到低</option><option value="amount-asc">金额从低到高</option><option value="created-desc">制单时间从新到旧</option></select><button type="button" aria-pressed={showOriginalCurrency} onClick={() => setShowOriginalCurrency((current) => !current)} className={`inline-flex h-8 shrink-0 items-center rounded-md border px-2.5 text-xs font-medium ${showOriginalCurrency ? 'border-[#145369] bg-[#e9f3f6] text-[#145369] dark:border-[#67c6df] dark:bg-[#132b36] dark:text-[#67c6df]' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200'}`}>{showOriginalCurrency ? '隐藏原币' : '显示原币'}</button><button type="button" aria-expanded={showFilters} onClick={() => setShowFilters((current) => !current)} className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2.5 text-xs font-medium ${showFilters ? 'border-[#145369] bg-[#e9f3f6] text-[#145369] dark:border-[#67c6df] dark:bg-[#132b36] dark:text-[#67c6df]' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200'}`}><SlidersHorizontal className="h-3.5 w-3.5" />显示查询条件</button></div>
       </div>
 
-      <div className="flex flex-col gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap gap-1">{tabs.map((tab) => <button key={tab.id} type="button" onClick={() => { setActiveTab(tab.id); setPage(1) }} className={`h-8 border px-3 text-xs ${activeTab === tab.id ? 'border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300' : 'border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>{tab.label}</button>)}</div>
-        <div className="flex w-full min-w-0 flex-wrap gap-2 lg:w-auto"><label className="relative block min-w-52 flex-1 lg:w-72"><Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" /><input value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1) }} placeholder="搜索凭证、科目、来源或人员" className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500" /></label><select aria-label="凭证排序" value={sortMode} onChange={(event) => { setSortMode(event.target.value as VoucherSortMode); setPage(1) }} className="h-8 border border-slate-300 bg-white px-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-200"><option value="date-desc">日期从新到旧</option><option value="date-asc">日期从旧到新</option><option value="number-asc">凭证号升序</option><option value="number-desc">凭证号降序</option><option value="amount-desc">金额从高到低</option><option value="amount-asc">金额从低到高</option><option value="created-desc">制单时间从新到旧</option></select><button type="button" aria-pressed={showOriginalCurrency} onClick={() => setShowOriginalCurrency((current) => !current)} className={`inline-flex h-8 shrink-0 items-center border px-3 text-xs ${showOriginalCurrency ? 'border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300' : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'}`}>{showOriginalCurrency ? '隐藏原币' : '显示原币'}</button><button type="button" aria-expanded={showFilters} onClick={() => setShowFilters((current) => !current)} className={`inline-flex h-8 shrink-0 items-center gap-1 border px-3 text-xs ${showFilters ? 'border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300' : 'border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'}`}><SlidersHorizontal className="h-3.5 w-3.5" />显示查询条件</button></div>
-      </div>
-
-      {showFilters && <div className="grid gap-3 border-b border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-5 dark:border-slate-800 dark:bg-[#0d1423]">
-        <label className="text-xs text-slate-600 dark:text-slate-300">开始日期<input type="date" value={startDate} onChange={(event) => { setStartDate(event.target.value); setPage(1) }} className="mt-1 h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100" /></label>
-        <label className="text-xs text-slate-600 dark:text-slate-300">结束日期<input type="date" value={endDate} onChange={(event) => { setEndDate(event.target.value); setPage(1) }} className="mt-1 h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100" /></label>
-        <label className="text-xs text-slate-600 dark:text-slate-300">科目<input value={accountKeyword} onChange={(event) => { setAccountKeyword(event.target.value); setPage(1) }} placeholder="科目编码或名称" className="mt-1 h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100" /></label>
-        <label className="text-xs text-slate-600 dark:text-slate-300">业务标签<select value={tagName} onChange={(event) => { setTagName(event.target.value); setPage(1) }} className="mt-1 h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"><option value="">全部标签</option>{availableTagNames.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
-        <div className="flex min-w-0 items-end gap-2"><label className="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-300">附件状态<select value={attachmentFilter} onChange={(event) => { setAttachmentFilter(event.target.value as AttachmentFilter); setPage(1) }} className="mt-1 h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100"><option value="all">全部</option><option value="with">有附件</option><option value="without">无附件</option></select></label><button type="button" onClick={resetFilters} className="h-8 shrink-0 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-white dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">重置筛选</button></div>
+      {showFilters && <div className="grid gap-3 border-b border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 lg:grid-cols-5 dark:border-[#26303d] dark:bg-[#19212b]">
+        <label className="text-xs text-slate-600 dark:text-slate-300">开始日期<input type="date" value={startDate} onChange={(event) => { setStartDate(event.target.value); setPage(1) }} className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label>
+        <label className="text-xs text-slate-600 dark:text-slate-300">结束日期<input type="date" value={endDate} onChange={(event) => { setEndDate(event.target.value); setPage(1) }} className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label>
+        <label className="text-xs text-slate-600 dark:text-slate-300">科目<input value={accountKeyword} onChange={(event) => { setAccountKeyword(event.target.value); setPage(1) }} placeholder="科目编码或名称" className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label>
+        <label className="text-xs text-slate-600 dark:text-slate-300">业务标签<select value={tagName} onChange={(event) => { setTagName(event.target.value); setPage(1) }} className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"><option value="">全部标签</option>{availableTagNames.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
+        <div className="flex min-w-0 items-end gap-2"><label className="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-300">附件状态<select value={attachmentFilter} onChange={(event) => { setAttachmentFilter(event.target.value as AttachmentFilter); setPage(1) }} className="mt-1 h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"><option value="all">全部</option><option value="with">有附件</option><option value="without">无附件</option></select></label><button type="button" onClick={resetFilters} className="h-8 shrink-0 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200">重置筛选</button></div>
       </div>}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 dark:border-slate-800"><p className="text-xs text-slate-500 dark:text-slate-400">已选 {selectedIds.length} 张。批量操作仅作用于符合状态的当前筛选结果。</p><div className="flex flex-wrap gap-2"><button type="button" disabled={!companyId || selectedIds.length === 0 || actionId !== null} onClick={() => setShowAnnotationEditor((current) => !current)} className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"><MessageSquarePlus className="h-3.5 w-3.5" />批量批注</button><button type="button" disabled={!canMutate || selectedDraftIds.length < 2 || actionId !== null} onClick={() => void handleMergeDrafts()} className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"><Combine className="h-3.5 w-3.5" />合并为草稿</button><button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-approve'} onClick={handleBatchApprove} className="inline-flex h-8 items-center gap-1 border border-emerald-300 px-3 text-xs text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30"><Check className="h-3.5 w-3.5" />批量审核</button><button type="button" disabled={!canMutate || selectedApprovedIds.length === 0 || actionId === 'batch-reverse-approve'} onClick={handleBatchReverseApprove} className="inline-flex h-8 items-center gap-1 border border-amber-300 px-3 text-xs text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950/30"><Undo2 className="h-3.5 w-3.5" />批量反审核</button><button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-delete'} onClick={handleBatchDelete} className="inline-flex h-8 items-center gap-1 border border-rose-300 px-3 text-xs text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/30"><Trash2 className="h-3.5 w-3.5" />批量删除</button><button type="button" disabled={!canMutate || actionId === 'reorganize'} onClick={handleReorganizeNumbers} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"><RotateCcw className="h-3.5 w-3.5" />整理断号</button></div></div>
-      {showAnnotationEditor && <div className="grid gap-3 border-b border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0d1423] lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end"><label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">批注内容<textarea value={annotationDraft} onChange={(event) => setAnnotationDraft(event.target.value)} maxLength={500} rows={2} placeholder="记录复核意见、待补资料或处理说明" className="mt-1 w-full resize-y border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#111827] dark:text-slate-100 dark:focus:border-sky-500" /></label><div className="flex gap-2"><button type="button" onClick={() => { setShowAnnotationEditor(false); setAnnotationDraft('') }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200">取消</button><button type="button" disabled={actionId === 'batch-annotation'} onClick={() => void handleBatchAnnotation()} className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white disabled:opacity-50 dark:bg-sky-600"><MessageSquarePlus className="h-3.5 w-3.5" />{actionId === 'batch-annotation' ? '保存中' : '保存批注'}</button></div></div>}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 dark:border-[#26303d]"><p className="text-xs text-slate-500 dark:text-slate-400">已选 {selectedIds.length} 张。批量操作仅作用于符合状态的当前筛选结果。</p><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!dataReady || Boolean(filterError) || !companyId || selectedIds.length === 0 || actionId !== null} onClick={() => setShowAnnotationEditor((current) => !current)} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><MessageSquarePlus className="h-3.5 w-3.5" />批量批注</button><button type="button" disabled={!canMutate || selectedDraftIds.length < 2 || actionId !== null} onClick={() => void handleMergeDrafts()} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><Combine className="h-3.5 w-3.5" />合并为草稿</button><button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-approve'} onClick={handleBatchApprove} className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 text-xs text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-emerald-800 dark:bg-[#141b23] dark:text-emerald-300"><Check className="h-3.5 w-3.5" />批量审核</button><button type="button" disabled={!canMutate || selectedApprovedIds.length === 0 || actionId === 'batch-reverse-approve'} onClick={handleBatchReverseApprove} className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 text-xs text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-amber-800 dark:bg-[#141b23] dark:text-amber-300"><Undo2 className="h-3.5 w-3.5" />批量反审核</button><button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-delete'} onClick={handleBatchDelete} className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 text-xs text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-rose-800 dark:bg-[#141b23] dark:text-rose-300"><Trash2 className="h-3.5 w-3.5" />批量删除</button><button type="button" disabled={!canMutate || actionId === 'reorganize'} onClick={handleReorganizeNumbers} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><RotateCcw className="h-3.5 w-3.5" />整理断号</button></div></div>
+      {showAnnotationEditor && <div className="grid gap-3 border-b border-slate-200 bg-slate-50 p-3 dark:border-[#26303d] dark:bg-[#19212b] lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end"><label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">批注内容<textarea value={annotationDraft} onChange={(event) => setAnnotationDraft(event.target.value)} maxLength={500} rows={2} placeholder="记录复核意见、待补资料或处理说明" className="mt-1 w-full resize-y rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label><div className="flex gap-2"><button type="button" onClick={() => { setShowAnnotationEditor(false); setAnnotationDraft('') }} className="h-8 rounded-md border border-slate-300 px-3 text-xs text-slate-700 dark:border-[#2d3a4b] dark:text-slate-200">取消</button><button type="button" disabled={actionId === 'batch-annotation'} onClick={() => void handleBatchAnnotation()} className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50"><MessageSquarePlus className="h-3.5 w-3.5" />{actionId === 'batch-annotation' ? '保存中' : '保存批注'}</button></div></div>}
 
-      {notice && <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{notice}</div>}
+      {notice && <div role="status" className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">{notice}</div>}
+      {(readError || filterError) && <div role="alert" className="border-b border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/20 dark:text-red-200">{readError || filterError}</div>}
       {!companyId && <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">请选择账套后查看凭证。</div>}
       {companyId && !periodId && <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">请选择有效账期后查看本期凭证。</div>}
       {companyId && periodId && loading && <div className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">正在读取当前账期凭证...</div>}
-      {companyId && periodId && !loading && <>
-        <div className="hidden lg:block"><table className="w-full table-fixed text-left text-xs"><thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400"><tr><th className="w-[4%] px-3 py-3"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} aria-label="选择当前页凭证" /></th><th className="w-[10%] px-3 py-3 font-medium">凭证字号</th><th className="w-[10%] px-3 py-3 font-medium">日期</th><th className="w-[25%] px-3 py-3 font-medium">摘要、科目与业务标签</th><th className="w-[9%] px-3 py-3 text-right font-medium">借方金额</th><th className="w-[9%] px-3 py-3 text-right font-medium">贷方金额</th><th className="w-[8%] px-3 py-3 text-center font-medium">附件</th><th className="w-[9%] px-3 py-3 font-medium">审核状态</th><th className="w-[16%] px-3 py-3 text-right font-medium">操作</th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-slate-800">{pagination.rows.map((voucher) => <tr key={voucher.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40"><td className="px-3 py-3"><input type="checkbox" disabled={!['draft', 'approved'].includes(voucher.status)} checked={selectedIds.includes(voucher.id)} onChange={() => toggleVoucher(voucher.id)} aria-label={`选择凭证 ${voucher.voucher_number}`} /></td><td className="truncate px-3 py-3 font-mono" title={voucher.voucher_number}>{voucher.voucher_number}</td><td className="whitespace-nowrap px-3 py-3">{voucher.voucher_date}</td><td className="px-3 py-3"><p className="truncate" title={voucher.summary || ''}>{voucher.summary || '未填写摘要'}</p>{voucher.reference_number && <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400" title={`来源参考号：${voucher.reference_number}`}>来源参考号：{voucher.reference_number}</p>}{(tagNamesByVoucher[voucher.id] || []).length > 0 && <div className="mt-1 flex min-w-0 flex-wrap gap-1">{tagNamesByVoucher[voucher.id].map((name) => <span key={name} className="max-w-full truncate border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-300">{name}</span>)}</div>}<VoucherEntryPreview voucher={voucher} showOriginalCurrency={showOriginalCurrency} /><VoucherAuditPreview voucher={voucher} /></td><td className={`px-3 py-3 text-right tabular-nums ${isBalanced(voucher) ? '' : 'text-rose-600 dark:text-rose-300'}`}>{formatCurrency(voucher.total_debit)}</td><td className={`px-3 py-3 text-right tabular-nums ${isBalanced(voucher) ? '' : 'text-rose-600 dark:text-rose-300'}`}>{formatCurrency(voucher.total_credit)}</td><td className="px-3 py-3 text-center tabular-nums">{voucher.attachment_count || 0}</td><td className="px-3 py-3"><span className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(voucher.status)}`}>{statusLabel(voucher.status)}</span></td><td className="px-3 py-3">{renderActions(voucher)}</td></tr>)}</tbody></table></div>
-        <div className="space-y-2 p-3 lg:hidden">{pagination.rows.map((voucher) => <article key={voucher.id} className="border border-slate-200 p-3 dark:border-slate-800"><div className="flex items-start gap-3"><input className="mt-1" type="checkbox" disabled={!['draft', 'approved'].includes(voucher.status)} checked={selectedIds.includes(voucher.id)} onChange={() => toggleVoucher(voucher.id)} aria-label={`选择凭证 ${voucher.voucher_number}`} /><div className="min-w-0 flex-1"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="truncate font-mono text-sm font-medium" title={voucher.voucher_number}>{voucher.voucher_number}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{voucher.voucher_date} · 附件 {voucher.attachment_count || 0} 张</p></div><span className={`shrink-0 border px-2 py-0.5 text-xs ${statusClass(voucher.status)}`}>{statusLabel(voucher.status)}</span></div><p className="mt-3 truncate text-xs text-slate-700 dark:text-slate-200" title={voucher.summary || ''}>{voucher.summary || '未填写摘要'}</p>{voucher.reference_number && <p className="mt-1 break-all text-[11px] text-slate-500 dark:text-slate-400">来源参考号：{voucher.reference_number}</p>}{(tagNamesByVoucher[voucher.id] || []).length > 0 && <div className="mt-2 flex min-w-0 flex-wrap gap-1">{tagNamesByVoucher[voucher.id].map((name) => <span key={name} className="max-w-full truncate border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-300">{name}</span>)}</div>}<VoucherEntryPreview voucher={voucher} showOriginalCurrency={showOriginalCurrency} /><VoucherAuditPreview voucher={voucher} /><div className="mt-3 grid grid-cols-2 gap-3"><Info label="借方金额" value={formatCurrency(voucher.total_debit)} tone={isBalanced(voucher) ? undefined : 'text-rose-600 dark:text-rose-300'} /><Info label="贷方金额" value={formatCurrency(voucher.total_credit)} tone={isBalanced(voucher) ? undefined : 'text-rose-600 dark:text-rose-300'} /></div><div className="mt-3">{renderActions(voucher)}</div></div></div></article>)}{visibleVouchers.length === 0 && <div className="border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">当前筛选范围没有凭证。</div>}</div>
-        <div className="flex items-center justify-between border-t border-slate-200 px-4 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400"><span>显示 {visibleVouchers.length} / {vouchers.length} 张，金额单位：元</span><span>本期借方合计 {formatCurrency(metrics.total)}</span></div>
+      {companyId && periodId && dataReady && !filterError && <>
+        <div className="hidden lg:block"><table aria-label="会计凭证清单" className="w-full table-fixed text-left text-xs"><thead className="bg-slate-50 text-slate-500 dark:bg-[#18202a] dark:text-slate-300"><tr><th className="w-[4%] px-2 py-2"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} aria-label="选择当前页凭证" /></th><th className="w-[10%] px-2 py-2 font-medium">凭证字号</th><th className="w-[10%] px-2 py-2 font-medium">日期</th><th className="w-[25%] px-2 py-2 font-medium">摘要、科目与业务标签</th><th className="w-[9%] px-2 py-2 text-right font-medium">借方金额</th><th className="w-[9%] px-2 py-2 text-right font-medium">贷方金额</th><th className="w-[8%] px-2 py-2 text-center font-medium">附件</th><th className="w-[9%] px-2 py-2 font-medium">审核状态</th><th className="w-[16%] px-2 py-2 text-right font-medium">操作</th></tr></thead><tbody className="divide-y divide-slate-100 dark:divide-[#26303d]">{pagination.rows.map((voucher) => <tr key={voucher.id} className="hover:bg-slate-50 dark:hover:bg-[#1d2633]"><td className="px-2 py-2"><input type="checkbox" disabled={!['draft', 'approved'].includes(voucher.status)} checked={selectedIds.includes(voucher.id)} onChange={() => toggleVoucher(voucher.id)} aria-label={`选择凭证 ${voucher.voucher_number}`} /></td><td className="truncate px-2 py-2 font-mono" title={voucher.voucher_number}>{voucher.voucher_number}</td><td className="break-words px-2 py-2">{voucher.voucher_date}</td><td className="px-2 py-2"><p className="truncate" title={voucher.summary || ''}>{voucher.summary || '未填写摘要'}</p>{voucher.reference_number && <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400" title={`来源参考号：${voucher.reference_number}`}>来源参考号：{voucher.reference_number}</p>}{(tagNamesByVoucher[voucher.id] || []).length > 0 && <div className="mt-1 flex min-w-0 flex-wrap gap-1">{tagNamesByVoucher[voucher.id].map((name) => <span key={name} className="max-w-full truncate rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-[#67c6df]">{name}</span>)}</div>}<VoucherEntryPreview voucher={voucher} showOriginalCurrency={showOriginalCurrency} /><VoucherAuditPreview voucher={voucher} /></td><td className={`px-2 py-2 break-all text-right tabular-nums ${isBalanced(voucher) ? '' : 'text-rose-600 dark:text-rose-300'}`}><span className={voucher.total_debit < 0 ? "text-red-700 dark:text-red-300" : undefined}>{formatCurrency(voucher.total_debit)}</span></td><td className={`px-2 py-2 break-all text-right tabular-nums ${isBalanced(voucher) ? '' : 'text-rose-600 dark:text-rose-300'}`}><span className={voucher.total_credit < 0 ? "text-red-700 dark:text-red-300" : undefined}>{formatCurrency(voucher.total_credit)}</span></td><td className="px-2 py-2 text-center tabular-nums">{voucher.attachment_count || 0}</td><td className="px-2 py-2"><span className={`inline-flex rounded border px-2 py-0.5 text-xs ${statusClass(voucher.status)}`}>{statusLabel(voucher.status)}</span></td><td className="px-2 py-2">{renderActions(voucher)}</td></tr>)}</tbody></table></div>
+        <div className="divide-y divide-slate-200 lg:hidden dark:divide-[#26303d]">{pagination.rows.map((voucher) => <article key={voucher.id} className="min-w-0 p-3"><div className="flex items-start gap-3"><input className="mt-1" type="checkbox" disabled={!['draft', 'approved'].includes(voucher.status)} checked={selectedIds.includes(voucher.id)} onChange={() => toggleVoucher(voucher.id)} aria-label={`选择凭证 ${voucher.voucher_number}`} /><div className="min-w-0 flex-1"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="truncate font-mono text-sm font-medium" title={voucher.voucher_number}>{voucher.voucher_number}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{voucher.voucher_date} · 附件 {voucher.attachment_count || 0} 张</p></div><span className={`shrink-0 border px-2 py-0.5 text-xs ${statusClass(voucher.status)}`}>{statusLabel(voucher.status)}</span></div><p className="mt-3 truncate text-xs text-slate-700 dark:text-slate-200" title={voucher.summary || ''}>{voucher.summary || '未填写摘要'}</p>{voucher.reference_number && <p className="mt-1 break-all text-[11px] text-slate-500 dark:text-slate-400">来源参考号：{voucher.reference_number}</p>}{(tagNamesByVoucher[voucher.id] || []).length > 0 && <div className="mt-2 flex min-w-0 flex-wrap gap-1">{tagNamesByVoucher[voucher.id].map((name) => <span key={name} className="max-w-full truncate border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-[#67c6df]">{name}</span>)}</div>}<VoucherEntryPreview voucher={voucher} showOriginalCurrency={showOriginalCurrency} /><VoucherAuditPreview voucher={voucher} /><div className="mt-3 grid grid-cols-2 gap-3"><Info label="借方金额" value={formatCurrency(voucher.total_debit)} tone={voucher.total_debit < 0 || !isBalanced(voucher) ? 'text-red-700 dark:text-red-300' : undefined} /><Info label="贷方金额" value={formatCurrency(voucher.total_credit)} tone={voucher.total_debit < 0 || !isBalanced(voucher) ? 'text-red-700 dark:text-red-300' : undefined} /></div><div className="mt-3">{renderActions(voucher)}</div></div></div></article>)}{visibleVouchers.length === 0 && <div className="border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">当前筛选范围没有凭证。</div>}</div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400"><span>显示 {visibleVouchers.length} / {vouchers.length} 张，金额单位：元</span><span>本期借方合计 {formatCurrency(metrics.total)}</span></div>
         <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
+        {visibleVouchers.length === 0 && <p className="hidden p-6 text-center text-sm text-slate-600 dark:text-slate-400 lg:block">当前筛选范围没有凭证。</p>}
       </>}
     </section>
-    {showImportDialog && companyId && periodId && <VoucherImportDialog companyId={companyId} periodId={periodId} onClose={() => setShowImportDialog(false)} onImported={async (message) => { setNotice(message); await refresh() }} />}
+    {showImportDialog && companyId && periodId && <VoucherImportDialog companyId={companyId} periodId={periodId} onClose={() => setShowImportDialog(false)} onImported={async (message) => { if (scopeRef.current !== dataScope) return; await refresh(); if (scopeRef.current === dataScope) setNotice(message) }} />}
   </main>
-}
-
-function Metric({ icon: Icon, label, value, tone = 'text-slate-900 dark:text-slate-100' }: { icon: LucideIcon; label: string; value: string; tone?: string }) {
-  return <div className="px-4 py-3"><div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"><span>{label}</span><Icon className="h-4 w-4" /></div><p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>{value}</p></div>
 }
 
 function Info({ label, value, tone = 'text-slate-900 dark:text-slate-100' }: { label: string; value: string; tone?: string }) {
@@ -457,18 +518,17 @@ function Info({ label, value, tone = 'text-slate-900 dark:text-slate-100' }: { l
 
 function VoucherEntryPreview({ voucher, showOriginalCurrency }: { voucher: Voucher; showOriginalCurrency: boolean }) {
   if (!voucher.entries.length) return null
-  return <div className="mt-2 space-y-1 border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-    {voucher.entries.slice(0, 2).map((entry) => {
-      const hasOriginalCurrency = showOriginalCurrency && entry.currency_id && entry.exchange_rate && entry.exchange_rate > 0 && Math.abs(entry.exchange_rate - 1) > 0.000001
-      const originalText = hasOriginalCurrency ? ` · 原币 ${formatNumber(entry.amount / entry.exchange_rate!)} ${entry.currency_id} @ ${formatNumber(entry.exchange_rate!)}` : ''
-      return <p key={entry.id || `${entry.line_num}-${entry.account_code}`} className="truncate" title={`${entry.account_code} ${entry.account_name}${originalText}`}><span className="font-mono">{entry.account_code}</span> {entry.account_name} · {entry.direction === 'debit' ? '借' : '贷'} {formatCurrency(entry.amount)}{originalText}</p>
-    })}
-    {voucher.entries.length > 2 && <p>{voucher.entries.length - 2} 条更多分录</p>}
-  </div>
+  return <details className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
+    <summary className="cursor-pointer py-0.5">{voucher.entries.length} 条分录</summary>
+    <div className="space-y-1 py-1">{voucher.entries.map((entry) => {
+      const originalText = showOriginalCurrency && entry.currency_id ? ` · ${foreignCurrencyDescription(entry)}` : ''
+      return <p key={entry.id || `${entry.line_num}-${entry.account_code}`} className="break-words"><span className="font-mono">{entry.account_code}</span> {entry.account_name} · {entry.direction === 'debit' ? '借' : '贷'} <span className={entry.amount < 0 ? "text-red-700 dark:text-red-300" : undefined}>{formatCurrency(entry.amount)}</span>{originalText}<span className="block">{entry.summary}</span></p>
+    })}</div>
+  </details>
 }
 
 function VoucherAuditPreview({ voucher }: { voucher: Voucher }) {
-  return <p className="mt-2 truncate text-[11px] text-slate-400 dark:text-slate-500" title={`制单人：${voucher.created_by || '未记录'}；审核人：${voucher.approved_by || '未审核'}`}>
+  return <p className="mt-1 truncate text-[11px] text-slate-600 dark:text-slate-400" title={`制单人：${voucher.created_by || '未记录'}；审核人：${voucher.approved_by || '未审核'}`}>
     制单人：{voucher.created_by || '未记录'} · 审核人：{voucher.approved_by || '未审核'}
   </p>
 }

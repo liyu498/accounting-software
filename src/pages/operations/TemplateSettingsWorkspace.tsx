@@ -1,1368 +1,205 @@
-import {
-  BookText,
-  FilePlus2,
-  FileText,
-  FolderPlus,
-  Pencil,
-  RefreshCw,
-  Search,
-  Tags,
-  Trash2,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { useCompanyStore } from "../../stores/companyStore";
-import {
-  useTemplateStore,
-  type CommonDigest,
-  type TemplateEntry,
-  type VoucherTemplateType,
-  type VoucherTemplateWithEntries,
-} from "../../stores/templateStore";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, FilePlus2, FolderPlus, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { VoucherAccountCombobox } from '../../components/operations/VoucherAccountCombobox'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { selectableAccountSubjects } from '../../lib/companyAccountMapping'
+import { assertTemplateCurrent, readTemplateRecord, readTemplateReferences, readTemplateSettings, saveTemplatePreview, templateAmountSummary, templateSettingsInput } from '../../lib/templateSettingsWorkflow'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useCompanyStore } from '../../stores/companyStore'
+import type { CommonDigest, TemplateEntry, VoucherTemplateWithEntries } from '../../stores/templateStore'
 
-type WorkspaceMode = "digests" | "templates";
-type EditorMode = "digest" | "template" | "type" | null;
-type TemplateDraft = {
-  typeId: string;
-  name: string;
-  summary: string;
-  debitCode: string;
-  debitName: string;
-  creditCode: string;
-  creditName: string;
-};
+type Mode = 'digests' | 'templates'
+type Row = { key: string; entry: TemplateEntry; fixed: boolean; expanded: boolean }
+type Editor = { kind: 'digest' | 'type' | 'template' | 'deleteDigest' | 'deleteTemplate'; original?: any }
+const field = 'mt-1 min-h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-[#2e3a4a] dark:bg-[#0e131a] dark:text-slate-100 dark:focus:border-[#67c6df]'
+const button = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-medium disabled:opacity-40 dark:border-[#2e3a4a]'
+const iconButton = button + ' h-8 w-8 shrink-0 px-0'
+const muted = 'text-slate-600 dark:text-slate-400'
+const border = 'border-slate-200 dark:border-[#2e3a4a]'
+const currency = (value: number | null | undefined) => value == null ? '待填' : value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const wrapRow = (entry: TemplateEntry): Row => ({ key: crypto.randomUUID(), entry: structuredClone(entry), fixed: entry.amount != null, expanded: false })
+const newEntry = (direction: string): TemplateEntry => ({ account_code: '', account_name: '', direction, amount: null, summary: '', auxiliary_type: null, auxiliary_id: null })
+const briefAux = (entry: TemplateEntry, refs: any) => {
+  const pairs = entry.auxiliary_items?.length ? entry.auxiliary_items : entry.auxiliary_type ? [{ auxiliary_category_id: entry.auxiliary_type, auxiliary_item_id: entry.auxiliary_id }] : []
+  return pairs.map(pair => (refs?.categories.find(row => row.id === pair.auxiliary_category_id)?.name || pair.auxiliary_category_id) + '：' + (pair.auxiliary_item_id ? refs?.items.find(row => row.id === pair.auxiliary_item_id)?.name || pair.auxiliary_item_id : '待填')).join('；')
+}
 
-const digestStorageKey = "accounting-preview-common-digests-v1";
-const templateStorageKey = "accounting-preview-voucher-templates-v1";
-const typeStorageKey = "accounting-preview-voucher-template-types-v1";
+export function CommonDigestWorkspace() { return <TemplateSettingsWorkspace mode="digests" /> }
+export function VoucherTemplateWorkspace() { return <TemplateSettingsWorkspace mode="templates" /> }
 
-function readStorage<T>(
-  key: string,
-  predicate: (value: unknown) => value is T,
-): T[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(key) || "null",
-    ) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(predicate) : [];
-  } catch {
-    return [];
+function TemplateSettingsWorkspace({ mode }: { mode: Mode }) {
+  const companyId = useCompanyStore(state => state.selectedCompanyId) || ''
+  const company = useCompanyStore(state => state.companies.find(row => row.id === state.selectedCompanyId))
+  const preview = { preview: !isTauri, storage: typeof window === 'undefined' ? undefined : window.localStorage }
+  const data = useScopedCollection(companyId + ':' + mode, async () => [await readTemplateSettings(companyId, mode, invoke, preview)], Boolean(companyId))
+  const { digests = [], types = [], templates = [] } = data.rows[0] || {}
+  const [keyword, setKeyword] = useState(''), [typeId, setTypeId] = useState('all')
+  const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(20)
+  const [editor, setEditor] = useState<Editor | null>(null), [view, setView] = useState<any>(null)
+  const [name, setName] = useState(''), [draftType, setDraftType] = useState(''), [sortOrder, setSortOrder] = useState('0')
+  const [rows, setRows] = useState<Row[]>([])
+  const [busy, setBusy] = useState(false), [formError, setFormError] = useState(''), [notice, setNotice] = useState('')
+  useEffect(() => { setEditor(null); setView(null); setBusy(false); setFormError(''); setNotice(''); setKeyword(''); setTypeId('all'); setPage(1) }, [companyId, mode])
+  const referenceEntries = editor?.kind === 'template' ? rows.map(row => row.entry) : view?.template ? view.entries : []
+  const referenceScope = companyId + ':' + [...new Set(referenceEntries.map(row => row.account_code).filter(Boolean))].sort().join(',')
+  const reference = useScopedCollection(referenceScope, async () => [await readTemplateReferences(companyId, referenceEntries, invoke)], Boolean(companyId && (editor?.kind === 'template' || view?.template)))
+  const refs = reference.rows[0]
+  const accounts = refs ? selectableAccountSubjects(refs.accounts, companyId) : []
+  const term = keyword.trim().toLocaleLowerCase()
+  const filtered = mode === 'digests' ? digests.filter(row => row.content.toLocaleLowerCase().includes(term)) : templates.filter(row => (typeId === 'all' || row.template.type_id === typeId) && [row.template.name, types.find(type => type.id === row.template.type_id)?.name, ...row.entries.flatMap(entry => [entry.summary, entry.account_code, entry.account_name])].join(' ').toLocaleLowerCase().includes(term))
+  const paged = paginateOperationalRows<any>(filtered, page, pageSize)
+  const exportHeaders = mode === 'digests' ? ['摘要内容', '字符数'] : ['模板名称', '分类', '行次', '摘要', '科目编码', '科目名称', '方向', '固定金额', '金额状态', '单据号', '数量', '单价', '单位', '币种标识', '汇率', '辅助项目标识', '原币金额']
+  const exportRows = mode === 'digests' ? filtered.map((row: any) => [row.content, [...row.content].length]) : filtered.flatMap((row: VoucherTemplateWithEntries) => row.entries.map((entry, index) => [row.template.name, types.find(type => type.id === row.template.type_id)?.name || '', index + 1, entry.summary, entry.account_code, entry.account_name, entry.direction === 'debit' ? '借' : '贷', entry.amount ?? '', entry.amount == null ? '待填' : '固定', entry.doc_number || '', entry.quantity ?? '', entry.unit_price ?? '', entry.unit || '', entry.currency_id || '', entry.exchange_rate ?? '', JSON.stringify(entry.auxiliary_items || (entry.auxiliary_type ? [{ auxiliary_category_id: entry.auxiliary_type, auxiliary_item_id: entry.auxiliary_id }] : [])), entry.original_amount ?? '']))
+  const title = mode === 'digests' ? '常用摘要' : '凭证模板'
+  const open = (kind: Editor['kind'], original?: any) => {
+    setFormError(''); setName(kind === 'digest' ? original?.content || '' : original?.template?.name || '')
+    setDraftType(original?.template?.type_id || types[0]?.id || ''); setSortOrder(String(types.length))
+    setRows(original?.entries?.map(wrapRow) || [wrapRow(newEntry('debit')), wrapRow(newEntry('credit'))])
+    setEditor({ kind, original })
   }
-}
-function writeStorage<T>(key: string, values: T[]) {
-  if (typeof window !== "undefined")
+  const update = (key: string, changes: Partial<TemplateEntry>) => setRows(current => current.map(row => row.key === key ? { ...row, entry: { ...row.entry, ...changes } } : row))
+  const move = (index: number, offset: number) => setRows(current => { const next = [...current]; [next[index], next[index + offset]] = [next[index + offset], next[index]]; return next })
+  const updateAux = (row: Row, categoryId: string, itemId: string) => {
+    const pairs = row.entry.auxiliary_items?.map(pair => ({ ...pair })) || (row.entry.auxiliary_type && row.entry.auxiliary_id ? [{ auxiliary_category_id: row.entry.auxiliary_type, auxiliary_item_id: row.entry.auxiliary_id }] : [])
+    const next = pairs.filter(pair => pair.auxiliary_category_id !== categoryId)
+    if (itemId) next.push({ auxiliary_category_id: categoryId, auxiliary_item_id: itemId })
+    update(row.key, { auxiliary_items: next, auxiliary_type: next[0]?.auxiliary_category_id || null, auxiliary_id: next[0]?.auxiliary_item_id || null })
+  }
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!editor || !data.ready || busy) return
+    const stamp = data.captureScope(), original = editor.original, kind = editor.kind
+    setBusy(true); setFormError('')
     try {
-      window.localStorage.setItem(key, JSON.stringify(values));
-    } catch {
-      /* Keep the active browser view usable when storage is unavailable. */
-    }
-}
-function isDigest(value: unknown): value is CommonDigest {
-  const item = value as Partial<CommonDigest>;
-  return Boolean(
-    item &&
-    typeof item.id === "string" &&
-    typeof item.company_id === "string" &&
-    typeof item.content === "string",
-  );
-}
-function isType(value: unknown): value is VoucherTemplateType {
-  const item = value as Partial<VoucherTemplateType>;
-  return Boolean(
-    item &&
-    typeof item.id === "string" &&
-    typeof item.company_id === "string" &&
-    typeof item.name === "string" &&
-    Number.isFinite(item.sort_order),
-  );
-}
-function isEntry(value: unknown): value is TemplateEntry {
-  const item = value as Partial<TemplateEntry>;
-  return Boolean(
-    item &&
-    typeof item.account_code === "string" &&
-    typeof item.account_name === "string" &&
-    (item.direction === "debit" || item.direction === "credit") &&
-    typeof item.summary === "string",
-  );
-}
-function isTemplate(value: unknown): value is VoucherTemplateWithEntries {
-  const item = value as Partial<VoucherTemplateWithEntries>;
-  return Boolean(
-    item &&
-    item.template &&
-    typeof item.template.id === "string" &&
-    typeof item.template.company_id === "string" &&
-    typeof item.template.type_id === "string" &&
-    typeof item.template.name === "string" &&
-    Array.isArray(item.entries) &&
-    item.entries.every(isEntry),
-  );
-}
-function loadDigests() {
-  return readStorage(digestStorageKey, isDigest);
-}
-function loadTypes() {
-  return readStorage(typeStorageKey, isType);
-}
-function loadTemplates() {
-  return readStorage(templateStorageKey, isTemplate);
-}
-function modalInputClass() {
-  return "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
-}
-
-export function CommonDigestWorkspace() {
-  return <TemplateSettingsWorkspace mode="digests" />;
-}
-export function VoucherTemplateWorkspace() {
-  return <TemplateSettingsWorkspace mode="templates" />;
-}
-
-function TemplateSettingsWorkspace({ mode }: { mode: WorkspaceMode }) {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const commonDigests = useTemplateStore((state) => state.commonDigests);
-  const voucherTemplateTypes = useTemplateStore(
-    (state) => state.voucherTemplateTypes,
-  );
-  const voucherTemplates = useTemplateStore((state) => state.voucherTemplates);
-  const isLoading = useTemplateStore((state) => state.isLoading);
-  const error = useTemplateStore((state) => state.error);
-  const fetchTemplateWorkspace = useTemplateStore(
-    (state) => state.fetchTemplateWorkspace,
-  );
-  const createCommonDigest = useTemplateStore(
-    (state) => state.createCommonDigest,
-  );
-  const updateCommonDigest = useTemplateStore(
-    (state) => state.updateCommonDigest,
-  );
-  const deleteCommonDigest = useTemplateStore(
-    (state) => state.deleteCommonDigest,
-  );
-  const createVoucherTemplateType = useTemplateStore(
-    (state) => state.createVoucherTemplateType,
-  );
-  const createVoucherTemplate = useTemplateStore(
-    (state) => state.createVoucherTemplate,
-  );
-  const updateVoucherTemplate = useTemplateStore(
-    (state) => state.updateVoucherTemplate,
-  );
-  const deleteVoucherTemplate = useTemplateStore(
-    (state) => state.deleteVoucherTemplate,
-  );
-  const [previewDigests, setPreviewDigests] = useState<CommonDigest[]>([]);
-  const [previewTypes, setPreviewTypes] = useState<VoucherTemplateType[]>([]);
-  const [previewTemplates, setPreviewTemplates] = useState<
-    VoucherTemplateWithEntries[]
-  >([]);
-  const [keyword, setKeyword] = useState("");
-  const [selectedTypeId, setSelectedTypeId] = useState("all");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editor, setEditor] = useState<EditorMode>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [digestDraft, setDigestDraft] = useState("");
-  const [typeDraft, setTypeDraft] = useState("");
-  const [templateDraft, setTemplateDraft] = useState<TemplateDraft>({
-    typeId: "",
-    name: "",
-    summary: "",
-    debitCode: "",
-    debitName: "",
-    creditCode: "",
-    creditName: "",
-  });
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  const refresh = useCallback(async () => {
-    if (!companyId) {
-      setPreviewDigests([]);
-      setPreviewTypes([]);
-      setPreviewTemplates([]);
-      return;
-    }
-    if (isTauri) {
-      await fetchTemplateWorkspace(companyId);
-      return;
-    }
-    setPreviewDigests(
-      loadDigests()
-        .filter((item) => item.company_id === companyId)
-        .sort((left, right) => left.content.localeCompare(right.content)),
-    );
-    setPreviewTypes(
-      loadTypes()
-        .filter((item) => item.company_id === companyId)
-        .sort(
-          (left, right) =>
-            left.sort_order - right.sort_order ||
-            left.name.localeCompare(right.name),
-        ),
-    );
-    setPreviewTemplates(
-      loadTemplates()
-        .filter((item) => item.template.company_id === companyId)
-        .sort((left, right) =>
-          left.template.name.localeCompare(right.template.name),
-        ),
-    );
-  }, [companyId, fetchTemplateWorkspace]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const digests = isTauri ? commonDigests : previewDigests;
-  const types = isTauri ? voucherTemplateTypes : previewTypes;
-  const templates = isTauri ? voucherTemplates : previewTemplates;
-  const typeById = useMemo(
-    () => new Map(types.map((item) => [item.id, item])),
-    [types],
-  );
-  const term = keyword.trim().toLowerCase();
-  const filteredDigests = useMemo(
-    () =>
-      digests.filter(
-        (item) => !term || item.content.toLowerCase().includes(term),
-      ),
-    [digests, term],
-  );
-  const filteredTemplates = useMemo(
-    () =>
-      templates.filter((item) => {
-        const searchable = [
-          item.template.name,
-          typeById.get(item.template.type_id)?.name || "",
-          ...item.entries.flatMap((entry) => [
-            entry.summary,
-            entry.account_code,
-            entry.account_name,
-          ]),
-        ]
-          .join(" ")
-          .toLowerCase();
-        return (
-          (selectedTypeId === "all" ||
-            item.template.type_id === selectedTypeId) &&
-          (!term || searchable.includes(term))
-        );
-      }),
-    [selectedTypeId, templates, term, typeById],
-  );
-  const digestPage = useMemo(
-    () => paginateOperationalRows(filteredDigests, page, pageSize),
-    [filteredDigests, page, pageSize],
-  );
-  const templatePage = useMemo(
-    () => paginateOperationalRows(filteredTemplates, page, pageSize),
-    [filteredTemplates, page, pageSize],
-  );
-  const exportHeaders =
-    mode === "digests"
-      ? ["摘要内容", "字符数", "使用边界"]
-      : ["模板名称", "分类", "摘要规则", "借方科目", "贷方科目"];
-  const exportRows = useMemo(() => {
-    if (mode === "digests")
-      return filteredDigests.map((item) => [
-        item.content,
-        `${item.content.length} 字`,
-        "凭证、流水、AI 建议",
-      ]);
-    return filteredTemplates.map((item) => {
-      const debit = item.entries.find((entry) => entry.direction === "debit");
-      const credit = item.entries.find((entry) => entry.direction === "credit");
-      return [
-        item.template.name,
-        typeById.get(item.template.type_id)?.name || "未分类",
-        item.entries[0]?.summary || "未配置",
-        debit ? `${debit.account_code} ${debit.account_name}` : "未配置",
-        credit ? `${credit.account_code} ${credit.account_name}` : "未配置",
-      ];
-    });
-  }, [filteredDigests, filteredTemplates, mode, typeById]);
-
-  const closeEditor = () => {
-    setEditor(null);
-    setEditingId(null);
-    setSaving(false);
-  };
-  const openDigest = (digest?: CommonDigest) => {
-    setEditingId(digest?.id || null);
-    setDigestDraft(digest?.content || "");
-    setEditor("digest");
-  };
-  const openType = () => {
-    setTypeDraft("");
-    setEditor("type");
-  };
-  const openTemplate = (template?: VoucherTemplateWithEntries) => {
-    const debit = template?.entries.find(
-      (entry) => entry.direction === "debit",
-    );
-    const credit = template?.entries.find(
-      (entry) => entry.direction === "credit",
-    );
-    setEditingId(template?.template.id || null);
-    setTemplateDraft({
-      typeId: template?.template.type_id || types[0]?.id || "",
-      name: template?.template.name || "",
-      summary: template?.entries[0]?.summary || "",
-      debitCode: debit?.account_code || "",
-      debitName: debit?.account_name || "",
-      creditCode: credit?.account_code || "",
-      creditName: credit?.account_name || "",
-    });
-    setEditor("template");
-  };
-
-  const saveDigest = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId) return;
-    const content = digestDraft.trim();
-    if (!content) {
-      setNotice("摘要内容不能为空。");
-      return;
-    }
-    if (
-      digests.some((item) => item.id !== editingId && item.content === content)
-    ) {
-      setNotice("当前账套中已存在相同摘要。");
-      return;
-    }
-    setSaving(true);
-    try {
-      if (!isTauri) {
-        const record: CommonDigest = {
-          id: editingId || `preview-digest-${crypto.randomUUID()}`,
-          company_id: companyId,
-          content,
-        };
-        const all = loadDigests();
-        writeStorage(
-          digestStorageKey,
-          editingId
-            ? all.map((item) => (item.id === editingId ? record : item))
-            : [...all, record],
-        );
-        await refresh();
-      } else if (editingId)
-        await updateCommonDigest({ id: editingId, companyId, content });
-      else await createCommonDigest({ companyId, content });
-      setNotice(
-        editingId ? `摘要“${content}”已更新。` : `摘要“${content}”已新增。`,
-      );
-      closeEditor();
-    } catch (saveError) {
-      setNotice(`保存摘要失败：${String(saveError)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const removeDigest = async (digest: CommonDigest) => {
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(`确认删除摘要“${digest.content}”吗？`)
-    )
-      return;
-    try {
-      if (!isTauri) {
-        writeStorage(
-          digestStorageKey,
-          loadDigests().filter((item) => item.id !== digest.id),
-        );
-        await refresh();
-      } else await deleteCommonDigest(digest.id, companyId || "");
-      setNotice(`摘要“${digest.content}”已删除。`);
-    } catch (removeError) {
-      setNotice(`删除摘要失败：${String(removeError)}`);
-    }
-  };
-
-  const saveType = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId) return;
-    const name = typeDraft.trim();
-    if (!name) {
-      setNotice("模板分类名称不能为空。");
-      return;
-    }
-    if (types.some((item) => item.name === name)) {
-      setNotice("当前账套已存在同名模板分类。");
-      return;
-    }
-    setSaving(true);
-    try {
-      if (!isTauri) {
-        const type: VoucherTemplateType = {
-          id: `preview-template-type-${crypto.randomUUID()}`,
-          company_id: companyId,
-          name,
-          sort_order: types.length + 1,
-        };
-        writeStorage(typeStorageKey, [...loadTypes(), type]);
-        await refresh();
-      } else
-        await createVoucherTemplateType({
-          companyId,
-          name,
-          sortOrder: types.length + 1,
-        });
-      setNotice(`模板分类“${name}”已创建。`);
-      closeEditor();
-    } catch (saveError) {
-      setNotice(`创建模板分类失败：${String(saveError)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const saveTemplate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId) return;
-    const draft = {
-      ...templateDraft,
-      name: templateDraft.name.trim(),
-      summary: templateDraft.summary.trim(),
-      debitCode: templateDraft.debitCode.trim(),
-      debitName: templateDraft.debitName.trim(),
-      creditCode: templateDraft.creditCode.trim(),
-      creditName: templateDraft.creditName.trim(),
-    };
-    if (!draft.typeId || !typeById.has(draft.typeId)) {
-      setNotice("请选择当前账套的模板分类。");
-      return;
-    }
-    if (
-      !draft.name ||
-      !draft.debitCode ||
-      !draft.debitName ||
-      !draft.creditCode ||
-      !draft.creditName
-    ) {
-      setNotice("请填写模板名称以及完整的借贷科目编码和名称。");
-      return;
-    }
-    if (
-      templates.some(
-        (item) =>
-          item.template.id !== editingId && item.template.name === draft.name,
-      )
-    ) {
-      setNotice("当前账套已存在同名凭证模板。");
-      return;
-    }
-    const summary = draft.summary || draft.name;
-    const entries: TemplateEntry[] = [
-      {
-        account_code: draft.debitCode,
-        account_name: draft.debitName,
-        direction: "debit",
-        summary,
-        auxiliary_type: null,
-        auxiliary_id: null,
-      },
-      {
-        account_code: draft.creditCode,
-        account_name: draft.creditName,
-        direction: "credit",
-        summary,
-        auxiliary_type: null,
-        auxiliary_id: null,
-      },
-    ];
-    setSaving(true);
-    try {
-      if (!isTauri) {
-        const template = {
-          id: editingId || `preview-voucher-template-${crypto.randomUUID()}`,
-          type_id: draft.typeId,
-          company_id: companyId,
-          name: draft.name,
-          entries_json: JSON.stringify(entries),
-        };
-        const record: VoucherTemplateWithEntries = { template, entries };
-        const all = loadTemplates();
-        writeStorage(
-          templateStorageKey,
-          editingId
-            ? all.map((item) =>
-                item.template.id === editingId ? record : item,
-              )
-            : [...all, record],
-        );
-        await refresh();
-      } else if (editingId)
-        await updateVoucherTemplate({
-          id: editingId,
-          companyId,
-          typeId: draft.typeId,
-          name: draft.name,
-          entries,
-        });
-      else
-        await createVoucherTemplate({
-          companyId,
-          typeId: draft.typeId,
-          name: draft.name,
-          entries,
-        });
-      setNotice(
-        editingId
-          ? `凭证模板“${draft.name}”已更新。`
-          : `凭证模板“${draft.name}”已新增。`,
-      );
-      closeEditor();
-    } catch (saveError) {
-      setNotice(`保存凭证模板失败：${String(saveError)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const removeTemplate = async (template: VoucherTemplateWithEntries) => {
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `确认删除凭证模板“${template.template.name}”吗？不会影响已生成凭证。`,
-      )
-    )
-      return;
-    try {
-      if (!isTauri) {
-        writeStorage(
-          templateStorageKey,
-          loadTemplates().filter(
-            (item) => item.template.id !== template.template.id,
-          ),
-        );
-        await refresh();
-      } else await deleteVoucherTemplate(template.template.id, companyId || "");
-      setNotice(`凭证模板“${template.template.name}”已删除。`);
-    } catch (removeError) {
-      setNotice(`删除凭证模板失败：${String(removeError)}`);
-    }
-  };
-
-  const title = mode === "digests" ? "常用摘要" : "凭证模板";
-  const description =
-    mode === "digests"
-      ? "维护可复用的凭证摘要文本，供凭证录入、流水分类和 AI 建议人工确认后引用。"
-      : "维护发票、流水和单据生成凭证时可复用的分类、摘要及借贷科目基础模板。";
-  const Icon = mode === "digests" ? BookText : FileText;
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">{title}</h1>
-            </div>
-            <p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">
-              {description}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title={`${title}清单`}
-              companyName={selectedCompany?.name}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            {mode === "templates" && (
-              <button
-                type="button"
-                onClick={openType}
-                disabled={!companyId}
-                className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                新增分类
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() =>
-                mode === "digests" ? openDigest() : openTemplate()
-              }
-              disabled={!companyId}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <FilePlus2 className="h-3.5 w-3.5" />
-              {mode === "digests" ? "新增摘要" : "新增模板"}
-            </button>
-          </div>
-        </header>
-        {!companyId && <EmptyState message="请选择账套后查看或维护配置。" />}
-        {companyId && (
-          <>
-            <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
-              <Metric
-                icon={Icon}
-                label={mode === "digests" ? "当前摘要" : "凭证模板"}
-                value={String(
-                  mode === "digests" ? digests.length : templates.length,
-                )}
-              />
-              <Metric
-                icon={Tags}
-                label={mode === "digests" ? "可复用文本" : "模板分类"}
-                value={String(
-                  mode === "digests" ? filteredDigests.length : types.length,
-                )}
-                tone="text-emerald-600 dark:text-emerald-400"
-              />
-              <Metric
-                icon={mode === "digests" ? FileText : BookText}
-                label={mode === "digests" ? "应用边界" : "基础分录"}
-                value={
-                  mode === "digests"
-                    ? "凭证与流水"
-                    : `${templates.reduce((sum, item) => sum + item.entries.length, 0)} 条`
-                }
-                tone="text-sky-700 dark:text-sky-300"
-              />
-            </div>
-            <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-[minmax(0,1fr)_18rem]">
-              <div className="flex min-w-0 flex-wrap gap-1">
-                {mode === "templates" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTypeId("all");
-                        setPage(1);
-                      }}
-                      className={`h-8 border px-3 text-xs ${selectedTypeId === "all" ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-                    >
-                      全部分类
-                    </button>
-                    {types.map((type) => (
-                      <button
-                        key={type.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTypeId(type.id);
-                          setPage(1);
-                        }}
-                        className={`max-w-full truncate border px-3 text-xs ${selectedTypeId === type.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-                      >
-                        {type.name}
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-              <label className="relative block">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-                <input
-                  value={keyword}
-                  onChange={(event) => {
-                    setKeyword(event.target.value);
-                    setPage(1);
-                  }}
-                  placeholder={
-                    mode === "digests"
-                      ? "搜索摘要内容"
-                      : "搜索模板、摘要、科目或分类"
-                  }
-                  className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-                />
-              </label>
-            </div>
-            {notice && <Notice value={notice} />}
-            {error && (
-              <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
-                读取模板数据失败：{error}
-              </div>
-            )}
-            {isTauri && isLoading ? (
-              <EmptyState message="正在读取当前账套的模板配置..." />
-            ) : mode === "digests" ? (
-              <DigestList
-                items={digestPage.rows}
-                onEdit={openDigest}
-                onDelete={removeDigest}
-              />
-            ) : (
-              <TemplateList
-                items={templatePage.rows}
-                typeById={typeById}
-                onEdit={openTemplate}
-                onDelete={removeTemplate}
-                onOpenAccounts={() => navigate("/settings/account-codes")}
-              />
-            )}
-            <OperationalPagination
-              page={mode === "digests" ? digestPage : templatePage}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-          </>
-        )}
-      </section>
-      {editor === "digest" && (
-        <DigestEditor
-          value={digestDraft}
-          saving={saving}
-          editing={Boolean(editingId)}
-          onChange={setDigestDraft}
-          onClose={closeEditor}
-          onSubmit={saveDigest}
-        />
-      )}
-      {editor === "type" && (
-        <TypeEditor
-          value={typeDraft}
-          saving={saving}
-          onChange={setTypeDraft}
-          onClose={closeEditor}
-          onSubmit={saveType}
-        />
-      )}
-      {editor === "template" && (
-        <TemplateEditor
-          draft={templateDraft}
-          types={types}
-          saving={saving}
-          editing={Boolean(editingId)}
-          onChange={setTemplateDraft}
-          onClose={closeEditor}
-          onSubmit={saveTemplate}
-        />
-      )}
-    </main>
-  );
-}
-
-function DigestList({
-  items,
-  onEdit,
-  onDelete,
-}: {
-  items: CommonDigest[];
-  onEdit: (item: CommonDigest) => void;
-  onDelete: (item: CommonDigest) => void;
-}) {
-  return (
-    <>
-      <div className="hidden lg:block">
-        <table className="w-full table-fixed text-left text-xs">
-          <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-            <tr>
-              <th className="w-[55%] px-3 py-3 font-medium">摘要内容</th>
-              <th className="w-[18%] px-3 py-3 font-medium">字符数</th>
-              <th className="w-[17%] px-3 py-3 font-medium">使用边界</th>
-              <th className="w-[10%] px-3 py-3 text-right font-medium">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {items.map((item) => (
-              <tr
-                key={item.id}
-                className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-              >
-                <td
-                  className="truncate px-3 py-3 font-medium"
-                  title={item.content}
-                >
-                  {item.content}
-                </td>
-                <td className="px-3 py-3 tabular-nums">
-                  {item.content.length} 字
-                </td>
-                <td className="px-3 py-3 text-slate-500 dark:text-slate-400">
-                  凭证、流水、AI 建议
-                </td>
-                <td className="px-3 py-3">
-                  <ActionButtons
-                    onEdit={() => onEdit(item)}
-                    onDelete={() => onDelete(item)}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      const fresh = await readTemplateSettings(companyId, mode, invoke, preview)
+      if (!data.isCurrent(stamp)) return
+      if (kind === 'digest') {
+        const content = name.trim()
+        if (!content) throw new Error('摘要内容不能为空')
+        if (original) assertTemplateCurrent(original, fresh.digests.find(row => row.id === original.id), 'digests')
+        if (fresh.digests.some(row => row.id !== original?.id && row.content.trim() === content)) throw new Error('当前账套已存在相同摘要')
+        if (isTauri) {
+          const saved = await invoke<CommonDigest>(original ? 'update_common_digest' : 'create_common_digest', { ...(original ? { id: original.id, expectedDigest: original } : {}), input: { company_id: companyId, content } })
+          if (!saved?.id || saved.company_id !== companyId || saved.content !== content || original && saved.id !== original.id) throw new Error('摘要保存回读不一致，请刷新核对')
+        }
+        else saveTemplatePreview(window.localStorage, 'digests', companyId, { ...original, id: original?.id || crypto.randomUUID(), company_id: companyId, content }, original)
+      } else if (kind === 'type') {
+        if (!name.trim() || !/^\d+$/.test(sortOrder) || Number(sortOrder) > 9999) throw new Error('分类名称不能为空，排序须为0至9999的整数')
+        if (fresh.types.some(row => row.name.trim() === name.trim())) throw new Error('当前账套已存在同名分类')
+        if (isTauri) {
+          const saved = await invoke<any>('create_voucher_template_type', { input: { company_id: companyId, name: name.trim(), sort_order: Number(sortOrder) } })
+          if (!saved?.id || saved.company_id !== companyId || saved.name !== name.trim() || saved.sort_order !== Number(sortOrder)) throw new Error('分类保存回读不一致，请刷新核对')
+        }
+        else saveTemplatePreview(window.localStorage, 'types', companyId, { id: crypto.randomUUID(), company_id: companyId, name: name.trim(), sort_order: Number(sortOrder) })
+      } else if (kind === 'template') {
+        if (rows.some(row => row.fixed && row.entry.amount == null)) throw new Error('固定金额不能为空，可切换为待填')
+        const entries = rows.map(row => row.entry)
+        const references = await readTemplateReferences(companyId, entries, invoke)
+        if (!data.isCurrent(stamp)) return
+        if (original) assertTemplateCurrent(original, fresh.templates.find(row => row.template.id === original.template.id), 'templates')
+        if (fresh.templates.some(row => row.template.id !== original?.template.id && row.template.name.trim() === name.trim())) throw new Error('当前账套已存在同名模板')
+        const input = templateSettingsInput({ name, typeId: draftType, entries }, companyId, fresh.types, references)
+        if (isTauri) {
+          const saved = await invoke<any>(original ? 'update_voucher_template' : 'create_voucher_template', { ...(original ? { id: original.template.id, expectedTemplate: original.template } : {}), input })
+          readTemplateRecord({ template: saved }, companyId)
+          if (saved.name !== input.name || saved.type_id !== input.type_id || saved.entries_json !== input.entries_json || original && saved.id !== original.template.id) throw new Error('模板保存回读不一致，请刷新核对')
+        }
+        else saveTemplatePreview(window.localStorage, 'templates', companyId, { ...original, template: { ...original?.template, id: original?.template.id || crypto.randomUUID(), company_id: companyId, name: input.name, type_id: input.type_id, entries_json: input.entries_json }, entries }, original)
+      } else {
+        const template = kind === 'deleteTemplate', collection = template ? 'templates' : 'digests'
+        const current = template ? fresh.templates.find(row => row.template.id === original.template.id) : fresh.digests.find(row => row.id === original.id)
+        assertTemplateCurrent(original, current, collection)
+        if (isTauri) await invoke(template ? 'delete_voucher_template' : 'delete_common_digest', { id: template ? original.template.id : original.id, companyId, ...(template ? { expectedTemplate: original.template } : { expectedDigest: original }) })
+        else saveTemplatePreview(window.localStorage, collection, companyId, null, original)
+      }
+      if (!data.isCurrent(stamp)) return
+      setEditor(null); setNotice(kind.startsWith('delete') ? '已删除。' : '已保存。')
+      await data.refresh()
+    } catch (error) { if (data.isCurrent(stamp)) setFormError(String(error)) }
+    finally { if (data.isCurrent(stamp)) setBusy(false) }
+  }
+  const noticeStamp = data.captureScope()
+  return <div className="min-h-full min-w-0 bg-white p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100" data-operational-export-root>
+    <header className={'flex flex-wrap items-center justify-between gap-3 border-b pb-3 ' + border}><div><h1 className="text-base font-semibold">{title}</h1><p className={'mt-1 text-xs ' + muted}>{company?.name || '未选择账套'} · {mode === 'digests' ? '维护高频业务常用摘要短语，制单时可直接检索复用' : '维护标准分录模板与分类，制单时一键套用与重算'}</p></div>
+      <div className="flex min-w-0 flex-wrap gap-2"><OperationalExportActions sourceResource="vouchers" title={title + '清单'} companyName={company?.name} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{ '原币金额': '#,##0.######', '汇率': '0.########' }} disabled={!data.ready} onNotice={message => { if (data.isCurrent(noticeStamp)) setNotice(message) }} />
+        <button className={iconButton} title="刷新" aria-label="刷新" disabled={data.loading || busy} onClick={() => void data.refresh()}><RefreshCw className="h-4 w-4" /></button>
+        {mode === 'templates' && <button className={button} disabled={!data.ready} onClick={() => open('type')}><FolderPlus className="h-4 w-4" />新增分类</button>}
+        <button className={button + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!data.ready || mode === 'templates' && !types.length} onClick={() => open(mode === 'templates' ? 'template' : 'digest')}><FilePlus2 className="h-4 w-4" />{mode === 'templates' ? '新增模板' : '新增摘要'}</button>
       </div>
-      <div className="space-y-2 p-3 lg:hidden">
-        {items.map((item) => (
-          <article
-            key={item.id}
-            className="border border-slate-200 p-3 dark:border-slate-800"
-          >
-            <p className="break-words text-sm font-medium">{item.content}</p>
-            <div className="mt-2 flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-              <span>{item.content.length} 字 · 凭证、流水、AI 建议</span>
-              <ActionButtons
-                onEdit={() => onEdit(item)}
-                onDelete={() => onDelete(item)}
-              />
+    </header>
+    <div className="flex flex-wrap items-end gap-3 py-3"><label className="min-w-0 flex-1 text-xs"><span className="flex items-center gap-1"><Search className="h-3.5 w-3.5" />{mode === 'templates' ? '模板、摘要或科目' : '摘要内容'}</span><input aria-label="搜索内容" className={field} value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1) }} /></label>
+      {mode === 'templates' && <label className="min-w-0 text-xs">模板分类<select className={field} value={typeId} onChange={event => { setTypeId(event.target.value); setPage(1) }}><option value="all">全部分类</option>{types.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}</select></label>}
+      <span className={'pb-2 text-xs ' + muted}>{data.ready ? filtered.length + (mode === 'templates' ? ' 份模板' : ' 条摘要') : '—'}</span>
+    </div>
+    {notice && <p role="status" className="mb-3 text-xs">{notice}</p>}
+    {data.error && <p role="alert" className="py-4 text-sm text-red-700 dark:text-red-300">{data.error}</p>}
+    {!companyId ? <p className="py-8 text-sm">请选择账套。</p> : data.loading ? <p role="status" className="py-8 text-sm">读取中…</p> : data.ready && <>
+      <div className={'border-y ' + border}>
+        <div className={'hidden gap-3 bg-slate-50 px-3 py-2 text-xs font-semibold dark:bg-[#18202a] sm:grid ' + (mode === 'templates' ? 'sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem_minmax(0,1fr)_7rem]' : 'sm:grid-cols-[minmax(0,1fr)_5rem_7rem]')}><span>{mode === 'templates' ? '模板名称' : '摘要内容'}</span>{mode === 'templates' && <span>分类</span>}<span>{mode === 'templates' ? '分录数' : '字符数'}</span>{mode === 'templates' && <span>金额配置</span>}<span>操作</span></div>
+        {paged.rows.map(row => <article key={row.template?.id || row.id} className={'grid min-w-0 gap-3 border-t px-3 py-3 text-xs sm:items-center ' + border + (mode === 'templates' ? ' sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem_minmax(0,1fr)_7rem]' : ' sm:grid-cols-[minmax(0,1fr)_5rem_7rem]')}>
+          <div className="min-w-0 whitespace-pre-wrap break-words font-medium">{row.template?.name || row.content}</div>
+          {mode === 'templates' && <span className="break-words">{types.find(type => type.id === row.template.type_id)?.name}</span>}
+          <span className={muted}>{mode === 'templates' ? row.entries.length + ' 行' : [...row.content].length + ' 字'}</span>
+          {mode === 'templates' && <AmountSummary entries={row.entries} compact />}
+          <div className="flex gap-1"><button className={iconButton} title="查看" aria-label={'查看' + (mode === 'templates' ? '模板 ' + row.template.name : '摘要')} onClick={() => setView(row)}><Eye className="h-4 w-4" /></button><button className={iconButton} title="编辑" aria-label={mode === 'templates' ? '编辑模板 ' + row.template.name : '编辑摘要'} onClick={() => open(mode === 'templates' ? 'template' : 'digest', row)}><Pencil className="h-4 w-4" /></button><button className={iconButton} title="删除" aria-label={mode === 'templates' ? '删除模板 ' + row.template.name : '删除摘要'} onClick={() => open(mode === 'templates' ? 'deleteTemplate' : 'deleteDigest', row)}><Trash2 className="h-4 w-4" /></button></div>
+        </article>)}
+        {!paged.rows.length && <p className={'p-6 text-sm ' + muted}>{mode === 'templates' && !types.length ? '暂无分类。' : keyword ? '无匹配记录。' : '暂无记录。'}</p>}
+      </div>
+      <OperationalPagination page={paged} onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1) }} />
+    </>}
+    {view && <DocumentDialog title={view.template ? '凭证模板 · ' + view.template.name : '常用摘要'} onClose={() => setView(null)}>
+      {view.template ? <div className="p-4"><div className={'mb-3 text-xs ' + muted}>{types.find(type => type.id === view.template.type_id)?.name} · {view.entries.length} 行</div>{reference.error && <p role="alert" className="mb-3 text-xs text-red-700 dark:text-red-300">引用名称读取失败：{reference.error}</p>}<TemplateDocument entries={view.entries} refs={refs} /></div> : <p className="whitespace-pre-wrap break-words p-4 text-sm">{view.content}</p>}
+    </DocumentDialog>}
+    {editor && <DocumentDialog title={editor.kind === 'template' ? editor.original ? '编辑凭证模板' : '新增凭证模板' : editor.kind === 'digest' ? editor.original ? '编辑常用摘要' : '新增常用摘要' : editor.kind === 'type' ? '新增模板分类' : '确认删除'} busy={busy} width={editor.kind === 'template' ? 'max-w-6xl' : 'max-w-lg'} onClose={() => setEditor(null)}>
+      <form onSubmit={save} className="min-w-0 p-4">
+        <fieldset disabled={busy} className="min-w-0">
+          {editor.kind.startsWith('delete') ? <p className="break-words text-sm">删除“{editor.original.template?.name || editor.original.content}”？</p> : <>
+            <div className={'grid min-w-0 gap-3 ' + (editor.kind === 'template' ? 'sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : '')}><label className="min-w-0 text-xs">{editor.kind === 'template' ? '模板名称' : editor.kind === 'type' ? '分类名称' : '摘要内容'}{editor.kind === 'digest' ? <textarea required className={field + ' min-h-24 py-2'} value={name} onChange={event => setName(event.target.value)} /> : <input required className={field} value={name} onChange={event => setName(event.target.value)} />}</label>
+              {editor.kind === 'template' && <label className="min-w-0 text-xs">分类<select required className={field} value={draftType} onChange={event => setDraftType(event.target.value)}><option value="">请选择</option>{types.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}</select></label>}
+              {editor.kind === 'type' && <label className="min-w-0 text-xs">排序<input required type="number" min="0" max="9999" step="1" className={field} value={sortOrder} onChange={event => setSortOrder(event.target.value)} /></label>}
             </div>
-          </article>
-        ))}
-      </div>
-      {items.length === 0 && (
-        <EmptyState message="尚未创建常用摘要。新增后可在凭证录入或人工确认 AI 建议时选用。" />
-      )}
-    </>
-  );
-}
-function TemplateList({
-  items,
-  typeById,
-  onEdit,
-  onDelete,
-  onOpenAccounts,
-}: {
-  items: VoucherTemplateWithEntries[];
-  typeById: Map<string, VoucherTemplateType>;
-  onEdit: (item: VoucherTemplateWithEntries) => void;
-  onDelete: (item: VoucherTemplateWithEntries) => void;
-  onOpenAccounts: () => void;
-}) {
-  return (
-    <>
-      <div className="border-b border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-        模板中的科目编码和名称需与科目设置保持一致。
-        <button
-          type="button"
-          onClick={onOpenAccounts}
-          className="ml-2 text-sky-700 hover:underline dark:text-sky-300"
-        >
-          前往科目设置
-        </button>
-      </div>
-      <div className="hidden lg:block">
-        <table className="w-full table-fixed text-left text-xs">
-          <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-            <tr>
-              <th className="w-[20%] px-3 py-3 font-medium">模板名称</th>
-              <th className="w-[15%] px-3 py-3 font-medium">分类</th>
-              <th className="w-[20%] px-3 py-3 font-medium">摘要规则</th>
-              <th className="w-[17%] px-3 py-3 font-medium">借方科目</th>
-              <th className="w-[17%] px-3 py-3 font-medium">贷方科目</th>
-              <th className="w-[11%] px-3 py-3 text-right font-medium">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {items.map((item) => {
-              const debit = item.entries.find(
-                (entry) => entry.direction === "debit",
-              );
-              const credit = item.entries.find(
-                (entry) => entry.direction === "credit",
-              );
-              return (
-                <tr
-                  key={item.template.id}
-                  className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                >
-                  <td
-                    className="truncate px-3 py-3 font-medium"
-                    title={item.template.name}
-                  >
-                    {item.template.name}
-                  </td>
-                  <td className="truncate px-3 py-3">
-                    {typeById.get(item.template.type_id)?.name || "未分类"}
-                  </td>
-                  <td
-                    className="truncate px-3 py-3"
-                    title={item.entries[0]?.summary || ""}
-                  >
-                    {item.entries[0]?.summary || "—"}
-                  </td>
-                  <td
-                    className="truncate px-3 py-3"
-                    title={
-                      debit ? `${debit.account_code} ${debit.account_name}` : ""
-                    }
-                  >
-                    {debit
-                      ? `${debit.account_code} ${debit.account_name}`
-                      : "—"}
-                  </td>
-                  <td
-                    className="truncate px-3 py-3"
-                    title={
-                      credit
-                        ? `${credit.account_code} ${credit.account_name}`
-                        : ""
-                    }
-                  >
-                    {credit
-                      ? `${credit.account_code} ${credit.account_name}`
-                      : "—"}
-                  </td>
-                  <td className="px-3 py-3">
-                    <ActionButtons
-                      onEdit={() => onEdit(item)}
-                      onDelete={() => onDelete(item)}
-                    />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-2 p-3 lg:hidden">
-        {items.map((item) => {
-          const debit = item.entries.find(
-            (entry) => entry.direction === "debit",
-          );
-          const credit = item.entries.find(
-            (entry) => entry.direction === "credit",
-          );
-          return (
-            <article
-              key={item.template.id}
-              className="border border-slate-200 p-3 dark:border-slate-800"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">
-                    {item.template.name}
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    {typeById.get(item.template.type_id)?.name || "未分类"} ·{" "}
-                    {item.entries[0]?.summary || "无摘要规则"}
-                  </p>
+            {editor.kind === 'template' && <>
+              {reference.loading && <p role="status" className="mt-3 text-xs">读取科目与辅助资料…</p>}
+              {reference.error && <p role="alert" className="mt-3 text-xs text-red-700 dark:text-red-300">{reference.error}<button type="button" className={button + ' ml-2'} onClick={() => void reference.refresh()}>重试</button></p>}
+              <ol className={'mt-4 border-y ' + border}>{rows.map((row, index) => <li key={row.key} className={'min-w-0 border-b py-3 last:border-0 ' + border}>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-semibold">分录 {index + 1}</span><div className="flex gap-1"><button type="button" className={iconButton} disabled={index === 0} title="上移分录" aria-label={'上移分录 ' + (index + 1)} onClick={() => move(index, -1)}><ArrowUp className="h-3.5 w-3.5" /></button><button type="button" className={iconButton} disabled={index === rows.length - 1} title="下移分录" aria-label={'下移分录 ' + (index + 1)} onClick={() => move(index, 1)}><ArrowDown className="h-3.5 w-3.5" /></button><button type="button" className={iconButton} disabled={rows.length <= 2} title="删除分录" aria-label={'删除分录 ' + (index + 1)} onClick={() => setRows(current => current.filter(item => item.key !== row.key))}><Trash2 className="h-3.5 w-3.5" /></button></div></div>
+                <div className="grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_4rem_6rem_minmax(0,1fr)]">
+                  <label className="col-span-2 min-w-0 text-xs sm:col-span-1">摘要<input aria-label={'分录 ' + (index + 1) + ' 摘要'} className={field} value={row.entry.summary} onChange={event => update(row.key, { summary: event.target.value })} /></label>
+                  <div className="col-span-2 min-w-0 text-xs sm:col-span-1">会计科目<VoucherAccountCombobox compact label={'分录 ' + (index + 1) + ' 会计科目'} value={row.entry.account_code} accountName={row.entry.account_name} options={accounts} onChange={code => update(row.key, { account_code: code, account_name: accounts.find(account => account.code === code)?.name || '' })} /></div>
+                  <label className="min-w-0 text-xs">方向<select aria-label={'分录 ' + (index + 1) + ' 方向'} className={field} value={row.entry.direction} onChange={event => update(row.key, { direction: event.target.value })}><option value="debit">借</option><option value="credit">贷</option></select></label>
+                  <label className="min-w-0 text-xs">金额配置<select aria-label={'分录 ' + (index + 1) + ' 金额配置'} className={field} value={row.fixed ? 'fixed' : 'pending'} onChange={event => setRows(current => current.map(item => item.key === row.key ? { ...item, fixed: event.target.value === 'fixed', entry: { ...item.entry, amount: null } } : item))}><option value="pending">待填</option><option value="fixed">固定</option></select></label>
+                  <label className="col-span-2 min-w-0 text-xs lg:col-span-1">固定金额<input aria-label={'分录 ' + (index + 1) + ' 固定金额'} disabled={!row.fixed} required={row.fixed} type="number" step="0.01" className={field + (row.entry.amount != null && row.entry.amount < 0 ? ' text-red-700 dark:text-red-300' : '')} value={row.entry.amount ?? ''} onChange={event => update(row.key, { amount: event.target.value === '' ? null : Number(event.target.value) })} /></label>
                 </div>
-                <ActionButtons
-                  onEdit={() => onEdit(item)}
-                  onDelete={() => onDelete(item)}
-                />
-              </div>
-              <div className="mt-3 grid gap-2 text-xs">
-                <Info
-                  label="借方"
-                  value={
-                    debit ? `${debit.account_code} ${debit.account_name}` : "—"
-                  }
-                />
-                <Info
-                  label="贷方"
-                  value={
-                    credit
-                      ? `${credit.account_code} ${credit.account_name}`
-                      : "—"
-                  }
-                />
-              </div>
-            </article>
-          );
-        })}
-      </div>
-      {items.length === 0 && (
-        <EmptyState message="尚未创建凭证模板。请先创建模板分类，再登记摘要和借贷科目。" />
-      )}
-    </>
-  );
-}
-function ActionButtons({
-  onEdit,
-  onDelete,
-}: {
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  return (
-    <div className="flex justify-end gap-1">
-      <button
-        type="button"
-        aria-label="编辑"
-        onClick={onEdit}
-        className="inline-flex h-7 w-7 items-center justify-center border border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-      >
-        <Pencil className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        aria-label="删除"
-        onClick={onDelete}
-        className="inline-flex h-7 w-7 items-center justify-center border border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30"
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  );
-}
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  icon: typeof FileText;
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-        <span className="text-xs">{label}</span>
-        <Icon className="h-4 w-4" />
-      </div>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Notice({ value }: { value: string }) {
-  return (
-    <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-      {value}
-    </div>
-  );
-}
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p
-        className="mt-0.5 truncate text-slate-800 dark:text-slate-100"
-        title={value}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-function Modal({
-  title,
-  description,
-  children,
-  onClose,
-  onSubmit,
-  saving,
-  submitLabel,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  saving: boolean;
-  submitLabel: string;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-0 sm:items-center sm:justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-2xl"
-      >
-        <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <h2 className="text-base font-semibold">{title}</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {description}
-          </p>
-        </header>
-        {children}
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {saving ? "正在保存" : submitLabel}
-          </button>
-        </footer>
+                <button type="button" aria-expanded={row.expanded} onClick={() => setRows(current => current.map(item => item.key === row.key ? { ...item, expanded: !item.expanded } : item))} className={'mt-2 flex min-h-8 items-center gap-1 text-xs ' + muted}>{row.expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}辅助与数量外币{row.entry.doc_number || row.entry.quantity != null || row.entry.currency_id || row.entry.auxiliary_type || row.entry.auxiliary_items?.length ? ' · 已配置' : ''}</button>
+                {row.expanded && <div className="mt-2 grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4">
+                  <label className="min-w-0 text-xs">单据号<input className={field} value={row.entry.doc_number || ''} onChange={event => update(row.key, { doc_number: event.target.value || null })} /></label>
+                  {(['quantity', 'unit_price', 'exchange_rate', 'original_amount'] as const).map(key => <label key={key} className="min-w-0 text-xs">{{ quantity: '数量', unit_price: '单价', exchange_rate: '汇率', original_amount: '原币金额' }[key]}<input aria-label={'分录 ' + (index + 1) + ' ' + { quantity: '数量', unit_price: '单价', exchange_rate: '汇率', original_amount: '原币金额' }[key]} className={field} type="number" step="any" value={row.entry[key] ?? ''} onChange={event => update(row.key, { [key]: event.target.value === '' ? null : Number(event.target.value) })} /></label>)}
+                  <label className="min-w-0 text-xs">单位<input className={field} value={row.entry.unit || ''} onChange={event => update(row.key, { unit: event.target.value || null })} /></label>
+                  <label className="min-w-0 text-xs">币种<select className={field} value={row.entry.currency_id || ''} onChange={event => update(row.key, { currency_id: event.target.value || null })}><option value="">待填 / 本位币</option>{row.entry.currency_id && !refs?.currencies.some(currency => currency.id === row.entry.currency_id) && <option value={row.entry.currency_id}>失效币种 · {row.entry.currency_id}</option>}{refs?.currencies.map(currency => <option key={currency.id} value={currency.id}>{currency.code} · {currency.name}</option>)}</select></label>
+                  {[...new Set([...(refs?.links.filter(link => link.account_code === row.entry.account_code).map(link => link.auxiliary_category_id) || []), ...(row.entry.auxiliary_items?.map(pair => pair.auxiliary_category_id) || []), row.entry.auxiliary_type].filter(Boolean))].map(categoryId => <label key={categoryId} className="min-w-0 text-xs">{refs?.categories.find(category => category.id === categoryId)?.name || categoryId}<select aria-label={'分录 ' + (index + 1) + ' 辅助 ' + categoryId} className={field} value={row.entry.auxiliary_items?.find(pair => pair.auxiliary_category_id === categoryId)?.auxiliary_item_id || (row.entry.auxiliary_type === categoryId ? row.entry.auxiliary_id : '') || ''} onChange={event => updateAux(row, categoryId, event.target.value)}><option value="">待填</option>{refs?.items.filter(item => item.category_id === categoryId && item.is_enabled === 1).map(item => <option key={item.id} value={item.id}>{item.code} · {item.name}</option>)}{(() => { const id = row.entry.auxiliary_items?.find(pair => pair.auxiliary_category_id === categoryId)?.auxiliary_item_id || (row.entry.auxiliary_type === categoryId ? row.entry.auxiliary_id : null); return id && !refs?.items.some(item => item.id === id && item.is_enabled === 1) ? <option value={id}>失效项目 · {id}</option> : null })()}</select></label>)}
+                </div>}
+              </li>)}</ol>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3"><button type="button" className={button} onClick={() => setRows(current => [...current, wrapRow(newEntry('debit'))])}><Plus className="h-4 w-4" />新增分录</button><AmountSummary entries={rows.map(row => row.entry)} /></div>
+            </>}
+          </>}
+        </fieldset>
+        {formError && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-sm text-red-700 dark:text-red-300">{formError}</p>}
+        <div className="mt-4 flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={() => setEditor(null)}>取消</button><button type="submit" className={button + ' border-blue-600 bg-blue-600 text-white'} disabled={busy || !data.ready || editor.kind === 'template' && !reference.ready}>{busy ? '保存中…' : editor.kind === 'template' ? '保存模板' : editor.kind.startsWith('delete') ? '确认删除' : '保存'}</button></div>
       </form>
-    </div>
-  );
+    </DocumentDialog>}
+  </div>
 }
-function DigestEditor({
-  value,
-  saving,
-  editing,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  value: string;
-  saving: boolean;
-  editing: boolean;
-  onChange: (value: string) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  return (
-    <Modal
-      title={editing ? "编辑常用摘要" : "新增常用摘要"}
-      description="摘要只保存文本规则，不会自动生成或审核凭证。"
-      saving={saving}
-      submitLabel={editing ? "保存修改" : "保存摘要"}
-      onClose={onClose}
-      onSubmit={onSubmit}
-    >
-      <div className="p-4">
-        <Field label="摘要内容 *">
-          <input
-            required
-            autoFocus
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            placeholder="如：收到客户货款"
-            className={modalInputClass()}
-          />
-        </Field>
-      </div>
-    </Modal>
-  );
+
+function AmountSummary({ entries, compact = false }: { entries: TemplateEntry[]; compact?: boolean }) {
+  const sum = templateAmountSummary(entries)
+  return <div className={'min-w-0 break-words text-xs ' + muted}>{sum.pending ? <span>待填 {sum.pending} 行{!compact && ' · 已定借 ' + currency(sum.debit) + ' / 贷 ' + currency(sum.credit)}</span> : compact ? <span>固定 · {sum.balanced ? '已平衡' : '未平衡'}</span> : <span>借 {currency(sum.debit)} / 贷 {currency(sum.credit)} · {sum.balanced ? '已平衡' : '未平衡'}</span>}</div>
 }
-function TypeEditor({
-  value,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  value: string;
-  saving: boolean;
-  onChange: (value: string) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  return (
-    <Modal
-      title="新增模板分类"
-      description="分类用于整理模板和控制模板选择范围；已有模板分类不支持直接删除。"
-      saving={saving}
-      submitLabel="创建分类"
-      onClose={onClose}
-      onSubmit={onSubmit}
-    >
-      <div className="p-4">
-        <Field label="分类名称 *">
-          <input
-            required
-            autoFocus
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            placeholder="如：销售、采购、费用、月末结转"
-            className={modalInputClass()}
-          />
-        </Field>
-      </div>
-    </Modal>
-  );
-}
-function TemplateEditor({
-  draft,
-  types,
-  saving,
-  editing,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  draft: TemplateDraft;
-  types: VoucherTemplateType[];
-  saving: boolean;
-  editing: boolean;
-  onChange: (
-    value: TemplateDraft | ((current: TemplateDraft) => TemplateDraft),
-  ) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const inputClass = modalInputClass();
-  return (
-    <Modal
-      title={editing ? "编辑凭证模板" : "新增凭证模板"}
-      description="当前页面维护基础借贷双分录模板；复杂多分录业务请在凭证草稿中人工补充并审核。"
-      saving={saving}
-      submitLabel={editing ? "保存修改" : "保存模板"}
-      onClose={onClose}
-      onSubmit={onSubmit}
-    >
-      <div className="grid gap-3 p-4 sm:grid-cols-2">
-        <Field label="模板名称 *">
-          <input
-            required
-            autoFocus
-            value={draft.name}
-            onChange={(event) =>
-              onChange((current) => ({ ...current, name: event.target.value }))
-            }
-            placeholder="如：销售商品收入"
-            className={inputClass}
-          />
-        </Field>
-        <Field label="模板分类 *">
-          <select
-            required
-            value={draft.typeId}
-            onChange={(event) =>
-              onChange((current) => ({
-                ...current,
-                typeId: event.target.value,
-              }))
-            }
-            className={inputClass}
-          >
-            <option value="">请选择分类</option>
-            {types.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <div className="sm:col-span-2">
-          <Field label="摘要规则">
-            <input
-              value={draft.summary}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  summary: event.target.value,
-                }))
-              }
-              placeholder="如：销售{商品}"
-              className={inputClass}
-            />
-          </Field>
-        </div>
-        <div className="sm:col-span-2">
-          <p className="mb-2 text-xs font-medium text-slate-700 dark:text-slate-200">
-            借方分录
-          </p>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="科目编码 *">
-              <input
-                required
-                value={draft.debitCode}
-                onChange={(event) =>
-                  onChange((current) => ({
-                    ...current,
-                    debitCode: event.target.value,
-                  }))
-                }
-                placeholder="1122"
-                className={inputClass}
-              />
-            </Field>
-            <Field label="科目名称 *">
-              <input
-                required
-                value={draft.debitName}
-                onChange={(event) =>
-                  onChange((current) => ({
-                    ...current,
-                    debitName: event.target.value,
-                  }))
-                }
-                placeholder="应收账款"
-                className={inputClass}
-              />
-            </Field>
-          </div>
-        </div>
-        <div className="sm:col-span-2">
-          <p className="mb-2 text-xs font-medium text-slate-700 dark:text-slate-200">
-            贷方分录
-          </p>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="科目编码 *">
-              <input
-                required
-                value={draft.creditCode}
-                onChange={(event) =>
-                  onChange((current) => ({
-                    ...current,
-                    creditCode: event.target.value,
-                  }))
-                }
-                placeholder="6001"
-                className={inputClass}
-              />
-            </Field>
-            <Field label="科目名称 *">
-              <input
-                required
-                value={draft.creditName}
-                onChange={(event) =>
-                  onChange((current) => ({
-                    ...current,
-                    creditName: event.target.value,
-                  }))
-                }
-                placeholder="主营业务收入"
-                className={inputClass}
-              />
-            </Field>
-          </div>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-      <span>{label}</span>
-      {children}
-    </label>
-  );
+
+function TemplateDocument({ entries, refs }: { entries: TemplateEntry[]; refs: any }) {
+  const known = new Set(['account_code', 'account_name', 'direction', 'amount', 'summary', 'auxiliary_type', 'auxiliary_id', 'auxiliary_items', 'doc_number', 'quantity', 'unit_price', 'unit', 'currency_id', 'exchange_rate', 'original_amount'])
+  return <div aria-label="模板完整分录" className="min-w-0"><ol className={'border-y ' + border}>{entries.map((entry, index) => <li key={index} className={'min-w-0 border-b py-3 last:border-0 ' + border}><div className="grid min-w-0 grid-cols-2 gap-3 text-xs sm:grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_7rem]"><span className={muted}>{index + 1}</span><span className="whitespace-pre-wrap break-words">{entry.summary || '—'}</span><span className="break-words">{entry.account_code} · {entry.account_name}</span><span className={'font-mono ' + (entry.amount != null && entry.amount < 0 ? 'text-red-700 dark:text-red-300' : '')}>{entry.direction === 'debit' ? '借' : '贷'} {currency(entry.amount)}</span></div><dl className={'mt-2 grid min-w-0 grid-cols-1 gap-1 text-xs sm:grid-cols-2 ' + muted}>{[['单据号', entry.doc_number], ['数量 / 单位', entry.quantity == null && !entry.unit ? null : (entry.quantity ?? '待填') + ' / ' + (entry.unit || '—')], ['单价', entry.unit_price], ['币种 / 汇率', !entry.currency_id && entry.exchange_rate == null ? null : (refs?.currencies.find(row => row.id === entry.currency_id)?.code || entry.currency_id || '待填') + ' / ' + (entry.exchange_rate ?? '待填')], ['原币金额', entry.original_amount ?? (entry.currency_id ? '待补录' : null)], ['辅助项目', briefAux(entry, refs)], ...Object.entries(entry).filter(([key]) => !known.has(key)).map(([key, value]) => [key, JSON.stringify(value)])].filter(([, value]) => value != null && value !== '').map(([label, value]) => <div key={String(label)} className="flex min-w-0 gap-2"><dt className="shrink-0">{label}</dt><dd className="min-w-0 break-all">{value}</dd></div>)}</dl></li>)}</ol><div className="mt-3"><AmountSummary entries={entries} /></div></div>
 }

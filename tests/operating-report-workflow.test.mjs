@@ -75,3 +75,34 @@ test('operating reports have dedicated routes and presentation', () => {
   assert.match(app, /\/reports\/operating-status/)
   assert.match(app, /\/reports\/operating-performance/)
 })
+
+test('status keeps every structural source row and does not turn absent or zero-base ratios into zero', () => {
+  const report = buildOperatingStatus({ ...balanceSheet, total_assets: 0, opening_total_assets: 0, items: [{ item_code: 'CUSTOM', item_name: '自定义权益项目', section: 'equity', opening_balance: -20, ending_balance: -10, children: [] }] })
+  assert.equal(report.rows[0]?.kind, '权益')
+  assert.equal(report.rows[0]?.change, 10)
+  assert.equal(report.rows[0]?.share, null)
+  assert.equal(report.metrics.currentRatio, null)
+  assert.equal(report.metrics.workingCapital, null)
+  assert.equal(report.metrics.debtRatio, null)
+  assert.equal(report.metrics.assetGrowth, null)
+})
+
+test('performance uses nonprofit expense totals, keeps custom rows and does not invent operating profit', () => {
+  const report = buildOperatingPerformance({ accounting_system: 'non_profit', current_period_total: -20, year_to_date_total: 50, items: [
+    { item_code: 'R', item_name: '一、收入合计', current_amount: 100, year_to_date: 500 },
+    { item_code: 'E', item_name: '二、费用合计', current_amount: 120, year_to_date: 450 },
+    { item_code: 'CUSTOM', item_name: '公益项目专项支出', current_amount: -5, year_to_date: 5 },
+  ] })
+  assert.equal(report.metrics.cost, 120)
+  assert.equal(report.metrics.grossProfit, -20)
+  assert.equal(report.metrics.operatingProfit, null)
+  assert.equal(report.rows.length, 3)
+  assert.equal(report.rows[2].share, -5)
+  assert.equal(buildOperatingPerformance({ ...incomeStatement, items: [] }).metrics.revenue, null)
+})
+
+test('operating reports reject malformed amounts and duplicate project identities', () => {
+  assert.throws(() => buildOperatingStatus({ ...balanceSheet, total_assets: null }), /金额/)
+  assert.throws(() => buildOperatingPerformance({ ...incomeStatement, items: [{ ...incomeStatement.items[0], current_amount: NaN }] }), /金额/)
+  assert.throws(() => buildOperatingStatus({ ...balanceSheet, items: [balanceSheet.items[0], balanceSheet.items[0]] }), /重复/)
+})

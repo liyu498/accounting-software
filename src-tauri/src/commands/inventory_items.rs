@@ -19,9 +19,10 @@ fn valuation_method(value: Option<&String>) -> Result<&str, String> {
 }
 
 async fn inventory_category_for_item(
-    db: &Database,
+    connection: &mut sqlx::SqliteConnection,
     company_id: &str,
     category_id: Option<&String>,
+    previous_id: Option<&str>,
 ) -> Result<Option<(String, String, String)>, String> {
     let Some(category_id) = optional_text(category_id) else {
         return Ok(None);
@@ -31,20 +32,21 @@ async fn inventory_category_for_item(
     )
     .bind(category_id)
     .bind(company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(connection)
     .await
     .map_err(|error| format!("查询存货分类失败: {error}"))?
     .ok_or_else(|| "未找到当前账套的存货分类".to_string())?;
-    if category.3 != "启用" {
+    if category.3 != "启用" && previous_id != Some(category_id) {
         return Err("停用的存货分类不能用于存货档案".into());
     }
     Ok(Some((category.0, category.1, category.2)))
 }
 
 async fn inventory_unit_for_item(
-    db: &Database,
+    connection: &mut sqlx::SqliteConnection,
     company_id: &str,
     unit_id: &str,
+    previous_id: Option<&str>,
 ) -> Result<String, String> {
     let unit_id = unit_id.trim();
     if unit_id.is_empty() {
@@ -55,17 +57,20 @@ async fn inventory_unit_for_item(
     )
     .bind(unit_id)
     .bind(company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(connection)
     .await
     .map_err(|error| format!("查询计量单位失败: {error}"))?
     .ok_or_else(|| "未找到当前账套的计量单位".to_string())?;
-    if unit.1 != "启用" {
+    if unit.1 != "启用" && previous_id != Some(unit_id) {
         return Err("停用的计量单位不能用于存货档案".into());
     }
     Ok(unit.0)
 }
 
-async fn inventory_item_has_business(db: &Database, item_id: &str) -> Result<bool, String> {
+async fn inventory_item_has_business(
+    connection: &mut sqlx::SqliteConnection,
+    item_id: &str,
+) -> Result<bool, String> {
     sqlx::query_scalar(
         r#"SELECT EXISTS(
             SELECT 1 FROM inventory_movements WHERE inventory_item_id = ?
@@ -78,19 +83,24 @@ async fn inventory_item_has_business(db: &Database, item_id: &str) -> Result<boo
     .bind(item_id)
     .bind(item_id)
     .bind(item_id)
-    .fetch_one(db.pool())
+    .fetch_one(connection)
     .await
     .map_err(|error| format!("检查存货历史业务失败: {error}"))
+}
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct InventoryItemView {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    item: InventoryItem,
+    unit_locked: bool,
 }
 #[tauri::command]
 pub async fn get_inventory_items(
     company_id: String,
     db: State<'_, Database>,
-) -> Result<Vec<InventoryItem>, String> {
-    let query = format!(
-        "SELECT {INVENTORY_ITEM_COLUMNS} FROM inventory_items WHERE company_id = ? ORDER BY item_code"
-    );
-    sqlx::query_as(&query)
+) -> Result<Vec<InventoryItemView>, String> {
+    let query = "SELECT i.*, (EXISTS(SELECT 1 FROM inventory_movements m WHERE m.inventory_item_id=i.id) OR EXISTS(SELECT 1 FROM inventory_opening_balances o WHERE o.inventory_item_id=i.id) OR EXISTS(SELECT 1 FROM inventory_stocktake_lines s WHERE s.inventory_item_id=i.id)) AS unit_locked FROM inventory_items i WHERE i.company_id=? ORDER BY i.item_code";
+    sqlx::query_as(query)
         .bind(company_id)
         .fetch_all(db.pool())
         .await
@@ -113,16 +123,25 @@ pub(crate) async fn create_inventory_item_record(
         || input
             .tax_rate
             .is_some_and(|rate| !(0.0..=1.0).contains(&rate))
-        || input.safety_stock.is_some_and(|value| value < 0.0)
+        || input
+            .safety_stock
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
     {
         return Err(
             "存货编码和名称不能为空，税率应在 0% 至 100% 之间，安全库存不得为负数".to_string(),
         );
     }
-    let unit_name = inventory_unit_for_item(db, &input.company_id, &input.unit_id).await?;
+    let mut transaction = db.pool().begin().await.map_err(|e| e.to_string())?;
+    let unit_name =
+        inventory_unit_for_item(&mut transaction, &input.company_id, &input.unit_id, None).await?;
     let valuation_method = valuation_method(input.valuation_method.as_ref())?;
-    let category =
-        inventory_category_for_item(db, &input.company_id, input.category_id.as_ref()).await?;
+    let category = inventory_category_for_item(
+        &mut transaction,
+        &input.company_id,
+        input.category_id.as_ref(),
+        None,
+    )
+    .await?;
     let category_name = category.as_ref().map(|value| value.0.as_str());
     let inventory_subject = input
         .inventory_subject
@@ -153,16 +172,18 @@ pub(crate) async fn create_inventory_item_record(
         .bind(inventory_subject)
         .bind(cost_subject)
         .bind(input.safety_stock.unwrap_or(0.0))
-        .execute(db.pool()).await.map_err(|error| format!("新增存货失败: {error}"))?;
+        .execute(&mut *transaction).await.map_err(|error| format!("新增存货失败: {error}"))?;
     let query = format!(
         "SELECT {INVENTORY_ITEM_COLUMNS} FROM inventory_items WHERE id = ? AND company_id = ?"
     );
-    sqlx::query_as(&query)
+    let record = sqlx::query_as(&query)
         .bind(id)
         .bind(&input.company_id)
-        .fetch_one(db.pool())
+        .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| format!("查询新增存货失败: {error}"))
+        .map_err(|error| format!("查询新增存货失败: {error}"))?;
+    transaction.commit().await.map_err(|e| e.to_string())?;
+    Ok(record)
 }
 #[tauri::command]
 pub async fn update_inventory_item(
@@ -182,31 +203,44 @@ pub(crate) async fn update_inventory_item_record(
         || input
             .tax_rate
             .is_some_and(|rate| !(0.0..=1.0).contains(&rate))
-        || input.safety_stock.is_some_and(|value| value < 0.0)
+        || input
+            .safety_stock
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
     {
         return Err(
             "存货编码和名称不能为空，税率应在 0% 至 100% 之间，安全库存不得为负数".to_string(),
         );
     }
-    let unit_name = inventory_unit_for_item(db, &input.company_id, &input.unit_id).await?;
-    let current_unit_id = sqlx::query_as::<_, (Option<String>,)>(
-        "SELECT unit_id FROM inventory_items WHERE id = ? AND company_id = ?",
+    let mut transaction = db.pool().begin().await.map_err(|e| e.to_string())?;
+    let current = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT unit_id, category_id FROM inventory_items WHERE id = ? AND company_id = ?",
     )
     .bind(&input.id)
     .bind(&input.company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| format!("查询存货档案失败: {error}"))?
-    .ok_or_else(|| "未找到当前账套存货档案".to_string())?
-    .0;
-    if current_unit_id.as_deref() != Some(input.unit_id.trim())
-        && inventory_item_has_business(db, &input.id).await?
+    .ok_or_else(|| "未找到当前账套存货档案".to_string())?;
+    let unit_name = inventory_unit_for_item(
+        &mut transaction,
+        &input.company_id,
+        &input.unit_id,
+        current.0.as_deref(),
+    )
+    .await?;
+    if current.0.as_deref() != Some(input.unit_id.trim())
+        && inventory_item_has_business(&mut transaction, &input.id).await?
     {
         return Err("已有库存业务的存货不能更换计量单位".into());
     }
     let valuation_method = valuation_method(input.valuation_method.as_ref())?;
-    let category =
-        inventory_category_for_item(db, &input.company_id, input.category_id.as_ref()).await?;
+    let category = inventory_category_for_item(
+        &mut transaction,
+        &input.company_id,
+        input.category_id.as_ref(),
+        current.1.as_deref(),
+    )
+    .await?;
     let category_name = category.as_ref().map(|value| value.0.as_str());
     let inventory_subject = input
         .inventory_subject
@@ -234,18 +268,20 @@ pub(crate) async fn update_inventory_item_record(
         .bind(inventory_subject)
         .bind(cost_subject)
         .bind(input.safety_stock.unwrap_or(0.0))
-        .bind(&input.id).bind(&input.company_id).execute(db.pool()).await.map_err(|e|format!("更新存货失败: {e}"))?;
+        .bind(&input.id).bind(&input.company_id).execute(&mut *transaction).await.map_err(|e|format!("更新存货失败: {e}"))?;
     if affected.rows_affected() == 0 {
         return Err("未找到当前账套存货档案".into());
     }
     let query =
         format!("SELECT {INVENTORY_ITEM_COLUMNS} FROM inventory_items WHERE id=? AND company_id=?");
-    sqlx::query_as(&query)
+    let record = sqlx::query_as(&query)
         .bind(&input.id)
         .bind(&input.company_id)
-        .fetch_one(db.pool())
+        .fetch_one(&mut *transaction)
         .await
-        .map_err(|e| format!("查询更新存货失败: {e}"))
+        .map_err(|e| format!("查询更新存货失败: {e}"))?;
+    transaction.commit().await.map_err(|e| e.to_string())?;
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -270,6 +306,37 @@ mod tests {
             cost_subject: Some("主营业务成本".into()),
             safety_stock: Some(0.0),
         }
+    }
+
+    #[tokio::test]
+    async fn item_nonfinite_input_and_failed_readback_never_damage_master_data() {
+        let path = std::env::temp_dir().join(format!("inventory-item-ui-{}", uuid::Uuid::new_v4()));
+        let db = Database::new(path.clone()).await.unwrap();
+        sqlx::query("INSERT INTO companies(id,code,name) VALUES('company-1','C','库存测试')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO measurement_units(id,company_id,unit_name) VALUES('u','company-1','件')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO inventory_items(id,company_id,item_code,item_name,unit,unit_id) VALUES('i','company-1','ITEM001','原商品','件','u')").execute(db.pool()).await.unwrap();
+        let mut bad = item_update("i", "u");
+        bad.safety_stock = Some(f64::INFINITY);
+        assert!(update_inventory_item_record(bad, &db).await.is_err());
+        sqlx::query("CREATE TRIGGER fail_item_readback AFTER UPDATE ON inventory_items BEGIN DELETE FROM inventory_items WHERE id=NEW.id; END").execute(db.pool()).await.unwrap();
+        assert!(update_inventory_item_record(item_update("i", "u"), &db)
+            .await
+            .is_err());
+        let name: String = sqlx::query_scalar("SELECT item_name FROM inventory_items WHERE id='i'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(name, "原商品");
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "item readback");
     }
 
     #[tokio::test]
@@ -318,6 +385,18 @@ mod tests {
         .expect("create inventory item with structured unit");
         assert_eq!(item.unit_id.as_deref(), Some("unit-piece"));
         assert_eq!(item.unit, "个");
+        {
+            use tauri::Manager;
+            let app = tauri::test::mock_app();
+            app.manage(db.clone());
+            let rows = serde_json::to_value(
+                get_inventory_items("company-1".into(), app.state::<Database>())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(rows[0].get("unit_locked"), Some(&serde_json::json!(false)));
+        }
 
         let item = update_inventory_item_record(item_update(&item.id, "unit-box"), &db)
             .await
@@ -337,6 +416,18 @@ mod tests {
         .execute(db.pool())
         .await
         .expect("insert inventory business");
+        {
+            use tauri::Manager;
+            let app = tauri::test::mock_app();
+            app.manage(db.clone());
+            let rows = serde_json::to_value(
+                get_inventory_items("company-1".into(), app.state::<Database>())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(rows[0].get("unit_locked"), Some(&serde_json::json!(true)));
+        }
 
         let change_error = update_inventory_item_record(item_update(&item.id, "unit-piece"), &db)
             .await

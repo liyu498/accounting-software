@@ -324,7 +324,7 @@ struct InventoryBomHeader {
 async fn get_inventory_bom_lines(
     bom_id: &str,
     company_id: &str,
-    db: &Database,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<Vec<InventoryBomLine>, String> {
     sqlx::query_as(
         r#"SELECT line.id, line.bom_id, line.company_id, line.component_item_id,
@@ -342,16 +342,16 @@ async fn get_inventory_bom_lines(
     )
     .bind(bom_id)
     .bind(company_id)
-    .fetch_all(db.pool())
+    .fetch_all(connection)
     .await
     .map_err(|error| format!("查询物料清单组件失败: {error}"))
 }
 
 async fn inventory_bom_from_header(
     header: InventoryBomHeader,
-    db: &Database,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<InventoryBom, String> {
-    let lines = get_inventory_bom_lines(&header.id, &header.company_id, db).await?;
+    let lines = get_inventory_bom_lines(&header.id, &header.company_id, connection).await?;
     Ok(InventoryBom {
         id: header.id,
         company_id: header.company_id,
@@ -378,7 +378,7 @@ async fn inventory_bom_from_header(
 async fn get_inventory_bom_record(
     id: &str,
     company_id: &str,
-    db: &Database,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<InventoryBom, String> {
     let header = sqlx::query_as::<_, InventoryBomHeader>(
         r#"SELECT bom.id, bom.company_id, bom.bom_code, bom.bom_name, bom.version,
@@ -395,17 +395,22 @@ async fn get_inventory_bom_record(
     )
     .bind(id)
     .bind(company_id)
-    .fetch_optional(db.pool())
+    .fetch_optional(&mut *connection)
     .await
     .map_err(|error| format!("查询物料清单失败: {error}"))?
     .ok_or_else(|| "未找到当前账套的物料清单".to_string())?;
-    inventory_bom_from_header(header, db).await
+    inventory_bom_from_header(header, connection).await
 }
 
 async fn get_inventory_bom_records(
     company_id: &str,
     db: &Database,
 ) -> Result<Vec<InventoryBom>, String> {
+    let mut connection = db
+        .pool()
+        .acquire()
+        .await
+        .map_err(|error| error.to_string())?;
     let headers = sqlx::query_as::<_, InventoryBomHeader>(
         r#"SELECT bom.id, bom.company_id, bom.bom_code, bom.bom_name, bom.version,
                   bom.parent_item_id, item.item_code AS parent_item_code,
@@ -421,12 +426,12 @@ async fn get_inventory_bom_records(
            ORDER BY bom.bom_code, bom.version, bom.created_at"#,
     )
     .bind(company_id)
-    .fetch_all(db.pool())
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| format!("查询物料清单失败: {error}"))?;
     let mut records = Vec::with_capacity(headers.len());
     for header in headers {
-        records.push(inventory_bom_from_header(header, db).await?);
+        records.push(inventory_bom_from_header(header, &mut connection).await?);
     }
     Ok(records)
 }
@@ -671,11 +676,12 @@ async fn create_inventory_bom_record(
         .execute(&mut *transaction)
         .await
         .map_err(|error| format!("写入物料清单审计日志失败: {error}"))?;
+    let record = get_inventory_bom_record(&id, &input.company_id, &mut transaction).await?;
     transaction
         .commit()
         .await
         .map_err(|error| error.to_string())?;
-    get_inventory_bom_record(&id, &input.company_id, db).await
+    Ok(record)
 }
 
 #[tauri::command]
@@ -756,11 +762,12 @@ async fn update_inventory_bom_record(
         .execute(&mut *transaction)
         .await
         .map_err(|error| format!("写入物料清单审计日志失败: {error}"))?;
+    let record = get_inventory_bom_record(&input.id, &input.company_id, &mut transaction).await?;
     transaction
         .commit()
         .await
         .map_err(|error| error.to_string())?;
-    get_inventory_bom_record(&input.id, &input.company_id, db).await
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -778,6 +785,95 @@ mod tests {
                 .expect("system time")
                 .as_nanos()
         ))
+    }
+
+    #[tokio::test]
+    async fn bom_failed_readback_rolls_back_header_lines_and_audit() {
+        let path = test_data_dir();
+        let db = Database::new(path.clone()).await.unwrap();
+        sqlx::query("INSERT INTO companies(id,code,name) VALUES('c','C','BOM测试'),('foreign','F','其他账套')").execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO inventory_items(id,company_id,item_code,item_name,unit) VALUES('p','c','P','成品','件'),('part','c','PART','组件','件')").execute(db.pool()).await.unwrap();
+        let input = || CreateInventoryBomInput {
+            company_id: "c".into(),
+            bom_code: "BOM".into(),
+            bom_name: "原结构".into(),
+            version: "V1".into(),
+            parent_item_id: "p".into(),
+            effective_date: "2026-01-01".into(),
+            expiration_date: None,
+            status: None,
+            note: None,
+            lines: vec![InventoryBomLineInput {
+                component_item_id: "part".into(),
+                quantity: 2.,
+                loss_rate: 0.,
+                sort_order: 1,
+                note: None,
+            }],
+        };
+        sqlx::query("CREATE TRIGGER fail_bom_create_readback AFTER INSERT ON inventory_boms BEGIN UPDATE inventory_items SET company_id='foreign' WHERE id=NEW.parent_item_id; END").execute(db.pool()).await.unwrap();
+        assert!(create_inventory_bom_record(input(), "tester", &db)
+            .await
+            .is_err());
+        let company: String =
+            sqlx::query_scalar("SELECT company_id FROM inventory_items WHERE id='p'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(company, "c");
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inventory_boms")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operation_audit_logs")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("DROP TRIGGER fail_bom_create_readback")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let old = create_inventory_bom_record(input(), "tester", &db)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER fail_bom_update_readback AFTER UPDATE ON inventory_boms BEGIN UPDATE inventory_items SET company_id='foreign' WHERE id=NEW.parent_item_id; END").execute(db.pool()).await.unwrap();
+        assert!(update_inventory_bom_record(
+            UpdateInventoryBomInput {
+                id: old.id.clone(),
+                company_id: "c".into(),
+                bom_code: "BOM".into(),
+                bom_name: "新结构".into(),
+                version: "V2".into(),
+                parent_item_id: "p".into(),
+                effective_date: "2026-01-01".into(),
+                expiration_date: None,
+                status: "启用".into(),
+                note: None,
+                lines: vec![InventoryBomLineInput {
+                    component_item_id: "part".into(),
+                    quantity: 9.,
+                    loss_rate: 0.,
+                    sort_order: 1,
+                    note: None
+                }]
+            },
+            "tester",
+            &db
+        )
+        .await
+        .is_err());
+        let record = get_inventory_bom_records("c", &db).await.unwrap();
+        assert_eq!(record[0].bom_name, "原结构");
+        assert_eq!(record[0].lines[0].quantity, 2.);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM operation_audit_logs")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        db.pool().close().await;
+        crate::test_support::remove_test_data_dir(&path, "BOM rollback");
     }
 
     #[tokio::test]

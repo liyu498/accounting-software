@@ -3,7 +3,7 @@
 This repository is a desktop accounting application built with Tauri 2, React,
 TypeScript, Rust, SQLite, Zustand, Tailwind CSS, and Playwright smoke tests.
 
-Use this file as the persistent project context for Claude Code sessions.
+Use this file alongside [AGENTS.md](AGENTS.md), [docs/design-system.md](docs/design-system.md), and [PRODUCT.md](PRODUCT.md) as the shared project context. All UI/UX rules, navigation limits, color tokens, and anti-regression redlines live in `AGENTS.md` and `docs/design-system.md`; feature design tickets live under `docs/handoff/` (see [docs/handoff/TEMPLATE.md](docs/handoff/TEMPLATE.md)).
 
 ## Project Shape
 
@@ -65,50 +65,47 @@ Use this file as the persistent project context for Claude Code sessions.
 
 Run the smallest useful verification set for the change.
 
-Frontend type/build check:
+Frontend type/build check and contract/design-system guard tests:
 
-```powershell
+```sh
 npm run build
+npm test
 ```
 
 Tauri/Rust check:
 
-```powershell
+```sh
 cd src-tauri
 cargo check
 ```
 
 Browser development preview:
 
-```powershell
+```sh
 npm run dev
 ```
 
 Desktop development app:
 
-```powershell
+```sh
 npm run tauri -- dev
 ```
 
 Use the maintained route audits for browser smoke coverage. The content audit
 waits for lazy route content and rejects blank, duplicated, or runtime-error
-pages; the visual audit checks every route in desktop/mobile and light/dark
-modes:
+pages; the visual and accessibility audits check every route in desktop/mobile
+and light/dark modes:
 
-```powershell
+```sh
 npm run verify:route-content
 npm run verify:routes
+npm run verify:accessibility
 ```
 
 ## SQLite Recovery Note
 
 If schema or seed data changes appear not to apply, check whether the desktop app
-or leftover `cargo`/`node` processes are holding the database open. The app data
-database has previously lived at:
-
-```text
-C:\Users\liyu498\AppData\Roaming\com.accounting.agent\accounting.db
-```
+or leftover `cargo`/`node` processes are holding the database open (`com.accounting.agent` app data directory on macOS `~/Library/Application Support/` or Windows `%APPDATA%`).
 
 Stop the app and related dev processes before rebuilding or removing that
 database.

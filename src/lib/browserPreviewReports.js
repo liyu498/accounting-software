@@ -80,16 +80,16 @@ export function buildBrowserPreviewBalanceSheet(vouchers = [], periodId = '') {
   const items = trial.items
     .filter((item) => item.closing_debit > 0 || item.closing_credit > 0)
     .map((item) => {
-      const liability = item.account_code.startsWith('2')
-      const debitBalance = item.closing_debit > 0
+      const section = item.account_type === 'asset' ? 'asset' : item.account_type === 'liability' ? 'liability' : 'equity'
+      const netDebit = item.closing_debit - item.closing_credit
       return {
         item_code: item.account_code,
         item_name: item.account_name,
         item_level: 1,
         is_total: 0,
         opening_balance: 0,
-        ending_balance: debitBalance ? item.closing_debit : item.closing_credit,
-        section: debitBalance ? 'asset' : liability ? 'liability' : 'equity',
+        ending_balance: section === 'asset' ? netDebit : -netDebit,
+        section,
         children: [],
       }
     })

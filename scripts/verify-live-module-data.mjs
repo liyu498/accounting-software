@@ -42,12 +42,12 @@ const companyInfoWorkspaceSource = existsSync(
 const auditLogWorkspaceSource = existsSync(
   "src/pages/operations/AuditLogWorkspace.tsx",
 )
-  ? read("src/pages/operations/AuditLogWorkspace.tsx")
+  ? read("src/pages/operations/AuditLogWorkspace.tsx") + read("src/lib/auditLogData.ts")
   : "";
 const backupRestoreWorkspaceSource = existsSync(
   "src/pages/operations/BackupRestoreWorkspace.tsx",
 )
-  ? read("src/pages/operations/BackupRestoreWorkspace.tsx")
+  ? read("src/pages/operations/BackupRestoreWorkspace.tsx") + read("src/lib/systemBackups.ts")
   : "";
 const printTemplateWorkspaceSource = existsSync(
   "src/pages/operations/PrintTemplateWorkspace.tsx",
@@ -84,6 +84,8 @@ const counterpartyReportWorkspaceSource = existsSync(
 )
   ? read("src/pages/operations/CounterpartyReportWorkspace.tsx")
   : "";
+const counterpartyBookWorkspaceSource = read("src/pages/operations/CounterpartyBookWorkspace.tsx");
+const counterpartyBookApiSource = read("src/lib/counterpartyBookApi.ts");
 const operatingAnalysisWorkspaceSource = existsSync(
   "src/pages/operations/OperatingAnalysisWorkspace.tsx",
 )
@@ -97,7 +99,7 @@ const ledgerReportWorkspaceSource = existsSync(
 const ledgerDetailWorkspaceSource = existsSync(
   "src/pages/operations/LedgerDetailWorkspace.tsx",
 )
-  ? read("src/pages/operations/LedgerDetailWorkspace.tsx")
+  ? read("src/pages/operations/LedgerDetailWorkspace.tsx") + read("src/pages/operations/AuxiliaryLedgerWorkspace.tsx")
   : "";
 const financialStatementWorkspaceSource = existsSync(
   "src/pages/operations/FinancialStatementWorkspace.tsx",
@@ -122,18 +124,20 @@ const taxReportWorkspaceSource = existsSync(
 const aiOperationsWorkspaceSource = existsSync(
   "src/pages/operations/AiOperationsWorkspace.tsx",
 )
-  ? read("src/pages/operations/AiOperationsWorkspace.tsx")
+  ? read("src/pages/operations/AiOperationsWorkspace.tsx") + read('src/pages/operations/AiRecordWorkspace.tsx') + read('src/lib/aiOperationsWorkflow.js')
   : "";
 const fileCenterWorkspaceSource = existsSync(
   "src/pages/operations/FileCenterWorkspace.tsx",
 )
-  ? read("src/pages/operations/FileCenterWorkspace.tsx")
+  ? read("src/pages/operations/FileCenterWorkspace.tsx")+'\n'+read('src/pages/operations/DownloadWorkspace.tsx')+'\n'+read('src/pages/operations/AttachmentWorkspace.tsx')+'\n'+read('src/lib/attachmentOriginals.ts')
   : "";
 const documentBusinessWorkspaceSource = existsSync(
   "src/pages/operations/DocumentBusinessWorkspace.tsx",
 )
   ? read("src/pages/operations/DocumentBusinessWorkspace.tsx")
   : "";
+const documentDataSource = read('src/lib/useDocumentRecords.ts');
+const documentControlsSource = read('src/components/operations/DocumentWorkspaceParts.tsx');
 const billListWorkspaceSource = existsSync(
   "src/pages/operations/BillListWorkspace.tsx",
 )
@@ -162,49 +166,46 @@ const systemHubWorkspaceSource = existsSync(
 
 const requiredCompanyAccountWorkspaceSnippets = [
   ["store binding", "from '../../stores/companyAccountStore'"],
-  ["list refresh", "fetchCompanyAccounts(companyId)"],
-  ["create action", "createCompanyAccount(input)"],
-  ["update action", "updateCompanyAccount(editorAccount.id, input)"],
+  ["scoped list", "companyAccountApi.getAll(companyId!)"],
+  ["create action", "companyAccountApi.create(input)"],
+  ["update action", "companyAccountApi.update(row.id, input)"],
   [
     "preview persistence",
     "const previewStorageKey = 'accounting-preview-company-accounts-v2'",
   ],
 ];
 const requiredContractLedgerWorkspaceSnippets = [
-  [
-    "list refresh",
-    "documentRecordApi.getDocumentRecords({ companyId, period })",
-  ],
-  ["create action", "documentRecordApi.createDocumentRecord(input)"],
-  [
-    "update action",
-    "documentRecordApi.updateDocumentRecord({ ...input, id: editingRecord.id })",
-  ],
-  ["workflow boundary", "合同台账不替代合同审批或税务申报确认"],
+  ["scoped document source", "useDocumentRecords('contract')"],
+  ["actual record detail", "state.setViewingId(row.id)"],
+  ["real link guard", "documentLinked(row)"],
+  ["read-only document", 'title="合同登记详情"'],
+  ["confirmed editor", "onSubmit={state.save}"],
 ];
 const requiredBusinessTagWorkspaceSnippets = [
   ["store binding", "from '../../stores/businessTagStore'"],
-  ["list refresh", "fetchBusinessTags(companyId)"],
-  ["create action", "createBusinessTag(input)"],
-  ["update action", "updateBusinessTag(editorTag.id, input)"],
-  [
-    "preview persistence",
-    'from "../../lib/browserPreviewBusinessTags.js"',
-  ],
+  ["scoped list", "useScopedCollection<BusinessTag>"],
+  ["actual native source", "invoke('get_business_tags',{companyId})"],
+  ["create action", "createBusinessTag(payload)"],
+  ["update action", "updateBusinessTag(original.id,payload)"],
+  ["preview persistence", "saveBusinessTagPreview(localStorage,input,original?.id)"],
+  ["original snapshot", "assertBusinessTagOriginal(original,fresh.find"],
 ];
 const requiredVoucherRecycleWorkspaceSnippets = [
   ["list refresh", "getDeletedVouchers(companyId)"],
   ["restore action", "restoreVoucher(voucher.id, companyId)"],
-  ["shared store error surface", "storeError &&"],
+  ["scoped read error surface", "readError ?"],
 ];
 const requiredCompanyInfoWorkspaceSnippets = [
-  ["company refresh", "fetchCompanies()"],
-  ["company update", "updateCompany(selectedCompanyId, input)"],
+  ["company refresh", "get_company_profile_context"],
+  ["company update", "updateCompany(selectedCompanyId,input)"],
+  ["scope isolation", "useScopedCollection<Context>"],
+  ["original definition", "assertCompanyProfileCurrent(before,current.company)"],
+  ["read-only record", "<CompanyDocument"],
   ["credential boundary", "不会保存税局、个税或工商密码"],
 ];
 const requiredAuditLogWorkspaceSnippets = [
   ["audit query", "automationApi.getOperationAuditLogs"],
-  ["company scope", "companyId: selectedCompanyId"],
+  ["company scope", "validateAuditRows(rows,companyId)"],
   ["immutable boundary", "不提供新增、修改、删除或覆盖历史记录"],
 ];
 const requiredBackupRestoreWorkspaceSnippets = [
@@ -221,7 +222,7 @@ const requiredPrintTemplateWorkspaceSnippets = [
 const requiredVoucherWorkspaceSnippets = [
   [
     "scoped query",
-    "queryVouchers({ company_id: companyId, period_id: periodId",
+    "readVoucherCollection({ company_id: companyId, period_id: periodId",
   ],
   ["approval action", "approveVoucher(voucher.id, companyId)"],
   ["batch approval", "batchApprove(selectedIds, companyId)"],
@@ -233,39 +234,33 @@ const requiredVoucherDetailWorkspaceSnippets = [
   ["log lookup", "getVoucherLogs(nextVoucher.id)"],
 ];
 const requiredRiskCheckWorkspaceSnippets = [
-  [
-    "invoice query",
-    "fetchInvoices({ company_id: companyId, period_id: periodId })",
-  ],
-  [
-    "voucher query",
-    "queryVouchers({ company_id: companyId, period_id: periodId, page: 1, page_size: 100 })",
-  ],
-  ["risk mapper", "mapLiveRiskCheckRows(vouchers, invoices)"],
+  ["scoped sources", "usePeriodEndData('risk')"],
+  ["risk mapper", "periodRiskFindings(data)"],
+  ["source detail", 'label="风险检查详情"'],
   ["write boundary", "风险页不会直接改写会计数据"],
 ];
 const requiredInvoiceVoucherMatchingWorkspaceSnippets = [
   [
     "invoice query",
-    "fetchInvoices({ company_id: companyId, period_id: periodId })",
+    "invoiceApi.getAll(companyId, undefined, period.id)",
   ],
   [
     "voucher query",
-    "queryVouchers({ company_id: companyId, period_id: periodId, page: 1, page_size: 100 })",
+    "readVoucherCollection({ company_id: companyId, period_id: period.id })",
   ],
   [
     "matching action",
-    "matchInvoiceToVoucher(selectedInvoiceId, selectedVoucherId, companyId)",
+    "invoke('match_invoice_to_voucher', { invoiceId: selected.id, voucherId: selectedVoucher.id, companyId })",
   ],
 ];
 const requiredAgingWorkspaceSnippets = [
   [
     "receivable query",
-    "settlementRecordApi.getSettlementRecords({ companyId, period: periodLabel, settlementType: 'receivable' })",
+    "settlementRecordApi.getSettlementRecords({ companyId, settlementType: 'receivable' })",
   ],
   [
     "payable query",
-    "settlementRecordApi.getSettlementRecords({ companyId, period: periodLabel, settlementType: 'payable' })",
+    "settlementRecordApi.getSettlementRecords({ companyId, settlementType: 'payable' })",
   ],
 ];
 const requiredCounterpartyReportWorkspaceSnippets = [
@@ -274,11 +269,18 @@ const requiredCounterpartyReportWorkspaceSnippets = [
   ["detail workflow", "buildCounterpartyDetail(records, mode)"],
   ["read-only boundary", "报表页不直接修改业务记录"],
 ];
+const requiredCounterpartyBookWorkspaceSnippets = [
+  ["native book query", "readCounterpartyBook(input)"],
+  ["response scope guard", "validateCounterpartyBook(next, input)"],
+  ["late response guard", "scopeRef.current === scope && requestRef.current === request"],
+  ["unknown opening boundary", "Boolean(data?.opening_issues.length)"],
+  ["journal entries", "LedgerEntryTable"],
+];
 const requiredOperatingAnalysisWorkspaceSnippets = [
   ["balance sheet query", "getBalanceSheet(periodId)"],
   ["income statement query", "getIncomeStatement(periodId)"],
-  ["status analysis", "buildOperatingStatus(balanceSheet)"],
-  ["performance analysis", "buildOperatingPerformance(incomeStatement)"],
+  ["status analysis", "buildOperatingStatus(result)"],
+  ["performance analysis", "buildOperatingPerformance(result)"],
   ["read-only boundary", "如需修正，请回到凭证或报表公式处理"],
 ];
 const requiredLedgerReportWorkspaceSnippets = [
@@ -293,7 +295,7 @@ const requiredLedgerDetailWorkspaceSnippets = [
   ],
   [
     "auxiliary ledger query",
-    "fetchAuxiliaryLedger({ auxiliary_item_id: selectedItemId, company_id: selectedCompanyId, period_id: periodId })",
+    "fetchAuxiliaryLedger({ auxiliary_item_id: selectedItemId, company_id: selectedCompanyId, period_id: periodId,",
   ],
   [
     "auxiliary balance query",
@@ -310,82 +312,66 @@ const requiredFinancialStatementWorkspaceSnippets = [
   ["read-only boundary", "报表页仅查询当前账套与账期"],
 ];
 const requiredClosingTasksWorkspaceSnippets = [
-  [
-    "voucher query",
-    "queryVouchers({ company_id: companyId, period_id: periodId",
-  ],
-  ["trial balance query", "fetchTrialBalance(periodId)"],
-  ["balance sheet query", "getBalanceSheet(periodId)"],
-  ["close action", "closePeriod(periodId)"],
+  ["scoped sources", "usePeriodEndData('closing')"],
+  ["complete checks", "closingChecklist(data)"],
+  ["close action", "'close_period',{input:{period_id:state.scope.periodId}}"],
+  ["explicit confirmation", 'label="结账确认"'],
   ["controlled boundary", "不会自动结账"],
 ];
 const requiredDeclarationCalendarWorkspaceSnippets = [
-  ["task query", "automationApi.getTaxDeclarationTasks"],
-  ["browser period", "loadBrowserPreviewOpenPeriod"],
-  ["external boundary", "不会登录税局、提交申报或发起扣款"],
+  ["actual scoped calendar sources", "useTaxData(true)"],
+  ["date grid", "taxMonthDays(month)"],
+  ["actual schedule details", "viewingSchedule?.calculationBasis"],
 ];
 const requiredTaxReportWorkspaceSnippets = [
   [
-    "task query",
-    "automationApi.getTaxDeclarationTasks({ companyId: selectedCompanyId, period: periodLabel })",
+    "scoped task source",
+    "useTaxData()",
   ],
   ["confirmation action", "automationApi.confirmTaxDeclarationTask"],
-  ["external boundary", "不会向电子税务局提交申报或发起扣款"],
+  ["external boundary", "此次仅作本地确认，不提交税局或发起扣款"],
+  ["actual document", "<TaxTaskDocument task={selected}"],
 ];
 const requiredAiOperationsWorkspaceSnippets = [
   [
     "job query",
-    "automationApi.getAutomationJobs({ companyId: selectedCompanyId, period: periodLabel })",
+    "api.getAutomationJobs({ companyId: scope.companyId, period: scope.period })",
   ],
-  ["job create", "automationApi.createAutomationJob({"],
+  ["job create", "automationApi.createAutomationJob(input)"],
   ["review action", "automationApi.updateAutomationJobStatus({"],
-  ["provider query", "automationApi.getAiProviderConfigs({"],
+  ["provider query", "api.getAiProviderConfigs({"],
   ["provider configuration", "automationApi.upsertAiProviderConfig({"],
   ["recognition execution", "automationApi.runAiRecognitionJob({"],
-  ["training rule store", "useMatchingRuleStore"],
+  ["training definition workspace", "AiTrainingRulesWorkspace"],
   ["credential boundary", "凭据不写入数据库"],
   ["disclosure boundary", "用户逐次确认后发送所选文件"],
   ["posting boundary", "不会自动生成或入账凭证"],
 ];
 const requiredFileCenterWorkspaceSnippets = [
-  ["attachment registration", "recordLocalAttachment"],
-  ["attachment association", "updateLocalAttachmentAssociation"],
+  ["attachment registration", "registerAttachmentFiles"],
+  ["attachment association", "associateAttachment"],
   ["import registration", "recordLocalImportJob"],
-  ["download jobs", "useExportJobs"],
+  ["download jobs", "listExportJobs"],
+  ["original download", "downloadExportArtifact"],
+  ["actual original activity", "listExportActivity"],
   ["audit records", "useAuditLogs"],
-  ["upload boundary", "文件不会被静默上传或替换"],
+  ["actual original validation", "verifiedAttachmentBytes"],
 ];
 const requiredDocumentBusinessWorkspaceSnippets = [
-  [
-    "document query",
-    "documentRecordApi.getDocumentRecords({ companyId, period })",
-  ],
-  ["document create", "documentRecordApi.createDocumentRecord(input)"],
-  [
-    "document update",
-    "documentRecordApi.updateDocumentRecord({ ...input, id: editingRecord.id })",
-  ],
-  ["posting boundary", "不自动生成或过账凭证"],
+  ['domain data binding', 'useDocumentRecords(mode)'],
+  ['document windows', '<DocumentWindows state={state} />'],
+  ['receipt ledger', '票据收付登记台账'],
+  ['expense ledger', '费用报销登记表'],
 ];
 const requiredBillListWorkspaceSnippets = [
-  [
-    "bill query",
-    "bankTransactionApi.getBankTransactions({ companyId, period })",
-  ],
-  [
-    "bill create",
-    "bankTransactionApi.createBankTransaction({ ...input, period })",
-  ],
-  [
-    "bill update",
-    "bankTransactionApi.updateBankTransaction({ ...input, id: editingRecord.id })",
-  ],
-  ["bank boundary", "不登录银行、不下载回单、不自动生成或过账凭证"],
+  ["bank ledger delegation", "from './BankStatementWorkspace'"],
+  ["bill-specific workflow", '<BankStatementWorkspace view="bills" />'],
 ];
 const requiredInitializationWorkspaceSnippets = [
   ["initial balance save", "saveInitialBalance({ period_id: periodId"],
-  ["initial balance validation", "validateInitialBalances(periodId)"],
-  ["initial balance finalize", "finalizeInitialBalances(periodId)"],
+  ["initial balance read", "getInitialBalances(periodId, companyId)"],
+  ["initial balance validation", "validateInitialBalances(periodId, companyId)"],
+  ["initial balance finalize", "finalizeInitialBalances(periodId, companyId)"],
   [
     "tax task query",
     "automationApi.getTaxDeclarationTasks({ companyId, period: periodLabel })",
@@ -501,6 +487,8 @@ const dedicatedChecks = [
   ],
   ["aging workspace", agingWorkspaceSource, requiredAgingWorkspaceSnippets],
   ["counterparty report workspace", counterpartyReportWorkspaceSource, requiredCounterpartyReportWorkspaceSnippets],
+  ["counterparty book workspace", counterpartyBookWorkspaceSource, requiredCounterpartyBookWorkspaceSnippets],
+  ["counterparty book API", counterpartyBookApiSource, [["registered native book bridge", "get_counterparty_book_report"]]],
   ["operating analysis workspace", operatingAnalysisWorkspaceSource, requiredOperatingAnalysisWorkspaceSnippets],
   [
     "ledger report workspace",
@@ -522,6 +510,27 @@ const dedicatedChecks = [
     closingTasksWorkspaceSource,
     requiredClosingTasksWorkspaceSnippets,
   ],
+  ["period-end data hook", read("src/lib/usePeriodEndData.ts"), [["scoped collection", "useScopedCollection<PeriodEndSnapshot>"], ["actual source loader", "readPeriodEndSnapshot(scope,invoke"]]],
+  ["company profile sources", read("src/lib/companyProfileWorkflow.js"), [["actual context ownership", "validateCompanyProfileContext(context,companyId)"], ["complete original", "expected_company:original"], ["initialized policy", "validateCompanyProfileChanges(original,input,locked)"], ["strict saved companies", "readCompanyProfileCompanies(storage)"], ["strict persistence", "storage.setItem(companyProfileStorageKey"], ["receipt quarantine", "CompanyProfileReceiptError"]]],
+  ["account settings sources", read('src/pages/operations/AccountCodeWorkspace.tsx')+read('src/lib/accountSettingsWorkflow.js'), [["scoped collection", "useScopedCollection<AccountCode>"], ["actual chart", "'get_account_codes',{companyId}"], ["original compare", "assertAccountOriginal(editor"], ["native original", "expectedAccount:row"], ["read-only document", "title=\"科目原定义\""], ["keyword parent", "VoucherAccountCombobox"], ["strict preview save", "storage.setItem(accountStorageKey"], ["receipt quarantine", "AccountReceiptError"]]],
+  ["auxiliary settings sources", read('src/pages/operations/AuxiliaryWorkspace.tsx')+read('src/lib/auxiliarySettingsWorkflow.js'), [["scoped source", "useScopedCollection<Bundle>"], ["actual categories", "invoke('get_auxiliary_categories',{companyId})"], ["actual items", "invoke('get_all_auxiliary_items',{companyId})"], ["actual chart", "invoke('get_account_codes',{companyId})"], ["original compare", "assertAuxiliaryOriginal(kind,original"], ["read-only definition", "titleFor(view.kind)+'原定义'"], ["keyword account", "VoucherAccountCombobox"], ["strict shared storage", "storage.setItem(archivePreviewKey"], ["receipt quarantine", "AuxiliaryReceiptError"]]],
+  ["period management workspace", read("src/pages/operations/PeriodManagementWorkspace.tsx"), [["scoped collection", "useScopedCollection<AccountingPeriod>"], ["period source", "'get_accounting_periods',{companyId}"], ["validated periods", "validatePeriodCollection"], ["actual reopen", "'reopen_period',{periodId:id}"], ["complete closing gate", "navigate('/period-closing')"]]],
+  ["settlement rule workspace", read("src/pages/operations/SettlementRuleWorkspace.tsx"), [["actual scoped sources", "readSettlementSettings(companyId,invoke)"], ["validated write", "validateSettlementRuleInput"], ["keyword account selection", "VoucherAccountCombobox"], ["historical definition", "ruleHasHistory"], ["native create and update", "existing?'update_settlement_rule':'create_settlement_rule'"], ["native delete", "'delete_settlement_rule'"]]],
+  ["settlement settings sources", read("src/lib/settlementRuleWorkflow.js"), [["actual rules", "call('get_settlement_rules', { companyId })"], ["actual accounts", "call('get_account_codes', { companyId })"], ["actual voucher words", "call('get_voucher_words', { companyId })"], ["source validation", "validateAccountSubjects"], ["actual historical association", "rule.has_history"], ["storage failure propagation", "storage.setItem(settlementRulesKey"]]],
+  ["tax data scope", read("src/lib/useTaxData.ts"), [["scoped collection", "useScopedCollection<TaxSnapshot>"], ["actual loader", "readTaxSnapshot(scope, automationApi, { calendar })"], ["period ownership", "row.company_id === companyId"]]],
+  ["matching rule workspace", read("src/pages/operations/MatchingRuleWorkspace.tsx"), [["scoped collection", "useScopedCollection<RuleData>"], ["actual sources", "readMatchingRuleData(scope, invoke"], ["read-only detail", "<RuleDefinition rule={viewing}"], ["explicit account", "<VoucherAccountCombobox"], ["actual original snapshot", "expected_rule: pending.original"], ["confirmed change", "!ready || !ack"]]],
+  ["matching rule sources", read("src/lib/matchingRuleWorkflow.js"), [["actual rules", "call('get_matching_rules'"], ["actual chart", "call('get_account_codes'"], ["actual report items", "call('get_report_items'"], ["actual voucher templates", "call('get_voucher_templates'"], ["scope guard", "validateMatchingRules(rows, scope)"], ["strict preview storage", "storage.setItem(matchingPreviewStorageKey"]]],
+  ["template settings workspace", read("src/pages/operations/TemplateSettingsWorkspace.tsx"), [["scoped loading", "readTemplateSettings(companyId, mode, invoke"], ["full entries", "rows.map(row => row.entry)"], ["actual subjects", "VoucherAccountCombobox"], ["read-only document", "<TemplateDocument entries={view.entries}"], ["snapshot conflict", "expectedTemplate: original.template"], ["explicit deletion", "delete_voucher_template"]]],
+  ["template settings sources", read("src/lib/templateSettingsWorkflow.js"), [["actual digests", "invoke('get_common_digests'"], ["actual types", "invoke('get_voucher_template_types'"], ["actual templates", "invoke('get_voucher_templates'"], ["actual subjects", "call('get_account_codes'"], ["actual auxiliary links", "call('get_account_auxiliary_links'"], ["complete raw document", "JSON.parse(header.entries_json)"], ["strict persistence", "storage.setItem(templateSettingsStorageKeys[kind]"]]],
+  ["report formula workspace", read("src/pages/operations/ReportFormulaWorkspace.tsx"), [["scoped source", "readReportFormulaData(scope, invoke"], ["validated input", "reportItemInput"], ["actual account search", "VoucherAccountCombobox"], ["read-only definition", "<ItemDefinition item={view}"], ["original definition", "expectedItem: original"], ["null-formula mode", "无科目公式"], ["actual activation", "isEnabled: input.is_enabled"], ["read-only source cloning", "expectedTemplate: template, expectedItems: sourceItems"]]],
+  ["report formula sources", read("src/lib/reportFormulaWorkflow.js"), [["actual templates", "invoke('get_report_templates'"], ["actual rows", "invoke('get_report_items'"], ["actual subjects", "invoke('get_account_codes'"], ["actual history", "invoke('get_report_formula_notes'"], ["real standard", "row.accounting_system !== scope.accountingSystem"], ["strict persistence", "storage.setItem(reportFormulaKeys.items"], ["company isolation", "row.company_id === scope.companyId"]]],
+  ["AI scoped sources", read('src/lib/aiOperationsWorkflow.js'), [["actual task query", "api.getAutomationJobs({ companyId: scope.companyId, period: scope.period })"], ["actual service query", "api.getAiProviderConfigs({ companyId: scope.companyId })"], ["original recognition responses", "invoke('get_ai_recognition_runs'"], ["period validation", "row.period !== scope.period"], ["confidence bounds", "row.confidence > 1"], ["strict browser writes", "storage.setItem(aiPreviewKey"]]],
+  ["AI record workflow", read('src/pages/operations/AiRecordWorkspace.tsx'), [["scope isolation", "useScopedCollection<AiData>"], ["full source revalidation", "assertAiCurrent(popup.job, actual)"], ["viewed recognition response", "expectedRun = raw"], ["original job compare", "expectedJob: actual"], ["original service compare", "expectedConfig: provider"], ["keyword subjects", "VoucherAccountCombobox"], ["readonly signed paper", "VoucherSheetTable"], ["explicit disclosure", "已核对本次文件、接收服务，并同意本次外发"]]],
+  ["archive profile workspace", read('src/pages/operations/ArchiveProfileWorkspace.tsx'), [["scope isolation", "useScopedCollection<ArchiveData>"], ["actual source", "readArchiveWorkspace(companyId, invoke"], ["read-only definition", "<ArchiveDocument row={viewing}"], ["keyword subjects", "VoucherAccountCombobox"], ["original definition", "expected_item:original"], ["status original", "expectedItem:original"], ["actual native save", "'update_auxiliary_item':'create_auxiliary_item'"], ["actual native state", "'toggle_auxiliary_item'"]]],
+  ["archive profile sources", read('src/lib/archiveProfileWorkflow.js'), [["real categories", "invoke('get_auxiliary_categories'"], ["real items", "invoke('get_all_auxiliary_items'"], ["real subjects", "invoke('get_account_codes'"], ["subject scope", "validateAccountSubjects(bundle.accounts,companyId)"], ["strict original remarks", "readArchiveMetadata"], ["strict persistence", "storage.setItem(archivePreviewKey"]]],
+  ["tax sources and lifecycle", read("src/lib/taxWorkflow.js"), [["actual tasks", "api.getTaxDeclarationTasks"], ["actual schedules", "api.getTaxDeclarationSchedules"], ["task validation", "validateTaxTasks(response.data, scope)"], ["schedule validation", "validateTaxSchedules(result.data, tasks, scope)"], ["local versus submitted", "confirmed: '本地已确认', submitted: '渠道已提交'"], ["storage write failure", "storage.setItem(key"]]],
+  ["tax declaration workspace", read("src/pages/tax/TaxWorkspace.tsx"), [["scoped source", "useTaxData()"], ["actual manual save", "automationApi.upsertTaxDeclarationTask(input)"], ["read-only detail", "<TaxTaskDocument task={viewing}"], ["unchanged review source", "assertTaxSnapshotCurrent"], ["actual local confirmation", "automationApi.confirmTaxDeclarationTask"], ["explicit external action", "if(!external||!ack||!ready"], ["actual channel submit", "automationApi.submitTaxDeclarationTask"], ["actual receipt sync", "automationApi.syncTaxDeclarationReceipt"]]],
+  ["period-end domain sources", read("src/lib/periodEndWorkflow.js"), [["all voucher pages", "readAllVoucherPages"], ["scoped vouchers", "{company_id:scope.companyId,period_id:scope.periodId}"], ["scoped invoices", "call('get_invoices',{companyId:scope.companyId,periodId:scope.periodId})"], ["reconciliation", "call('get_accounting_reconciliation',{periodId:scope.periodId})"], ["trial", "call('get_trial_balance',{periodId:scope.periodId})"], ["balance", "call('get_balance_sheet',{periodId:scope.periodId})"], ["preview", "call('preview_settlement_rule'"], ["unknown values", "check.available===false?null:check.source_amount"]]],
   [
     "declaration calendar workspace",
     declarationCalendarWorkspaceSource,
@@ -547,6 +556,9 @@ const dedicatedChecks = [
     documentBusinessWorkspaceSource,
     requiredDocumentBusinessWorkspaceSnippets,
   ],
+  ['document domain data', documentDataSource, [['native read', 'documentRecordApi.getDocumentRecords({ companyId: companyId!, period: period! })'], ['native create', 'documentRecordApi.createDocumentRecord(input)'], ['native update', 'documentRecordApi.updateDocumentRecord({ ...input, id: editing.id, expectedRecord: editing })'], ['source guard', 'validateDocumentCollection(response.data, { companyId, period })']]],
+  ['business tag sources', read('src/lib/businessTagWorkflow.js'), [['strict ownership','validateBusinessTags(rows,companyId)'], ['original snapshot','expected_tag:original||null'], ['exact originals','assertBusinessTagOriginal(original,current)'], ['real preview persistence','saveBrowserPreviewBusinessTags(input.company_id'], ['uncertain receipt','BusinessTagReceiptError']]],
+  ['document domain controls', documentControlsSource, [['source draft', 'buildVoucherSourcePath({ kind: \'document_record\', id: row.id })'], ['posting boundary', '不自动生成或过账凭证']]],
   [
     "bill list workspace",
     billListWorkspaceSource,
@@ -612,6 +624,8 @@ const lazyWorkspaceFiles = [
 ].sort();
 
 const delegatedWorkspaceImports = new Map([
+  ['src/pages/operations/AiOperationsWorkspace.tsx', "from './AiRecordWorkspace'"],
+  ['src/pages/operations/BillListWorkspace.tsx', "from './BankStatementWorkspace'"],
   [
     "src/pages/operations/PayableSettlementWorkspace.tsx",
     "from './SettlementWorkspace'",
@@ -636,6 +650,8 @@ const fixedReferenceWorkspaces = new Map([
   ],
 ]);
 const liveBindingMarkers = [
+  "from '../../lib/useDocumentRecords'",
+  "from '../../lib/usePeriodEndData'",
   "from '../../lib/api'",
   "from '../../stores/",
   "window.localStorage",

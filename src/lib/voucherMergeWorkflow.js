@@ -50,6 +50,7 @@ export function createMergedVoucherDraft(sourceVouchers, createdBy = "admin") {
       unit: cleanOptional(entry.unit),
       currency_id: cleanOptional(entry.currency_id),
       exchange_rate: entry.exchange_rate ?? undefined,
+      original_amount: entry.original_amount ?? undefined,
       auxiliary_items: Array.isArray(entry.auxiliary_items)
         ? entry.auxiliary_items.map((item) => ({ ...item }))
         : undefined,

@@ -14,7 +14,13 @@ function rate(settledAmount, totalAmount) {
 
 function recordsForMode(records, mode) {
   assertMode(mode)
-  return records.filter((record) => record?.settlementType === mode)
+  const scoped = records.filter((record) => record?.settlementType === mode)
+  for (const record of scoped) {
+    if ([record.totalAmount, record.settledAmount, record.balanceAmount].some(value => !Number.isFinite(value) || value < 0 || value > 1e15)
+      || record.totalAmount <= 0 || record.settledAmount > record.totalAmount
+      || Math.abs(record.totalAmount - record.settledAmount - record.balanceAmount) >= 0.005) throw new Error('核销单据金额无效或剩余金额不一致，请核对原台账')
+  }
+  return scoped
 }
 
 export function buildCounterpartyDetail(records, mode) {

@@ -1,9 +1,11 @@
 import DOMPurify from 'dompurify'
+import {downloadOriginalBytes} from './exportArtifactWorkflow.js'
 
 interface ExportHtmlToPdfOptions {
   html: string
   fileName: string
   pageTitle: string
+  deferDownload?: boolean
 }
 
 const chineseFontStack = '"Noto Sans SC","PingFang SC","Microsoft YaHei","Source Han Sans SC",Arial,sans-serif'
@@ -77,7 +79,7 @@ function collectPdfPageBreaks(root: HTMLElement, canvas: HTMLCanvasElement, slic
   return breaks
 }
 
-export async function exportHtmlToPdf({ html, fileName, pageTitle }: ExportHtmlToPdfOptions) {
+export async function exportHtmlToPdf({ html, fileName, pageTitle, deferDownload = false }: ExportHtmlToPdfOptions) {
   const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')])
   const sanitizedHtml = sanitizePrintableHtml(html)
   const { styles, bodyNodes } = extractPrintableHtml(sanitizedHtml)
@@ -144,7 +146,9 @@ export async function exportHtmlToPdf({ html, fileName, pageTitle }: ExportHtmlT
       pdf.text(`${pageIndex + 1}`, pageWidth - marginX, pageHeight - 3, { align: 'right' })
     })
 
-    pdf.save(fileName)
+    const blob = pdf.output('blob')
+    if (!deferDownload) downloadOriginalBytes(new Uint8Array(await blob.arrayBuffer()),fileName,'PDF')
+    return blob
   } finally {
     host.remove()
   }

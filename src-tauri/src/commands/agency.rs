@@ -650,6 +650,7 @@ pub async fn create_agency_batch_tasks(
                 WHERE period = ?
                   AND task_type = ?
                   AND status NOT IN ('completed', 'cancelled')
+                  AND NOT (task_type='closing_precheck' AND status='completed_with_errors')
             )
             "#,
         )
@@ -704,11 +705,14 @@ pub async fn run_agency_batch_task_precheck(
     .map_err(|e| format!("读取批量任务失败: {e}"))?
     .ok_or_else(|| "未找到批量任务".to_string())?;
 
-    if task.status != "queued" {
+    if task.status != "queued" && task.task_type != "closing_precheck" {
         return Err("当前任务状态不允许重复执行预检".to_string());
     }
 
     let operator = authenticated_actor(db.pool(), &auth_token).await?;
+    if task.task_type == "closing_precheck" {
+        return super::agency_closing::precheck(db.pool(), &task.id, &operator).await;
+    }
     let next_status = if task.requires_approval == 1 {
         "awaiting_approval"
     } else {
@@ -793,6 +797,10 @@ pub async fn review_agency_batch_task(
     };
     let operator = authenticated_actor(db.pool(), &auth_token).await?;
 
+    if task.task_type == "closing_precheck" {
+        return super::agency_closing::review(db.pool(), &task.id, &input.decision, &operator)
+            .await;
+    }
     let result = sqlx::query(
         r#"
         UPDATE agency_batch_tasks
@@ -1035,6 +1043,9 @@ async fn run_agency_batch_task_record(
     actor: &str,
 ) -> Result<AgencyBatchTask, String> {
     let task = get_agency_batch_task_record(pool, id).await?;
+    if task.task_type == "closing_precheck" {
+        return super::agency_closing::execute(pool, id, actor).await;
+    }
     if task.status != "prechecked" {
         return Err("只有已完成预检并通过审批的任务可以执行".to_string());
     }
@@ -1204,7 +1215,11 @@ pub async fn run_agency_batch_task(
     db: State<'_, Database>,
 ) -> Result<AgencyBatchTask, String> {
     let actor = authenticated_actor(db.pool(), &auth_token).await?;
-    run_agency_batch_task_record(db.pool(), &input.id, &actor).await
+    if input.resume {
+        super::agency_closing::resume(db.pool(), &input.id, &actor).await
+    } else {
+        run_agency_batch_task_record(db.pool(), &input.id, &actor).await
+    }
 }
 
 #[tauri::command]
@@ -1369,7 +1384,7 @@ pub async fn get_agency_adapter_authorizations(
             a.updated_at
         FROM adapter_authorizations a
         LEFT JOIN companies c ON c.id = a.company_id
-        WHERE (? IS NULL OR a.adapter_type = ?)
+        WHERE c.is_deleted=0 AND (? IS NULL OR a.adapter_type = ?)
         ORDER BY a.updated_at DESC, c.name ASC, a.adapter_type ASC
         "#,
     )
@@ -1693,7 +1708,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn batch_closing_uses_the_existing_draft_voucher_guard() {
+    async fn batch_closing_precheck_uses_the_existing_draft_voucher_guard() {
         let (database, data_dir) = test_database("closing").await;
         sqlx::query(
             "INSERT INTO companies (id, code, name) VALUES ('company-1', 'C001', '待结账企业')",
@@ -1726,9 +1741,10 @@ mod tests {
         .await
         .expect("creates approved close task");
 
-        let task = run_agency_batch_task_record(database.pool(), "task-close", "结账会计")
-            .await
-            .expect("finishes batch attempt");
+        let task =
+            super::super::agency_closing::precheck(database.pool(), "task-close", "结账会计")
+                .await
+                .expect("finishes batch attempt");
         assert_eq!(task.status, "blocked");
         let period_status: String =
             sqlx::query_scalar("SELECT status FROM accounting_periods WHERE id = 'period-1'")

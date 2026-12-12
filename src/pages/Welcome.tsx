@@ -1,36 +1,29 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Ban,
+  BarChart3,
   Building2,
+  CheckSquare,
+  ChevronDown,
   CloudDownload,
   Download,
-  FileCheck2,
-  FileText,
+  KeyRound,
+  Notebook,
   Plus,
-  ReceiptText,
   Search,
-  ShieldCheck,
-  Trash2,
+  SlidersHorizontal,
   UploadCloud,
 } from 'lucide-react'
-import { Button } from '../components/ui/Button'
-import { useWarningToast } from '../components/ui/Toast'
-import { OperationalPagination } from '../components/operations/OperationalPagination'
+import { DesktopShell } from '../components/layout/DesktopShell'
 import { ChinaRegionSelect } from '../components/forms/ChinaRegionSelect'
-import { useCompanyStore } from '../stores/companyStore'
-import { usePeriodStore } from '../stores/periodStore'
-import { TaxpayerType, AccountingSystem, accountingSystemLabels } from '../lib/constants'
-import { cn } from '../lib/utils'
-import { agencyNavItems } from './agency/agencyNav'
-import { recordAuditLog, recordExportJob } from '../lib/exportJobs'
-import { exportRowsToXlsx } from '../lib/xlsxExport'
-import { assertLocalFileWithinLimit, MAX_STRUCTURED_IMPORT_FILE_BYTES } from '../lib/fileLimits'
-import { agencyApi, automationApi, companyMemoApi, type AgencyCompanyProgress } from '../lib/api'
-import { validateCompanyCreation } from '../lib/companyValidation.js'
-import { buildFilterValues } from '../lib/filterOptions.js'
-import { isTauri } from '../lib/tauri'
-import { paginateOperationalRows } from '../lib/operationalPagination'
+import { DocumentDialog } from '../components/operations/DocumentDialog'
+import { OperationalPagination } from '../components/operations/OperationalPagination'
+import { Button } from '../components/ui/Button'
+import { DetailDrawer } from '../components/ui/DetailDrawer'
+import { RowActionMenu, type RowActionItem } from '../components/ui/RowActionMenu'
+import { useWarningToast } from '../components/ui/Toast'
+import { agencyApi, automationApi, companyMemoApi, type AdapterAuthorization, type AgencyCompanyProgress } from '../lib/api'
+import { assertCompanyProfileCurrent, companyProfileDraft, companyProfileInput, validateCompanyProfileContext } from '../lib/companyProfileWorkflow.js'
 import {
   buildEnableYearOptions,
   defaultChinaRegion,
@@ -39,12 +32,19 @@ import {
   isValidEnableYear,
   withCurrentReferenceOption,
 } from '../lib/companyReferenceData.js'
-
-interface SummaryMetric {
-  label: string
-  value: string | number
-  icon: React.ComponentType<{ className?: string }>
-}
+import { validateCompanyCreation } from '../lib/companyValidation.js'
+import { AccountingSystem, accountingSystemLabels, TaxpayerType } from '../lib/constants'
+import { downloadNewExport, recordAuditLog, recordExportJob } from '../lib/exportJobs'
+import { assertLocalFileWithinLimit, MAX_STRUCTURED_IMPORT_FILE_BYTES } from '../lib/fileLimits'
+import { buildFilterValues } from '../lib/filterOptions.js'
+import { AGENCY_NAV_GROUPS } from '../lib/navigationConfig'
+import { paginateOperationalRows } from '../lib/operationalPagination'
+import { invoke, isTauri } from '../lib/tauri'
+import { cn } from '../lib/utils'
+import { exportRowsToXlsx } from '../lib/xlsxExport'
+import { currentActorName } from '../stores/authStore'
+import { useCompanyStore, type Company } from '../stores/companyStore'
+import { usePeriodStore } from '../stores/periodStore'
 
 interface AccountRow {
   id: string
@@ -55,18 +55,11 @@ interface AccountRow {
   enterpriseType: string
   taxType: string
   collectStatus: string
-  credit: string
   importedAt: string
-  accountant: string
   servicePeriod: string
-  supervisor: string
   period: string
   taxOffice: string
   status: string
-  invoices: string
-  vouchers: string
-  tax: string
-  risk: string
 }
 
 interface CompanyMemo {
@@ -119,6 +112,9 @@ const emptyCompanyForm = {
 }
 
 type CompanyForm = typeof emptyCompanyForm
+type CompanyProfileContext = { company: Company; policy_locked: boolean }
+const authorizationFields = ['taxLoginPerson', 'taxLoginIdentity', 'taxLoginMethod', 'taxLoginAccount', 'individualVerifyMethod', 'businessContactPhone', 'businessContactEmail'] as const
+const authorizationDefinition = (form: CompanyForm) => JSON.stringify(authorizationFields.map((key) => form[key]))
 
 interface CompanyImportCandidate {
   code: string
@@ -144,8 +140,10 @@ function normalizeCompanyImportHeader(value: string) {
 function findCompanyImportHeaderRow(rows: string[][]) {
   return rows.findIndex((row) => {
     const headers = row.map((value) => normalizeCompanyImportHeader(value))
-    return headers.some((header) => header.includes('企业名称') || header.includes('客户名称'))
-      && headers.some((header) => header.includes('纳税人识别号') || header.includes('税号'))
+    return (
+      headers.some((header) => header.includes('企业名称') || header.includes('客户名称')) &&
+      headers.some((header) => header.includes('纳税人识别号') || header.includes('税号'))
+    )
   })
 }
 
@@ -228,7 +226,10 @@ function parseImportedEnablePeriod(row: Record<string, string>) {
   return { enable_year: year, enable_month: Math.min(Math.max(month, 1), 12) }
 }
 
-function buildCompanyImportCandidate(row: Record<string, string>, index: number): { candidate?: CompanyImportCandidate; error?: string } {
+function buildCompanyImportCandidate(
+  row: Record<string, string>,
+  index: number,
+): { candidate?: CompanyImportCandidate; error?: string } {
   const name = importValue(row, '企业名称', '客户名称')
   const taxId = importValue(row, '纳税人识别号', '税号')
   if (!name || !taxId) return { error: `第 ${index + 1} 行缺少企业名称或纳税人识别号` }
@@ -279,7 +280,7 @@ function buildCompanyAuthorizationInputs(companyId: string, company: CompanyForm
       accountMask: maskAuthorizationAccount(company.taxLoginAccount),
       loginIdentity: [company.taxLoginPerson, company.taxLoginIdentity, company.taxLoginMethod].filter(Boolean).join(' / ') || '待维护',
       capabilityScope: '税务资料采集/税种认定/申报包生成/回执归档',
-      riskMessage: '待完成合法授权验证；不保存密码、不执行真实提交',
+      riskMessage,
     })
   }
 
@@ -314,10 +315,42 @@ function buildCompanyAuthorizationInputs(companyId: string, company: CompanyForm
   return inputs
 }
 
-async function persistCompanyAuthorizationMetadata(companyId: string, company: CompanyForm) {
-  const inputs = buildCompanyAuthorizationInputs(companyId, company)
+async function persistCompanyAuthorizationMetadata(
+  companyId: string,
+  company: CompanyForm,
+  original?: CompanyForm,
+  originals: AdapterAuthorization[] | null = [],
+) {
+  if (original && originals === null) return false
+  const fieldsByType = {
+    tax: ['taxLoginPerson', 'taxLoginIdentity', 'taxLoginMethod', 'taxLoginAccount'],
+    individual_tax: ['individualVerifyMethod'],
+    industrial_commercial: ['businessContactPhone', 'businessContactEmail'],
+  } as const
+  const changedTypes = original
+    ? Object.entries(fieldsByType)
+        .filter(([, fields]) => fields.some((key) => company[key] !== original[key]))
+        .map(([type]) => type)
+    : null
+  const inputs = buildCompanyAuthorizationInputs(companyId, company).filter(
+    (input) => !changedTypes || changedTypes.includes(input.adapterType),
+  )
+  if (changedTypes?.some((type) => !inputs.some((input) => input.adapterType === type))) return false
   if (inputs.length === 0) return true
-  const results = await Promise.all(inputs.map((input) => automationApi.upsertAdapterAuthorization(input)))
+  const results = await Promise.all(
+    inputs.map((input) =>
+      automationApi.upsertAdapterAuthorization({
+        ...input,
+        expectedOriginal:
+          originals?.find(
+            (row) =>
+              row.companyId === companyId &&
+              row.adapterType === input.adapterType &&
+              row.adapterCode === input.adapterCode,
+          ) ?? null,
+      }),
+    ),
+  )
   return results.every((result) => result.success)
 }
 
@@ -333,6 +366,15 @@ function parseTaxAuthorizationIdentity(value: string | null) {
   }
 }
 
+const agencyIcons: Record<string, React.ReactNode> = {
+  'agency-clients': <Building2 className="h-4 w-4" />,
+  'agency-batch': <CheckSquare className="h-4 w-4" />,
+  'agency-auth': <KeyRound className="h-4 w-4" />,
+  'agency-stats': <BarChart3 className="h-4 w-4" />,
+  'agency-downloads': <Download className="h-4 w-4" />,
+  'agency-service': <Notebook className="h-4 w-4" />,
+}
+
 export function Welcome() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -340,6 +382,7 @@ export function Welcome() {
   const { companies, selectCompany, fetchCompanies, createCompany, updateCompany, deactivateCompany } = useCompanyStore()
   const { fetchPeriods, fetchVoucherWords } = usePeriodStore()
   const [searchQuery, setSearchQuery] = useState('')
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false)
   const [accountFilters, setAccountFilters] = useState({
     region: '',
     code: '',
@@ -347,10 +390,11 @@ export function Welcome() {
     enterpriseType: '',
     taxType: '',
     collectStatus: '',
-    accountant: '',
     period: '',
   })
-  const [companyMemos, setCompanyMemos] = useState<Record<string, CompanyMemo>>(() => isTauri ? {} : loadCompanyMemos())
+  const [companyMemos, setCompanyMemos] = useState<Record<string, CompanyMemo>>(() =>
+    isTauri ? {} : loadCompanyMemos(),
+  )
   const [memoCompany, setMemoCompany] = useState<AccountRow | null>(null)
   const [memoDraft, setMemoDraft] = useState({ content: '', reminderDate: '' })
   const [statusFilter, setStatusFilter] = useState<'normal' | 'disabled'>('normal')
@@ -363,9 +407,34 @@ export function Welcome() {
   const [showAddModal, setShowAddModal] = useState(false)
   const [newCompany, setNewCompany] = useState<CompanyForm>(emptyCompanyForm)
   const [editingCompanyId, setEditingCompanyId] = useState<string | null>(null)
+  const [editingCompanyContext, setEditingCompanyContext] = useState<CompanyProfileContext | null>(null)
+  const [companySaveBusy, setCompanySaveBusy] = useState(false)
+  const [companyEditError, setCompanyEditError] = useState('')
+  const [companySaveUncertain, setCompanySaveUncertain] = useState(false)
+  const companyEditorRequest = useRef(0)
+  const originalAuthorization = useRef<CompanyForm | null>(null)
+  const originalAuthorizationRows = useRef<AdapterAuthorization[] | null>(null)
   const [operationNotice, setOperationNotice] = useState<string | null>(null)
-  const [pendingRiskAction, setPendingRiskAction] = useState<{ action: 'deactivate' | 'delete'; ids: string[]; label: string } | null>(null)
+  const [pendingRiskAction, setPendingRiskAction] = useState<{
+    action: 'deactivate' | 'delete'
+    ids: string[]
+    label: string
+  } | null>(null)
   const companyImportRef = useRef<HTMLInputElement>(null)
+
+  const resetCompanyEditor = (open = false) => {
+    if (companySaveBusy) return
+    companyEditorRequest.current++
+    setEditingCompanyId(null)
+    setEditingCompanyContext(null)
+    setCompanyEditError('')
+    setCompanySaveUncertain(false)
+    setNewCompany(emptyCompanyForm)
+    setShowAddModal(open)
+    originalAuthorization.current = null
+    originalAuthorizationRows.current = null
+  }
+  useEffect(() => () => { companyEditorRequest.current++ }, [])
 
   useEffect(() => {
     fetchCompanies().catch((err) => console.error('[Welcome] fetchCompanies failed:', err))
@@ -392,71 +461,83 @@ export function Welcome() {
         console.error('[Welcome] getCompanyMemos failed:', result.error)
         return
       }
-      setCompanyMemos(Object.fromEntries(result.data.map((memo) => [memo.companyId, {
-        content: memo.content,
-        reminderDate: memo.reminderDate || '',
-        updatedAt: memo.updatedAt,
-      }])))
+      setCompanyMemos(
+        Object.fromEntries(
+          result.data.map((memo) => [
+            memo.companyId,
+            {
+              content: memo.content,
+              reminderDate: memo.reminderDate || '',
+              updatedAt: memo.updatedAt,
+            },
+          ]),
+        ),
+      )
     })
   }, [])
 
   useEffect(() => {
     if (new URLSearchParams(location.search).get('createCompany') === '1') {
-      setEditingCompanyId(null)
-      setNewCompany(emptyCompanyForm)
-      setShowAddModal(true)
+      resetCompanyEditor(true)
     }
     if (new URLSearchParams(location.search).get('importCompanies') === '1') {
-      setOperationNotice('请选择企业 Excel 或 CSV 文件导入；仅处理基础档案，不导入密码、账号、验证码、Cookie 或外部授权凭据。')
+      setOperationNotice('请选择企业 Excel 或 CSV 文件导入；仅处理基础档案。')
       companyImportRef.current?.click()
     }
   }, [location.search])
 
-  const realRows = useMemo(
+  const realRows = useMemo<AccountRow[]>(
     () =>
       companies.map((company) => {
         const progress = companyProgress[company.id]
         return {
-        id: company.id,
-        code: company.code,
-        name: company.name,
-        taxId: company.tax_id || '',
-        region: [company.province, company.city, company.district].filter(Boolean).join('') || '-',
-        enterpriseType: company.enterprise_type || '未设置',
-        taxType: company.tax_type === 'general' ? '一般纳税人' : '小规模纳税人',
-        collectStatus: !progress || progress.invoiceCount === 0
-          ? '待采集'
-          : progress.invoicePendingCount > 0
-            ? `待处理 ${progress.invoicePendingCount}`
-            : '已采集',
-        credit: 'M',
-        importedAt: company.created_at?.slice(0, 16).replace('T', ' ') || '-',
-        accountant: '未分配',
-        servicePeriod: company.service_start || company.service_end
-          ? `${company.service_start || '-'} 至 ${company.service_end || '-'}`
-          : '-',
-        supervisor: '未分配',
-        period: progress?.period || `${company.enable_year || currentYear}-${String(company.enable_month || 1).padStart(2, '0')}`,
-        taxOffice: company.city ? `${company.city}主管税务机关` : '-',
-        status: company.is_active ? '做账中' : '停用',
-        invoices: progress ? `${progress.invoiceCount - progress.invoicePendingCount}/${progress.invoiceCount}` : '0/0',
-        vouchers: progress ? `${progress.approvedVoucherCount}/${progress.voucherCount}` : '0/0',
-        tax: progress ? `${progress.declaredTaxTaskCount}/${progress.taxTaskCount}` : '0/0',
-        risk: String(progress?.riskCount || 0),
-      }
+          id: company.id,
+          code: company.code,
+          name: company.name,
+          taxId: company.tax_id || '',
+          region: [company.province, company.city, company.district].filter(Boolean).join('') || '-',
+          enterpriseType: company.enterprise_type || '未设置',
+          taxType: company.tax_type === 'general' ? '一般纳税人' : '小规模纳税人',
+          collectStatus:
+            !progress || progress.invoiceCount === 0
+              ? '待采集'
+              : progress.invoicePendingCount > 0
+                ? `待处理 ${progress.invoicePendingCount}`
+                : '已采集',
+          importedAt: company.created_at?.slice(0, 16).replace('T', ' ') || '-',
+          servicePeriod:
+            company.service_start || company.service_end
+              ? `${company.service_start || '-'} 至 ${company.service_end || '-'}`
+              : '-',
+          period:
+            progress?.period ||
+            `${company.enable_year || currentYear}-${String(company.enable_month || 1).padStart(2, '0')}`,
+          taxOffice: company.city ? `${company.city}主管税务机关` : '-',
+          status: company.is_active ? '做账中' : '停用',
+        }
       }),
     [companies, companyProgress],
   )
 
   const allRows = realRows
-  const accountFilterOptions = useMemo(() => ({
-    region: buildFilterValues(allRows.map((row) => row.region), accountFilters.region),
-    enterpriseType: buildFilterValues(allRows.map((row) => row.enterpriseType), accountFilters.enterpriseType),
-    taxType: buildFilterValues(allRows.map((row) => row.taxType), accountFilters.taxType),
-    collectStatus: buildFilterValues(allRows.map((row) => row.collectStatus), accountFilters.collectStatus),
-    accountant: buildFilterValues(allRows.map((row) => row.accountant), accountFilters.accountant),
-    period: buildFilterValues(allRows.map((row) => row.period), accountFilters.period),
-  }), [accountFilters.accountant, accountFilters.collectStatus, accountFilters.enterpriseType, accountFilters.period, accountFilters.region, accountFilters.taxType, allRows])
+  const accountFilterOptions = useMemo(
+    () => ({
+      region: buildFilterValues(allRows.map((row) => row.region), accountFilters.region),
+      enterpriseType: buildFilterValues(allRows.map((row) => row.enterpriseType), accountFilters.enterpriseType),
+      taxType: buildFilterValues(allRows.map((row) => row.taxType), accountFilters.taxType),
+      collectStatus: buildFilterValues(allRows.map((row) => row.collectStatus), accountFilters.collectStatus),
+      period: buildFilterValues(allRows.map((row) => row.period), accountFilters.period),
+    }),
+    [
+      accountFilters.collectStatus,
+      accountFilters.enterpriseType,
+      accountFilters.period,
+      accountFilters.region,
+      accountFilters.taxType,
+      allRows,
+    ],
+  )
+
   const rows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return allRows.filter((row) => {
@@ -471,19 +552,19 @@ export function Welcome() {
         [accountFilters.enterpriseType, row.enterpriseType],
         [accountFilters.taxType, row.taxType],
         [accountFilters.collectStatus, row.collectStatus],
-        [accountFilters.accountant, row.accountant],
         [accountFilters.period, row.period],
       ]
-      const textFiltersMatch = textAccountFields.every(([filterValue, rowValue]) => (
-        !filterValue.trim() || rowValue.toLowerCase().includes(filterValue.trim().toLowerCase())
-      ))
-      const selectionFiltersMatch = selectionAccountFields.every(([filterValue, rowValue]) => (
-        !filterValue || rowValue === filterValue
-      ))
+      const textFiltersMatch = textAccountFields.every(
+        ([filterValue, rowValue]) => !filterValue.trim() || rowValue.toLowerCase().includes(filterValue.trim().toLowerCase()),
+      )
+      const selectionFiltersMatch = selectionAccountFields.every(
+        ([filterValue, rowValue]) => !filterValue || rowValue === filterValue,
+      )
       if (!textFiltersMatch || !selectionFiltersMatch) return false
-      return !q || [row.name, row.code, row.taxId, row.taxType, row.taxOffice, row.accountant].some((value) => value.toLowerCase().includes(q))
+      return !q || [row.name, row.code, row.taxId, row.taxType, row.taxOffice].some((value) => value.toLowerCase().includes(q))
     })
   }, [accountFilters, allRows, searchQuery, statusFilter])
+
   const accountPage = useMemo(
     () => paginateOperationalRows(rows, accountPageNumber, accountPageSize),
     [accountPageNumber, accountPageSize, rows],
@@ -493,40 +574,50 @@ export function Welcome() {
     setAccountPageNumber(1)
   }, [accountFilters, searchQuery, statusFilter])
 
+  const activeFilterCount = useMemo(
+    () => Object.values(accountFilters).filter((value) => value.trim().length > 0).length,
+    [accountFilters],
+  )
+
   const activeAccountFilterScope = useMemo(() => {
     const filters = [
       `账套状态=${statusFilter === 'normal' ? '正常' : '停用'}`,
-      searchQuery.trim() && `企业名称=${searchQuery.trim()}`,
+      searchQuery.trim() && `关键词=${searchQuery.trim()}`,
       accountFilters.region.trim() && `地区=${accountFilters.region.trim()}`,
       accountFilters.code.trim() && `企业编码=${accountFilters.code.trim()}`,
       accountFilters.taxId.trim() && `纳税人识别号=${accountFilters.taxId.trim()}`,
       accountFilters.enterpriseType.trim() && `企业类型=${accountFilters.enterpriseType.trim()}`,
       accountFilters.taxType.trim() && `纳税人资格=${accountFilters.taxType.trim()}`,
       accountFilters.collectStatus.trim() && `采集状态=${accountFilters.collectStatus.trim()}`,
-      accountFilters.accountant.trim() && `主办会计=${accountFilters.accountant.trim()}`,
       accountFilters.period.trim() && `账期=${accountFilters.period.trim()}`,
     ].filter(Boolean)
     return filters.join('；')
   }, [accountFilters, searchQuery, statusFilter])
 
-  const summaryMetrics = useMemo<SummaryMetric[]>(() => {
+  const summaryStats = useMemo(() => {
     const activeAccounts = allRows.filter((row) => row.status !== '停用').length
     const generalTaxpayers = allRows.filter((row) => row.taxType.includes('一般纳税人')).length
     const smallTaxpayers = allRows.filter((row) => row.taxType.includes('小规模')).length
     const pendingCollection = allRows.filter((row) => row.collectStatus.includes('待采集')).length
+    const riskClients = Object.values(companyProgress).filter((p) => (p.riskCount || 0) > 0).length
     const pendingMemos = Object.values(companyMemos).filter((memo) => memo.content.trim().length > 0).length
+    return {
+      total: allRows.length,
+      activeAccounts,
+      generalTaxpayers,
+      smallTaxpayers,
+      pendingCollection,
+      riskClients,
+      pendingMemos,
+    }
+  }, [allRows, companyMemos, companyProgress])
 
-    return [
-      { label: '客户数', value: allRows.length, icon: Building2 },
-      { label: '启用账套', value: activeAccounts, icon: ShieldCheck },
-      { label: '一般纳税人', value: generalTaxpayers, icon: FileCheck2 },
-      { label: '小规模纳税人', value: smallTaxpayers, icon: ReceiptText },
-      { label: '待采集', value: pendingCollection, icon: CloudDownload },
-      { label: '待办备忘', value: pendingMemos, icon: FileText },
-    ]
-  }, [allRows, companyMemos])
-
-  const recordWelcomeAudit = (action: string, object: string, level: '普通' | '中' | '高' = '普通', result: '成功' | '待审批' | '失败' = '成功') => {
+  const recordWelcomeAudit = (
+    action: string,
+    object: string,
+    level: '普通' | '中' | '高' = '普通',
+    result: '成功' | '待审批' | '失败' = '成功',
+  ) => {
     const status = result === '失败' ? '异常' : result === '待审批' ? '待确认' : '已通过'
     recordAuditLog({
       module: '机构-账套管理',
@@ -559,35 +650,77 @@ export function Welcome() {
   }
 
   const handleCreateCompany = async (shouldContinue = false) => {
+    if (companySaveBusy || companySaveUncertain) return
+    setCompanyEditError('')
+    if (editingCompanyId) {
+      const context = editingCompanyContext
+      if (!context || context.company.id !== editingCompanyId) {
+        setCompanyEditError('未读取企业原资料，请关闭后重新编辑。')
+        return
+      }
+      const request = companyEditorRequest.current
+      setCompanySaveBusy(true)
+      try {
+        const current = validateCompanyProfileContext(
+          await invoke<CompanyProfileContext>('get_company_profile_context', { id: editingCompanyId }),
+          editingCompanyId,
+        )
+        if (request !== companyEditorRequest.current) return
+        assertCompanyProfileCurrent(context.company, current.company)
+        const draft = {
+          ...companyProfileDraft(context.company),
+          code: newCompany.code,
+          name: newCompany.name,
+          tax_id: newCompany.taxId,
+          tax_type: newCompany.taxpayerType,
+          industry: newCompany.industry,
+          accounting_system: newCompany.accountingSystem,
+          province: newCompany.province,
+          city: newCompany.city,
+          district: newCompany.district,
+          enterprise_type: newCompany.enterpriseType,
+          service_start: newCompany.serviceStart,
+          service_end: newCompany.serviceEnd,
+          enable_year: newCompany.enableYear ? String(newCompany.enableYear) : '',
+          enable_month: newCompany.enableMonth ? String(newCompany.enableMonth) : '',
+        }
+        const company = await updateCompany(editingCompanyId, companyProfileInput(current, draft))
+        if (request !== companyEditorRequest.current) return
+        let authorizationSaved = true
+        if (originalAuthorization.current && authorizationDefinition(newCompany) !== authorizationDefinition(originalAuthorization.current)) {
+          try {
+            authorizationSaved = await persistCompanyAuthorizationMetadata(
+              company.id,
+              newCompany,
+              originalAuthorization.current,
+              originalAuthorizationRows.current,
+            )
+          } catch {
+            authorizationSaved = false
+          }
+        }
+        if (request !== companyEditorRequest.current) return
+        recordWelcomeAudit('保存企业档案', company.name, '中')
+        const message = authorizationSaved ? '企业档案已保存' : '企业档案已保存，但授权元数据保存失败；请核对后单独补充。'
+        setOperationNotice(message)
+        warningToast(message)
+        setShowAddModal(false)
+        setEditingCompanyId(null)
+        setEditingCompanyContext(null)
+        setNewCompany(emptyCompanyForm)
+      } catch (failure) {
+        if (request === companyEditorRequest.current) {
+          setCompanyEditError(String(failure))
+          if ((failure as Error)?.name === 'CompanyProfileReceiptError') setCompanySaveUncertain(true)
+        }
+      } finally {
+        if (request === companyEditorRequest.current) setCompanySaveBusy(false)
+      }
+      return
+    }
     const validationMessage = validateCompanyCreation(newCompany)
     if (validationMessage) {
       warningToast(validationMessage)
-      return
-    }
-
-    if (editingCompanyId) {
-      const company = await updateCompany(editingCompanyId, {
-        code: newCompany.code.trim() || `KH${Date.now().toString().slice(-6)}`,
-        name: newCompany.name,
-        tax_id: newCompany.taxId,
-        tax_type: newCompany.taxpayerType,
-        industry: newCompany.industry,
-        accounting_system: newCompany.accountingSystem,
-        province: newCompany.province,
-        city: newCompany.city,
-        district: newCompany.district,
-        enterprise_type: newCompany.enterpriseType,
-        service_start: newCompany.serviceStart,
-        service_end: newCompany.serviceEnd,
-        enable_year: newCompany.enableYear,
-        enable_month: newCompany.enableMonth,
-      })
-      const authorizationSaved = await persistCompanyAuthorizationMetadata(company.id, newCompany)
-      recordWelcomeAudit('保存企业档案', newCompany.name, '中')
-      warningToast(authorizationSaved ? '企业档案已保存' : '企业档案已保存，授权元数据待后续补充')
-      setShowAddModal(false)
-      setEditingCompanyId(null)
-      setNewCompany(emptyCompanyForm)
       return
     }
 
@@ -705,7 +838,7 @@ export function Welcome() {
 
     const targetLabel = company ? `${company.code}-${company.name}` : `${targets.length} 户账套`
     recordWelcomeAudit('创建税务资料采集预检', `${targetLabel} / 新建${created} / 跳过${skipped} / 失败${failed}`, '高', '待审批')
-    setOperationNotice(`${targetLabel} 已创建 ${created} 个采集预检任务，跳过 ${skipped} 个已有队列任务，失败 ${failed} 个。任务仅用于授权与资料范围检查，不执行真实税局登录、资料抓取或外部提交。`)
+    setOperationNotice(`${targetLabel} 已创建 ${created} 个采集预检任务，跳过 ${skipped} 个已有队列任务，失败 ${failed} 个。`)
     warningToast(`采集预检：新建 ${created}，跳过 ${skipped}，失败 ${failed}`)
   }
 
@@ -727,7 +860,8 @@ export function Welcome() {
       const forbiddenColumns = headers.filter((header) => forbiddenImportHeaders.some((keyword) => header.includes(keyword)))
       if (forbiddenColumns.length > 0) throw new Error(`导入文件包含敏感列：${forbiddenColumns.join('、')}。请删除后重试`)
 
-      const importedRows = table.slice(headerRowIndex + 1)
+      const importedRows = table
+        .slice(headerRowIndex + 1)
         .filter((row) => row.some((value) => value.trim()))
         .map((row) => Object.fromEntries(headers.map((header, index) => [header, row[index] || ''])))
       const candidates = importedRows.map((row, index) => buildCompanyImportCandidate(row, index))
@@ -757,7 +891,7 @@ export function Welcome() {
       selectCompany(previousCompanyId)
       const result = `已导入 ${imported} 户，跳过 ${skipped} 行`
       recordWelcomeAudit('导入企业清单', `${file.name} / ${result}`, '中', skipped > 0 ? '待审批' : '成功')
-      setOperationNotice(`${result}。导入仅处理企业基础档案，不导入密码、账号、验证码、Cookie 或外部授权凭据。`)
+      setOperationNotice(`${result}。导入仅处理企业基础档案。`)
       warningToast(result)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -774,54 +908,49 @@ export function Welcome() {
     const sheetRows = [
       ['账套管理-客户企业档案'],
       ['机构', 'AI 代理记账', '筛选条件', activeAccountFilterScope],
-      ['导出时间', exportedAt, '记录数', `${rows.length}`, '导出人', 'admin'],
+      ['导出时间', exportedAt, '记录数', `${rows.length}`, '导出人', currentActorName()],
       [],
-      ['企业标签', '编码', '企业名称', '纳税人识别号', '企业类型', '纳税人资格', '采集状态', '信用等级', '客户导入时间', '主办会计', '服务期限', '部门主管', '账期', '主管税务机关', '状态'],
+      ['编码', '企业名称', '纳税人识别号', '企业类型', '纳税人资格', '采集状态', '客户导入时间', '服务期限', '账期', '主管税务机关', '状态'],
       ...rows.map((company) => [
-        '编辑',
         company.code,
         company.name,
         company.taxId,
         company.enterpriseType,
         company.taxType,
         company.collectStatus,
-        company.credit,
         company.importedAt,
-        company.accountant,
         company.servicePeriod,
-        company.supervisor,
         company.period,
         company.taxOffice,
         company.status,
       ]),
       [],
-      ['制表说明', '账套管理按当前筛选导出，采集、税务授权校验、删除和停用等高风险动作仅记录审计，不自动提交外部系统。'],
+      ['制表说明', '账套管理按当前筛选导出，采集、税务授权校验、删除和停用等高风险动作仅记录审计。'],
     ]
-    await exportRowsToXlsx({
-      sheetRows,
-      columnWidths: [
-        { wch: 10 },
-        { wch: 12 },
-        { wch: 28 },
-        { wch: 24 },
-        { wch: 18 },
-        { wch: 14 },
-        { wch: 24 },
-        { wch: 10 },
-        { wch: 20 },
-        { wch: 12 },
-        { wch: 18 },
-        { wch: 12 },
-        { wch: 10 },
-        { wch: 28 },
-        { wch: 12 },
-      ],
-      sheetName: '账套管理',
-      fileName,
-    })
     try {
-      await recordExportJob({
+      const artifact = await exportRowsToXlsx({
+        sheetRows,
+        columnWidths: [
+          { wch: 12 },
+          { wch: 28 },
+          { wch: 24 },
+          { wch: 18 },
+          { wch: 14 },
+          { wch: 18 },
+          { wch: 20 },
+          { wch: 22 },
+          { wch: 10 },
+          { wch: 26 },
+          { wch: 12 },
+        ],
+        sheetName: '账套管理',
+        fileName,
+        deferDownload: true,
+      })
+      const job = await recordExportJob({
         scopeKind: 'agency',
+        sourceResource: 'settings',
+        artifact,
         fileName,
         moduleName: '机构-账套管理',
         format: 'Excel',
@@ -829,57 +958,76 @@ export function Welcome() {
         templateKind: 'agency',
         rowCount: rows.length,
       })
-      setOperationNotice(`${fileName} 已生成并写入下载中心；导出范围为当前账套管理筛选结果。`)
+      await downloadNewExport(job, artifact)
+      setOperationNotice(`${fileName} 原件已归档并开始下载。`)
     } catch (error) {
-      setOperationNotice(`${fileName} 已生成，但下载中心登记失败：${String(error)}`)
+      setOperationNotice(`${fileName} 归档或下载未完成：${String(error)}`)
     }
   }
 
   const handleEditCompany = async (company: AccountRow) => {
-    const persistedCompany = companies.find((item) => item.id === company.id)
+    if (companySaveBusy) return
+    const request = ++companyEditorRequest.current
+    setOperationNotice(null)
+    let context: CompanyProfileContext
+    try {
+      context = validateCompanyProfileContext(
+        await invoke<CompanyProfileContext>('get_company_profile_context', { id: company.id }),
+        company.id,
+      )
+      if (context.company.is_active !== 1) throw new Error('已停用账套不能修改主体资料')
+    } catch (failure) {
+      if (request === companyEditorRequest.current) setOperationNotice('企业资料读取失败：' + String(failure))
+      return
+    }
     let taxAuthorization = { taxLoginPerson: '', taxLoginIdentity: '', taxLoginMethod: '' }
     let individualVerifyMethod = emptyCompanyForm.individualVerifyMethod
-    let hasAuthorizationMetadata = false
-
+    let authorizationNotice = ''
+    let authorizationRows: AdapterAuthorization[] | null = null
     try {
       const response = await automationApi.getAdapterAuthorizations({ companyId: company.id })
-      const authorizations = response.success ? response.data || [] : []
-      const taxAuthorizationRow = authorizations.find((item) => item.adapterType === 'tax' && item.adapterCode === 'agency-account-set')
-      const individualAuthorizationRow = authorizations.find((item) => item.adapterType === 'individual_tax' && item.adapterCode === 'agency-account-set')
-      if (taxAuthorizationRow) taxAuthorization = parseTaxAuthorizationIdentity(taxAuthorizationRow.loginIdentity)
-      if (individualAuthorizationRow?.loginIdentity) individualVerifyMethod = individualAuthorizationRow.loginIdentity
-      hasAuthorizationMetadata = authorizations.length > 0
+      if (!response.success) throw new Error(response.error || '授权资料读取失败')
+      const authorizations = response.data || []
+      authorizationRows = authorizations
+      const taxRow = authorizations.find((item) => item.adapterType === 'tax' && item.adapterCode === 'agency-account-set')
+      const individualRow = authorizations.find((item) => item.adapterType === 'individual_tax' && item.adapterCode === 'agency-account-set')
+      if (taxRow) taxAuthorization = parseTaxAuthorizationIdentity(taxRow.loginIdentity)
+      if (individualRow?.loginIdentity) individualVerifyMethod = individualRow.loginIdentity
+      if (authorizations.length) authorizationNotice = '已载入授权登记；未修改授权字段时不会重写原授权。'
     } catch {
-      hasAuthorizationMetadata = false
+      authorizationNotice = '授权登记读取失败；本次仅维护主体资料，未修改授权字段时不会覆盖原授权。'
     }
-
-    setEditingCompanyId(company.id)
-    setNewCompany({
+    if (request !== companyEditorRequest.current) return
+    const persisted = context.company
+    const form = {
       ...emptyCompanyForm,
-      name: company.name,
-      code: company.code,
-      taxId: company.taxId,
-      taxpayerType: company.taxType.includes('小规模') ? 'small' : 'general',
-      province: persistedCompany?.province || emptyCompanyForm.province,
-      city: persistedCompany?.city || emptyCompanyForm.city,
-      district: persistedCompany?.district || emptyCompanyForm.district,
-      accountingSystem: (persistedCompany?.accounting_system || emptyCompanyForm.accountingSystem) as AccountingSystem,
-      industry: persistedCompany?.industry || '',
-      enterpriseType: persistedCompany?.enterprise_type || company.enterpriseType || emptyCompanyForm.enterpriseType,
-      enableYear: Number(company.period.slice(0, 4)) || currentYear,
-      enableMonth: Number(company.period.slice(5, 7)) || 1,
-      serviceStart: persistedCompany?.service_start || '',
-      serviceEnd: persistedCompany?.service_end || '',
-      taxLoginPerson: taxAuthorization.taxLoginPerson,
-      taxLoginIdentity: taxAuthorization.taxLoginIdentity,
-      taxLoginMethod: taxAuthorization.taxLoginMethod,
+      name: persisted.name,
+      code: persisted.code,
+      taxId: persisted.tax_id ?? '',
+      taxpayerType: (persisted.tax_type ?? '') as TaxpayerType,
+      province: persisted.province ?? '',
+      city: persisted.city ?? '',
+      district: persisted.district ?? '',
+      accountingSystem: (persisted.accounting_system ?? '') as AccountingSystem,
+      industry: persisted.industry ?? '',
+      enterpriseType: persisted.enterprise_type ?? '',
+      enableYear: persisted.enable_year ?? 0,
+      enableMonth: persisted.enable_month ?? 0,
+      serviceStart: persisted.service_start ?? '',
+      serviceEnd: persisted.service_end ?? '',
+      ...taxAuthorization,
       individualVerifyMethod,
-    })
-    setShowAddModal(true)
-    if (hasAuthorizationMetadata) {
-      setOperationNotice('已载入授权元数据；账号、身份证号、邮箱和密码不会回填。若需更新授权账号，请重新输入并经合法 adapter 完成验证。')
     }
-    recordWelcomeAudit('编辑企业', `${company.code}-${company.name}`, '中')
+    setEditingCompanyId(company.id)
+    setEditingCompanyContext(context)
+    setCompanyEditError('')
+    setCompanySaveUncertain(false)
+    originalAuthorization.current = form
+    originalAuthorizationRows.current = authorizationRows
+    setNewCompany(form)
+    setShowAddModal(true)
+    if (authorizationNotice) setOperationNotice(authorizationNotice)
+    recordWelcomeAudit('编辑企业', persisted.code + '-' + persisted.name, '中')
   }
 
   const handleDeleteCompany = (company: AccountRow) => {
@@ -929,20 +1077,24 @@ export function Welcome() {
     }
     const next = { ...companyMemos, [memoCompany.id]: savedMemo }
     setCompanyMemos(next)
-    recordWelcomeAudit('保存备忘录', `${memoCompany.code}-${memoCompany.name}${memoDraft.reminderDate ? `｜提醒 ${memoDraft.reminderDate}` : ''}`)
-    setOperationNotice(`${memoCompany.name} 的备忘录已${isTauri ? '保存到本地数据库' : '保存到浏览器预览数据'}；${memoDraft.reminderDate ? `提醒日期：${memoDraft.reminderDate}。` : '未设置提醒日期。'}`)
+    recordWelcomeAudit(
+      '保存备忘录',
+      `${memoCompany.code}-${memoCompany.name}${memoDraft.reminderDate ? `｜提醒 ${memoDraft.reminderDate}` : ''}`,
+    )
+    setOperationNotice(
+      `${memoCompany.name} 的备忘录已保存${memoDraft.reminderDate ? `（提醒日期：${memoDraft.reminderDate}）` : ''}。`,
+    )
     setMemoCompany(null)
     setMemoDraft({ content: '', reminderDate: '' })
   }
 
   const handleTaxAuthorizationCheck = (company: AccountRow) => {
     recordWelcomeAudit('税务授权校验申请', `${company.code}-${company.name}`, '高', '待审批')
-    setOperationNotice(`${company.name} 的税务授权已进入本地校验队列；当前不会打开或提交任何真实外部系统。`)
-    warningToast('税务授权校验需要确认授权范围和办税人信息，当前仅记录申请')
+    setOperationNotice(`${company.name} 的税务授权已进入本地校验队列。`)
+    warningToast('税务授权校验已记录到本地队列')
   }
 
   const allChecked = rows.length > 0 && rows.every((row) => selectedRows.has(row.id))
-  const homeAgencyItems = agencyNavItems.filter((item) => item.id !== 'agency-accounts')
 
   const toggleAllRows = () => {
     if (allChecked) {
@@ -961,373 +1113,701 @@ export function Welcome() {
     })
   }
 
+  const buildRowActions = (company: AccountRow): RowActionItem[] => [
+    { id: 'collect', label: '创建采集预检', onClick: () => void handleCollect(company) },
+    { id: 'memo', label: '客户备忘录', onClick: () => handleMemoCompany(company) },
+    { id: 'edit', label: '编辑企业档案', onClick: () => void handleEditCompany(company) },
+    { id: 'auth', label: '校验税务授权', onClick: () => handleTaxAuthorizationCheck(company) },
+    { id: 'deactivate', label: '停用账套', onClick: () => handleDeactivateCompany(company) },
+    { id: 'delete', label: '提交删除审批', tone: 'danger', onClick: () => handleDeleteCompany(company) },
+  ]
+
+  const resetFilters = () => {
+    setSearchQuery('')
+    setAccountFilters({
+      region: '',
+      code: '',
+      taxId: '',
+      enterpriseType: '',
+      taxType: '',
+      collectStatus: '',
+      period: '',
+    })
+  }
+
   return (
-    <div className="min-h-screen bg-[#eef3f8] text-slate-900">
-      <input ref={companyImportRef} type="file" accept=".xlsx,.csv" onChange={handleCompanyImportFile} className="hidden" aria-label="导入企业档案" />
-      <header className="border-b border-slate-200 bg-[#f8fbff]">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between px-6 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded bg-[#1f65a7] text-sm font-semibold text-white">账</div>
-            <div>
-              <div className="text-base font-semibold">代理记账工作台</div>
-              <div className="text-xs text-slate-500">多企业做账、申报、风险和资料进度</div>
-            </div>
-          </div>
+    <DesktopShell
+      mode="agency"
+      headerLeft={
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+            代理机构工作台
+          </span>
+          {!isTauri && (
+            <span className="hidden rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300 sm:inline-flex">
+              浏览器预览模式
+            </span>
+          )}
         </div>
-      </header>
+      }
+      sidebarContent={(closeMobile) => (
+        <div className="space-y-0.5">
+          {AGENCY_NAV_GROUPS.map((item) => {
+            const active = item.matchPaths.includes(location.pathname)
+            return (
+              <Link
+                key={item.id}
+                to={item.path}
+                onClick={closeMobile}
+                className={cn(
+                  'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
+                    : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#19212b] dark:hover:text-white',
+                )}
+              >
+                <span
+                  className={cn(
+                    'shrink-0',
+                    active ? 'text-[#145369] dark:text-[#67c6df]' : 'text-slate-400 dark:text-slate-500',
+                  )}
+                >
+                  {agencyIcons[item.id]}
+                </span>
+                <span className="truncate">{item.label}</span>
+              </Link>
+            )
+          })}
+        </div>
+      )}
+    >
+      <main className="mx-auto w-full max-w-[1440px]">
+        <input
+          ref={companyImportRef}
+          type="file"
+          accept=".xlsx,.csv"
+          onChange={handleCompanyImportFile}
+          className="hidden"
+          aria-label="导入企业档案"
+        />
 
-      <main className="mx-auto max-w-[1440px] space-y-4 px-6 py-4">
-        <section className="min-w-0 space-y-4">
-          <div className="rounded border border-slate-200 bg-white">
-            <div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-              <div>
-                <h1 className="text-lg font-semibold">机构级批量工作</h1>
-                <p className="text-xs text-slate-500">这些功能面向全部客户账套，处理合同、批量申报、统计和自动化。</p>
-                {!isTauri && <p className="mt-1 text-xs text-amber-700">浏览器预览数据：企业、采集和备忘指标仅基于本机保存记录计算。</p>}
+        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+          {/* Compact Page Header + Inline Summary Pills */}
+          <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">账套管理</h1>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="客户账套概览指标">
+                <SummaryPill label="客户数" value={summaryStats.total} />
+                <SummaryPill label="启用" value={summaryStats.activeAccounts} tone="brand" />
+                <SummaryPill label="一般纳税人" value={summaryStats.generalTaxpayers} />
+                <SummaryPill label="小规模" value={summaryStats.smallTaxpayers} />
+                <SummaryPill label="待采集" value={summaryStats.pendingCollection} tone={summaryStats.pendingCollection > 0 ? 'amber' : 'neutral'} />
+                <SummaryPill label="风险" value={summaryStats.riskClients} tone={summaryStats.riskClients > 0 ? 'rose' : 'neutral'} />
+                <SummaryPill label="备忘" value={summaryStats.pendingMemos} />
               </div>
-              <span className="inline-flex w-fit rounded bg-[#eef6ff] px-2 py-1 text-xs font-medium text-[#1f65a7]">不进入单公司账套</span>
             </div>
-            <div className="grid gap-2 p-4 sm:grid-cols-2 lg:grid-cols-4">
-              {homeAgencyItems.map((item) => (
-                <Link key={item.id} to={item.path} className="group rounded border border-slate-200 bg-white p-3 hover:border-[#2d6fa8] hover:bg-[#f8fbff]">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 group-hover:text-[#1f65a7]">
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded bg-[#eef6ff] text-[#1f65a7]">{item.icon}</span>
-                    {item.label}
-                  </div>
-                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-slate-500">{item.description}</p>
-                </Link>
-              ))}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" onClick={handleImportCompanies}>
+                <UploadCloud className="h-3.5 w-3.5" />
+                导入
+              </Button>
+              <Button size="sm" variant="outline" onClick={handleExportCompanies}>
+                <Download className="h-3.5 w-3.5" />
+                导出
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => void handleCollect()}>
+                <CloudDownload className="h-3.5 w-3.5" />
+                采集
+              </Button>
+              {selectedRows.size > 0 && (
+                <RowActionMenu
+                  label={`已选 ${selectedRows.size} 户批量操作`}
+                  items={[
+                    { id: 'batch-collect', label: `批量采集 (${selectedRows.size})`, onClick: () => void handleCollect() },
+                    { id: 'batch-deactivate', label: `批量停用 (${selectedRows.size})`, onClick: handleBatchDeactivate },
+                    { id: 'batch-delete', label: `提交批量删除 (${selectedRows.size})`, tone: 'danger', onClick: handleBatchDelete },
+                  ]}
+                />
+              )}
+              <Button size="sm" onClick={() => resetCompanyEditor(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                新增账套
+              </Button>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-            {summaryMetrics.map(({ label, value, icon: Icon }) => (
-              <div key={label} className="rounded border border-slate-200 bg-white px-4 py-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-slate-500">{label}</span>
-                  <Icon className="h-4 w-4 text-[#2d6fa8]" />
+          {/* Compact Toolbar + Segmented Switches + Filter Bar */}
+          <div className="space-y-2.5 border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 dark:border-[#26303d] dark:bg-[#19212b]">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs dark:border-[#344254] dark:bg-[#0e131a]"
+                  aria-label="账套管理视图"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setAccountView('progress')}
+                    className={cn(
+                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      accountView === 'progress'
+                        ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300',
+                    )}
+                  >
+                    客户进度
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAccountView('archive')}
+                    className={cn(
+                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      accountView === 'archive'
+                        ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300',
+                    )}
+                  >
+                    账套档案
+                  </button>
                 </div>
-                <div className="mt-2 text-2xl font-semibold tabular-nums">{String(value)}</div>
-              </div>
-            ))}
-          </div>
 
-          <div className="rounded border border-slate-200 bg-white">
-            <div className="border-b border-slate-200 px-4 py-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h1 className="text-lg font-semibold">账套管理</h1>
-                  <p className="text-xs text-slate-500">客户进度汇总资料、账务、申报和缴款状态；账套档案用于维护企业基础资料。</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded border border-slate-300 bg-white p-0.5 text-sm dark:border-slate-700 dark:bg-[#0d0d0d]" aria-label="账套管理视图">
-                    <button type="button" onClick={() => setAccountView('progress')} className={cn('h-8 rounded px-3', accountView === 'progress' && 'bg-[#eef6ff] text-[#1f65a7] dark:bg-slate-800 dark:text-sky-300')}>客户进度</button>
-                    <button type="button" onClick={() => setAccountView('archive')} className={cn('h-8 rounded px-3', accountView === 'archive' && 'bg-[#eef6ff] text-[#1f65a7] dark:bg-slate-800 dark:text-sky-300')}>账套档案</button>
-                  </div>
-                  <div className="inline-flex rounded border border-slate-300 bg-white p-0.5 text-sm dark:border-slate-700 dark:bg-[#0d0d0d]">
-                    <button type="button" onClick={() => setStatusFilter('normal')} className={cn('h-8 rounded px-3', statusFilter === 'normal' && 'bg-[#eef6ff] text-[#1f65a7] dark:bg-slate-800 dark:text-sky-300')}>正常</button>
-                    <button type="button" onClick={() => setStatusFilter('disabled')} className={cn('h-8 rounded px-3', statusFilter === 'disabled' && 'bg-[#eef6ff] text-[#1f65a7] dark:bg-slate-800 dark:text-sky-300')}>停用</button>
-                  </div>
+                <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-xs dark:border-[#344254] dark:bg-[#0e131a]">
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('normal')}
+                    className={cn(
+                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      statusFilter === 'normal'
+                        ? 'bg-slate-100 text-slate-900 dark:bg-[#1c2430] dark:text-white'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
+                    )}
+                  >
+                    正常
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('disabled')}
+                    className={cn(
+                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      statusFilter === 'disabled'
+                        ? 'bg-slate-100 text-slate-900 dark:bg-[#1c2430] dark:text-white'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
+                    )}
+                  >
+                    停用
+                  </button>
                 </div>
               </div>
 
-              <div className="mt-4 grid gap-3 text-xs md:grid-cols-3 xl:grid-cols-5">
-                <FilterSelect label="地区" value={accountFilters.region} options={accountFilterOptions.region} onChange={(value) => setAccountFilters((filters) => ({ ...filters, region: value }))} />
+              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                <label className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="search"
+                    aria-label="搜索企业名称"
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="搜索企业名称、编码或税号"
+                    className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  aria-expanded={showAdvancedFilters}
+                  onClick={() => setShowAdvancedFilters((open) => !open)}
+                  className={cn(
+                    'inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors',
+                    showAdvancedFilters || activeFilterCount > 0
+                      ? 'border-[#145369] bg-[#e9f3f6] text-[#145369] dark:border-[#67c6df] dark:bg-[#132b36] dark:text-[#67c6df]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200',
+                  )}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>筛选</span>
+                  {activeFilterCount > 0 && (
+                    <span className="rounded bg-[#145369] px-1 text-[10px] text-white dark:bg-[#1e738e]">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                  <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showAdvancedFilters && 'rotate-180')} />
+                </button>
+
+                {selectedRows.size === 0 && (
+                  <div className="hidden items-center gap-1.5 sm:flex">
+                    <button
+                      type="button"
+                      onClick={handleBatchDeactivate}
+                      className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-300"
+                    >
+                      批量停用
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBatchDelete}
+                      className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-300"
+                    >
+                      批量删除
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {showAdvancedFilters && (
+              <div className="animate-fade-in grid gap-2.5 border-t border-slate-200 pt-2.5 text-xs dark:border-[#26303d] sm:grid-cols-2 lg:grid-cols-4">
                 <FilterField label="企业名称" value={searchQuery} onChange={setSearchQuery} placeholder="搜索企业名称" />
                 <FilterField label="企业编码" value={accountFilters.code} onChange={(value) => setAccountFilters((filters) => ({ ...filters, code: value }))} placeholder="输入编码" />
                 <FilterField label="纳税人识别号" value={accountFilters.taxId} onChange={(value) => setAccountFilters((filters) => ({ ...filters, taxId: value }))} placeholder="输入税号" />
+                <FilterSelect label="地区" value={accountFilters.region} options={accountFilterOptions.region} onChange={(value) => setAccountFilters((filters) => ({ ...filters, region: value }))} />
                 <FilterSelect label="企业类型" value={accountFilters.enterpriseType} options={accountFilterOptions.enterpriseType} onChange={(value) => setAccountFilters((filters) => ({ ...filters, enterpriseType: value }))} />
                 <FilterSelect label="纳税人资格" value={accountFilters.taxType} options={accountFilterOptions.taxType} onChange={(value) => setAccountFilters((filters) => ({ ...filters, taxType: value }))} />
                 <FilterSelect label="采集状态" value={accountFilters.collectStatus} options={accountFilterOptions.collectStatus} onChange={(value) => setAccountFilters((filters) => ({ ...filters, collectStatus: value }))} />
-                <FilterSelect label="主办会计" value={accountFilters.accountant} options={accountFilterOptions.accountant} onChange={(value) => setAccountFilters((filters) => ({ ...filters, accountant: value }))} />
-                <FilterSelect label="账期" value={accountFilters.period} options={accountFilterOptions.period} onChange={(value) => setAccountFilters((filters) => ({ ...filters, period: value }))} />
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <FilterSelect label="账期" value={accountFilters.period} options={accountFilterOptions.period} onChange={(value) => setAccountFilters((filters) => ({ ...filters, period: value }))} />
+                  </div>
+                  <Button size="sm" variant="ghost" onClick={resetFilters}>
+                    重置
+                  </Button>
+                </div>
               </div>
+            )}
+          </div>
 
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => { setEditingCompanyId(null); setNewCompany(emptyCompanyForm); setShowAddModal(true) }}><Plus className="h-4 w-4" />新增</Button>
-                <Button size="sm" variant="outline" onClick={handleImportCompanies}><UploadCloud className="h-4 w-4" />导入</Button>
-                <Button size="sm" variant="outline" onClick={handleExportCompanies}><Download className="h-4 w-4" />导出</Button>
-                <Button size="sm" variant="outline" onClick={() => handleCollect()}><CloudDownload className="h-4 w-4" />采集</Button>
-                <Button size="sm" variant="outline" onClick={handleBatchDelete}><Trash2 className="h-4 w-4" />批量删除</Button>
-                <Button size="sm" variant="outline" onClick={handleBatchDeactivate}><Ban className="h-4 w-4" />批量停用</Button>
-              </div>
+          {operationNotice && (
+            <div className="border-b border-sky-200 bg-sky-50/70 px-4 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
+              {operationNotice}
             </div>
+          )}
 
-            {operationNotice && (
-              <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-5 text-amber-800">
-                {operationNotice}
-              </div>
-            )}
+          {companyProgressError && (
+            <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+              客户进度暂时不可用：{companyProgressError}
+            </div>
+          )}
 
-            {companyProgressError && (
-              <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs leading-5 text-red-700 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200">
-                客户进度暂时不可用：{companyProgressError}
-              </div>
-            )}
-
-            {accountView === 'progress' && (
-              <>
-                <div className="hidden overflow-hidden xl:block">
-                  <table className="w-full table-fixed text-left text-xs">
-                    <colgroup>
-                      <col className="w-[3%]" />
-                      <col className="w-[20%]" />
-                      <col className="w-[8%]" />
-                      <col className="w-[13%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[11%]" />
-                      <col className="w-[7%]" />
-                      <col className="w-[9%]" />
-                      <col className="w-[7%]" />
-                    </colgroup>
-                    <thead className="bg-[#f3f7fb] text-xs font-semibold text-slate-600 dark:bg-slate-900 dark:text-slate-300">
+          {/* Progress View Table */}
+          {accountView === 'progress' && (
+            <>
+              <div className="hidden overflow-x-auto xl:block">
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[3%]" />
+                    <col className="w-[24%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[8%]" />
+                    <col className="w-[12%]" />
+                    <col className="w-[11%]" />
+                    <col className="w-[11%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[6%]" />
+                    <col className="w-[6%]" />
+                  </colgroup>
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-[#26303d] dark:bg-[#18202a] dark:text-slate-300">
+                    <tr>
+                      <th className="px-3 py-2.5">
+                        <input type="checkbox" aria-label="选择当前页全部账套" checked={allChecked} onChange={toggleAllRows} />
+                      </th>
+                      <th className="px-2 py-2.5">客户账套</th>
+                      <th className="px-2 py-2.5">纳税人资格</th>
+                      <th className="px-2 py-2.5">账期</th>
+                      <th className="px-2 py-2.5">资料采集</th>
+                      <th className="px-2 py-2.5">账务进度</th>
+                      <th className="px-2 py-2.5">申报进度</th>
+                      <th className="px-2 py-2.5">缴款进度</th>
+                      <th className="px-2 py-2.5">风险</th>
+                      <th className="px-3 py-2.5 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-[#222c38]">
+                    {accountPage.rows.length === 0 ? (
                       <tr>
-                        <th className="px-2 py-2"><input type="checkbox" aria-label="选择当前页全部账套" checked={allChecked} onChange={toggleAllRows} /></th>
-                        <th className="px-2 py-2">客户账套</th>
-                        <th className="px-2 py-2">账期</th>
-                        <th className="px-2 py-2">资料采集</th>
-                        <th className="px-2 py-2">账务进度</th>
-                        <th className="px-2 py-2">申报进度</th>
-                        <th className="px-2 py-2">缴款进度</th>
-                        <th className="px-2 py-2">风险</th>
-                        <th className="px-2 py-2">最近更新</th>
-                        <th className="px-2 py-2 text-center">操作</th>
+                        <td colSpan={10} className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                          当前筛选范围暂无客户账套，可点击右上角“新增账套”或“导入”。
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {accountPage.rows.map((company) => {
+                    ) : (
+                      accountPage.rows.map((company) => {
                         const progress = companyProgress[company.id]
                         return (
-                          <tr key={company.id} className="hover:bg-[#f8fbff] dark:hover:bg-slate-900/80">
-                            <td className="px-2 py-2 align-top"><input type="checkbox" aria-label={`选择账套 ${company.name}`} checked={selectedRows.has(company.id)} onChange={() => toggleRow(company.id)} /></td>
-                            <td className="px-2 py-2 align-top">
-                              <div className="flex min-w-0 items-start gap-2">
-                                <button type="button" onClick={() => handleMemoCompany(company)} className="shrink-0 text-[#1f65a7]" title={companyMemos[company.id]?.content || '添加备忘录'}>{companyMemos[company.id] ? '●' : '✎'}</button>
-                                <span className="min-w-0"><span className="block break-words font-medium">{company.name}</span><span className="mt-0.5 block font-mono text-[11px] text-slate-500">{company.code}</span></span>
+                          <tr key={company.id} className="transition-colors hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
+                            <td className="px-3 py-2.5 align-middle">
+                              <input
+                                type="checkbox"
+                                aria-label={`选择账套 ${company.name}`}
+                                checked={selectedRows.has(company.id)}
+                                onChange={() => toggleRow(company.id)}
+                              />
+                            </td>
+                            <td className="px-2 py-2.5 align-middle">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleMemoCompany(company)}
+                                  className={cn(
+                                    'flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] transition-colors',
+                                    companyMemos[company.id]
+                                      ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300'
+                                      : 'text-slate-400 hover:bg-slate-100 hover:text-[#145369] dark:hover:bg-[#222c3a]',
+                                  )}
+                                  title={companyMemos[company.id]?.content || '添加备忘录'}
+                                >
+                                  {companyMemos[company.id] ? '●' : '✎'}
+                                </button>
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSelectCompany(company.id)}
+                                    className="block max-w-full truncate text-left font-medium text-slate-900 hover:text-[#145369] dark:text-slate-100 dark:hover:text-[#67c6df]"
+                                  >
+                                    {company.name}
+                                  </button>
+                                  <div className="mt-0.5 truncate font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                    {company.code}
+                                    {company.taxId ? ` · ${company.taxId}` : ''}
+                                  </div>
+                                </div>
                               </div>
                             </td>
-                            <td className="px-2 py-2 align-top tabular-nums">{company.period}</td>
-                            <td className="px-2 py-2 align-top"><CollectionProgress progress={progress} /></td>
-                            <td className="px-2 py-2 align-top"><ProgressFraction done={progress?.approvedVoucherCount || 0} total={progress?.voucherCount || 0} emptyLabel="暂无凭证" /></td>
-                            <td className="px-2 py-2 align-top"><ProgressFraction done={progress?.declaredTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待取数" /></td>
-                            <td className="px-2 py-2 align-top"><ProgressFraction done={progress?.paidTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待申报" /></td>
-                            <td className="px-2 py-2 align-top"><RiskCount value={progress?.riskCount || 0} /></td>
-                            <td className="break-words px-2 py-2 align-top text-slate-500">{formatProgressTime(progress?.latestActivityAt)}</td>
-                            <td className="px-2 py-2 align-top">
-                              <div className="flex flex-col items-center gap-1 text-[#1f65a7]">
-                                <button type="button" onClick={() => handleSelectCompany(company.id)}>进入</button>
-                                <button type="button" onClick={() => handleCollect(company)}>采集</button>
+                            <td className="px-2 py-2.5 align-middle">
+                              <span className="inline-flex rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300">
+                                {company.taxType === '一般纳税人' ? '一般纳税人' : '小规模'}
+                              </span>
+                            </td>
+                            <td className="px-2 py-2.5 align-middle font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {company.period}
+                            </td>
+                            <td className="px-2 py-2.5 align-middle">
+                              <CollectionProgress progress={progress} />
+                            </td>
+                            <td className="px-2 py-2.5 align-middle">
+                              <ProgressFraction done={progress?.approvedVoucherCount || 0} total={progress?.voucherCount || 0} emptyLabel="暂无凭证" />
+                            </td>
+                            <td className="px-2 py-2.5 align-middle">
+                              <ProgressFraction done={progress?.declaredTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待取数" />
+                            </td>
+                            <td className="px-2 py-2.5 align-middle">
+                              <ProgressFraction done={progress?.paidTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待申报" />
+                            </td>
+                            <td className="px-2 py-2.5 align-middle">
+                              <RiskCount value={progress?.riskCount || 0} />
+                            </td>
+                            <td className="px-3 py-2.5 align-middle">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSelectCompany(company.id)}
+                                  className="text-xs font-medium text-[#145369] hover:underline dark:text-[#67c6df]"
+                                >
+                                  进入
+                                </button>
+                                <RowActionMenu label={`账套 ${company.name} 操作`} items={buildRowActions(company)} />
                               </div>
                             </td>
                           </tr>
                         )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="space-y-2 p-3 xl:hidden">
-                  {accountPage.rows.map((company) => {
-                    const progress = companyProgress[company.id]
-                    return (
-                      <article key={company.id} className="border border-slate-200 p-3 dark:border-slate-800">
-                        <div className="flex items-start justify-between gap-3">
-                          <label className="flex min-w-0 items-start gap-2">
-                            <input type="checkbox" aria-label={`选择账套 ${company.name}`} checked={selectedRows.has(company.id)} onChange={() => toggleRow(company.id)} />
-                            <span className="min-w-0"><span className="block break-words text-sm font-medium">{company.name}</span><span className="mt-0.5 block font-mono text-xs text-slate-500">{company.code} · {company.period}</span></span>
-                          </label>
-                          <RiskCount value={progress?.riskCount || 0} />
-                        </div>
-                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
-                          <div><dt className="text-slate-500">资料采集</dt><dd className="mt-0.5"><CollectionProgress progress={progress} /></dd></div>
-                          <div><dt className="text-slate-500">账务进度</dt><dd className="mt-0.5"><ProgressFraction done={progress?.approvedVoucherCount || 0} total={progress?.voucherCount || 0} emptyLabel="暂无凭证" /></dd></div>
-                          <div><dt className="text-slate-500">申报进度</dt><dd className="mt-0.5"><ProgressFraction done={progress?.declaredTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待取数" /></dd></div>
-                          <div><dt className="text-slate-500">缴款进度</dt><dd className="mt-0.5"><ProgressFraction done={progress?.paidTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待申报" /></dd></div>
-                        </dl>
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-slate-500">更新 {formatProgressTime(progress?.latestActivityAt)}</span>
-                          <span className="flex gap-3 text-[#1f65a7]"><button type="button" onClick={() => handleMemoCompany(company)}>备忘录</button><button type="button" onClick={() => handleCollect(company)}>采集</button><button type="button" onClick={() => handleSelectCompany(company.id)}>进入账套</button></span>
-                        </div>
-                      </article>
-                    )
-                  })}
-                </div>
-              </>
-            )}
-
-            {accountView === 'archive' && <div className="hidden overflow-hidden xl:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <colgroup>
-                  <col className="w-[3%]" />
-                  <col className="w-[4%]" />
-                  <col className="w-[5%]" />
-                  <col className="w-[12%]" />
-                  <col className="w-[8%]" />
-                  <col className="w-[7%]" />
-                  <col className="w-[10%]" />
-                  <col className="w-[4%]" />
-                  <col className="w-[9%]" />
-                  <col className="w-[5%]" />
-                  <col className="w-[7%]" />
-                  <col className="w-[5%]" />
-                  <col className="w-[5%]" />
-                  <col className="w-[9%]" />
-                  <col className="w-[7%]" />
-                </colgroup>
-                <thead className="bg-[#f3f7fb] text-xs font-semibold text-slate-600">
-                  <tr>
-                    <th className="px-2 py-2">
-                      <input type="checkbox" aria-label="选择当前页全部账套" checked={allChecked} onChange={toggleAllRows} />
-                    </th>
-                    <th className="px-2 py-2">企业标签</th>
-                    <th className="px-2 py-2">编码</th>
-                    <th className="px-2 py-2">企业名称</th>
-                    <th className="px-2 py-2">企业类型</th>
-                    <th className="px-2 py-2">纳税人资格</th>
-                    <th className="px-2 py-2">采集状态</th>
-                    <th className="px-2 py-2">信用等级</th>
-                    <th className="px-2 py-2">客户导入时间</th>
-                    <th className="px-2 py-2">主办会计</th>
-                    <th className="px-2 py-2">服务期限</th>
-                    <th className="px-2 py-2">部门主管</th>
-                    <th className="px-2 py-2">账期</th>
-                    <th className="px-2 py-2">主管税务机关</th>
-                    <th className="px-2 py-2 text-center">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {accountPage.rows.map((company) => (
-                    <tr key={company.id} className="hover:bg-[#f8fbff]">
-                      <td className="px-2 py-2 align-top"><input type="checkbox" aria-label={`选择账套 ${company.name}`} checked={selectedRows.has(company.id)} onChange={() => toggleRow(company.id)} /></td>
-                      <td className="break-words px-2 py-2 align-top text-[#1f65a7]" title={companyMemos[company.id]?.content || '暂无备忘录'}>{companyMemos[company.id] ? '●' : '✎'}</td>
-                      <td className="break-words px-2 py-2 align-top font-mono text-xs text-slate-500">{company.code}</td>
-                      <td className="break-words px-2 py-2 align-top font-medium">{company.name}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.enterpriseType}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.taxType}</td>
-                      <td className="break-words px-2 py-2 align-top"><CollectStatus value={company.collectStatus} /></td>
-                      <td className="break-words px-2 py-2 align-top">{company.credit}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.importedAt}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.accountant}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.servicePeriod}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.supervisor}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.period}</td>
-                      <td className="break-words px-2 py-2 align-top">{company.taxOffice}</td>
-                      <td className="px-2 py-2 align-top">
-                        <div className="flex flex-wrap justify-center gap-x-1 gap-y-1 text-[#1f65a7]">
-                          <button type="button" onClick={() => handleEditCompany(company)}>编辑</button>
-                          <button type="button" onClick={() => handleDeleteCompany(company)}>删除</button>
-                          <button type="button" onClick={() => handleDeactivateCompany(company)}>停用</button>
-                          <button type="button" onClick={() => handleMemoCompany(company)}>备忘录</button>
-                          <button type="button" onClick={() => handleSelectCompany(company.id)}>进入账套</button>
-                          <button type="button" onClick={() => handleTaxAuthorizationCheck(company)}>校验税务授权</button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>}
-            {accountView === 'archive' && <div className="space-y-2 p-3 xl:hidden">
-              {accountPage.rows.map((company) => (
-                <article key={company.id} className="border border-slate-200 p-3 dark:border-slate-800">
-                  <div className="flex items-start justify-between gap-3">
-                    <label className="flex min-w-0 items-start gap-2">
-                      <input type="checkbox" aria-label={`选择账套 ${company.name}`} checked={selectedRows.has(company.id)} onChange={() => toggleRow(company.id)} />
-                      <span className="min-w-0"><span className="block break-words text-sm font-medium">{company.name}</span><span className="mt-0.5 block font-mono text-xs text-slate-500">{company.code}</span></span>
-                    </label>
-                    <CollectStatus value={company.collectStatus} />
-                  </div>
-                  <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                    <div><dt className="text-slate-500">企业类型</dt><dd className="mt-0.5 break-words">{company.enterpriseType}</dd></div>
-                    <div><dt className="text-slate-500">纳税资格</dt><dd className="mt-0.5">{company.taxType}</dd></div>
-                    <div><dt className="text-slate-500">主办会计</dt><dd className="mt-0.5">{company.accountant}</dd></div>
-                    <div><dt className="text-slate-500">账期</dt><dd className="mt-0.5">{company.period}</dd></div>
-                  </dl>
-                  <div className="mt-3 flex flex-wrap gap-x-3 gap-y-2 text-xs text-[#1f65a7]">
-                    <button type="button" onClick={() => handleEditCompany(company)}>编辑</button>
-                    <button type="button" onClick={() => handleDeleteCompany(company)}>删除</button>
-                    <button type="button" onClick={() => handleDeactivateCompany(company)}>停用</button>
-                    <button type="button" onClick={() => handleMemoCompany(company)}>备忘录</button>
-                    <button type="button" onClick={() => handleSelectCompany(company.id)}>进入账套</button>
-                    <button type="button" onClick={() => handleTaxAuthorizationCheck(company)}>校验税务授权</button>
-                  </div>
-                </article>
-              ))}
-            </div>}
-            <OperationalPagination
-              page={accountPage}
-              onPageChange={setAccountPageNumber}
-              onPageSizeChange={(size) => { setAccountPageSize(size); setAccountPageNumber(1) }}
-            />
-          </div>
-        </section>
-      </main>
-
-      {pendingRiskAction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" role="dialog" aria-modal="true" aria-label="确认高风险账套操作">
-          <div className="w-full max-w-md rounded border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-950">
-            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-700">
-              <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                {pendingRiskAction.action === 'delete' ? '提交删除审批' : '确认停用账套'}
-              </h2>
-              <p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-300">
-                {pendingRiskAction.action === 'delete'
-                  ? '删除属于高风险操作。确认后仅提交本地审批申请，审批通过前不会删除任何账套数据。'
-                  : '停用后账套将不再出现在正常列表中，可在停用账套中查看。'}
-              </p>
-            </div>
-            <div className="px-5 py-4">
-              <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
-                操作对象：{pendingRiskAction.label}
-              </p>
-            </div>
-            <div className="flex justify-end gap-3 border-t border-slate-200 px-5 py-4 dark:border-slate-700">
-              <Button variant="secondary" onClick={() => setPendingRiskAction(null)}>取消</Button>
-              <Button onClick={() => { void confirmCompanyRiskAction() }}>
-                {pendingRiskAction.action === 'delete' ? '提交删除审批' : '确认停用'}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {memoCompany && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="客户备忘录">
-          <form onSubmit={(event) => { event.preventDefault(); handleSaveCompanyMemo() }} className="w-full max-w-lg rounded border border-slate-200 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div>
-                <h2 className="text-lg font-semibold text-slate-900">客户备忘录</h2>
-                <p className="mt-1 text-xs text-slate-500">{memoCompany.code}｜{memoCompany.name}</p>
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
-              <button type="button" onClick={() => setMemoCompany(null)} className="text-2xl text-slate-400 hover:text-slate-600">×</button>
-            </div>
-            <div className="space-y-4 px-5 py-4">
-              <label className="block text-sm font-medium text-slate-700">
-                备忘内容
-                <textarea required rows={5} value={memoDraft.content} onChange={(event) => setMemoDraft((draft) => ({ ...draft, content: event.target.value }))} placeholder="记录客户沟通、待补资料或服务跟进事项" className="mt-2 w-full resize-y rounded border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7]" />
-              </label>
-              <label className="block text-sm font-medium text-slate-700">
-                提醒日期
-                <input type="date" value={memoDraft.reminderDate} onChange={(event) => setMemoDraft((draft) => ({ ...draft, reminderDate: event.target.value }))} className="mt-2 h-9 w-full rounded border border-slate-300 px-3 text-sm text-slate-900 outline-none focus:border-[#1f65a7]" />
-              </label>
-              <p className="text-xs text-slate-500">{isTauri ? '备忘录保存至本地数据库，并写入操作留痕；客户附件请在对应账套的附件中心登记。' : '浏览器预览仅临时保存于本机浏览器；桌面端会保存至本地数据库。'}</p>
-            </div>
-            <div className="flex justify-end gap-3 border-t border-slate-200 px-5 py-4">
-              <Button variant="secondary" onClick={() => setMemoCompany(null)}>取消</Button>
-              <Button type="submit">保存备忘录</Button>
-            </div>
-          </form>
-        </div>
-      )}
 
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label={editingCompanyId ? '编辑企业' : '新增企业'}>
-          <div className="flex max-h-[92vh] w-full max-w-[1180px] flex-col rounded border border-slate-200 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <h2 className="text-2xl font-semibold">{editingCompanyId ? '编辑企业' : '新增企业'}</h2>
-              <button type="button" onClick={() => { setShowAddModal(false); setEditingCompanyId(null); setNewCompany(emptyCompanyForm) }} className="text-2xl text-slate-400 hover:text-slate-600">×</button>
+              <div className="divide-y divide-slate-100 dark:divide-[#222c38] xl:hidden">
+                {accountPage.rows.map((company) => {
+                  const progress = companyProgress[company.id]
+                  return (
+                    <article key={company.id} className="p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <label className="flex min-w-0 items-start gap-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`选择账套 ${company.name}`}
+                            checked={selectedRows.has(company.id)}
+                            onChange={() => toggleRow(company.id)}
+                          />
+                          <span className="min-w-0">
+                            <span className="block break-words text-sm font-medium text-slate-900 dark:text-slate-100">
+                              {company.name}
+                            </span>
+                            <span className="mt-0.5 block font-mono text-xs tabular-nums text-slate-500">
+                              {company.code} · {company.period}
+                            </span>
+                          </span>
+                        </label>
+                        <RiskCount value={progress?.riskCount || 0} />
+                      </div>
+                      <dl className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                        <div>
+                          <dt className="text-slate-500">资料采集</dt>
+                          <dd className="mt-0.5"><CollectionProgress progress={progress} /></dd>
+                        </div>
+                        <div>
+                          <dt className="text-slate-500">账务进度</dt>
+                          <dd className="mt-0.5"><ProgressFraction done={progress?.approvedVoucherCount || 0} total={progress?.voucherCount || 0} emptyLabel="暂无凭证" /></dd>
+                        </div>
+                        <div>
+                          <dt className="text-slate-500">申报进度</dt>
+                          <dd className="mt-0.5"><ProgressFraction done={progress?.declaredTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待取数" /></dd>
+                        </div>
+                        <div>
+                          <dt className="text-slate-500">缴款进度</dt>
+                          <dd className="mt-0.5"><ProgressFraction done={progress?.paidTaxTaskCount || 0} total={progress?.taxTaskCount || 0} emptyLabel="待申报" /></dd>
+                        </div>
+                      </dl>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-500">更新 {formatProgressTime(progress?.latestActivityAt)}</span>
+                        <div className="flex items-center gap-3">
+                          <button type="button" onClick={() => void handleSelectCompany(company.id)} className="font-medium text-[#145369] dark:text-[#67c6df]">
+                            进入账套
+                          </button>
+                          <RowActionMenu label={`账套 ${company.name} 操作`} items={buildRowActions(company)} />
+                        </div>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Archive View Table */}
+          {accountView === 'archive' && (
+            <>
+              <div className="hidden overflow-x-auto xl:block">
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[3%]" />
+                    <col className="w-[8%]" />
+                    <col className="w-[17%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[12%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[8%]" />
+                  </colgroup>
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-[#26303d] dark:bg-[#18202a] dark:text-slate-300">
+                    <tr>
+                      <th className="px-3 py-2.5">
+                        <input type="checkbox" aria-label="选择当前页全部账套" checked={allChecked} onChange={toggleAllRows} />
+                      </th>
+                      <th className="px-2 py-2.5">编码</th>
+                      <th className="px-2 py-2.5">企业名称</th>
+                      <th className="px-2 py-2.5">纳税人识别号</th>
+                      <th className="px-2 py-2.5">企业类型</th>
+                      <th className="px-2 py-2.5">纳税人资格</th>
+                      <th className="px-2 py-2.5">采集状态</th>
+                      <th className="px-2 py-2.5">服务期限</th>
+                      <th className="px-2 py-2.5">主管税务机关</th>
+                      <th className="px-3 py-2.5 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-[#222c38]">
+                    {accountPage.rows.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="px-4 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                          当前筛选范围暂无客户档案。
+                        </td>
+                      </tr>
+                    ) : (
+                      accountPage.rows.map((company) => (
+                        <tr key={company.id} className="transition-colors hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
+                          <td className="px-3 py-2.5 align-middle">
+                            <input type="checkbox" aria-label={`选择账套 ${company.name}`} checked={selectedRows.has(company.id)} onChange={() => toggleRow(company.id)} />
+                          </td>
+                          <td className="truncate px-2 py-2.5 align-middle font-mono tabular-nums text-slate-500">{company.code}</td>
+                          <td className="px-2 py-2.5 align-middle">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleMemoCompany(company)}
+                                className="shrink-0 text-slate-400 hover:text-[#145369]"
+                                title={companyMemos[company.id]?.content || '暂无备忘录'}
+                              >
+                                {companyMemos[company.id] ? '●' : '✎'}
+                              </button>
+                              <span className="truncate font-medium text-slate-900 dark:text-slate-100">{company.name}</span>
+                            </div>
+                          </td>
+                          <td className="truncate px-2 py-2.5 align-middle font-mono tabular-nums text-slate-600 dark:text-slate-300">{company.taxId || '-'}</td>
+                          <td className="truncate px-2 py-2.5 align-middle text-slate-600 dark:text-slate-300">{company.enterpriseType}</td>
+                          <td className="px-2 py-2.5 align-middle">{company.taxType}</td>
+                          <td className="px-2 py-2.5 align-middle"><CollectStatus value={company.collectStatus} /></td>
+                          <td className="truncate px-2 py-2.5 align-middle tabular-nums text-slate-600 dark:text-slate-300">{company.servicePeriod}</td>
+                          <td className="truncate px-2 py-2.5 align-middle text-slate-600 dark:text-slate-300">{company.taxOffice}</td>
+                          <td className="px-3 py-2.5 align-middle">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleSelectCompany(company.id)}
+                                className="text-xs font-medium text-[#145369] hover:underline dark:text-[#67c6df]"
+                              >
+                                进入
+                              </button>
+                              <RowActionMenu label={`账套 ${company.name} 操作`} items={buildRowActions(company)} />
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-[#222c38] xl:hidden">
+                {accountPage.rows.map((company) => (
+                  <article key={company.id} className="p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <label className="flex min-w-0 items-start gap-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`选择账套 ${company.name}`}
+                          checked={selectedRows.has(company.id)}
+                          onChange={() => toggleRow(company.id)}
+                        />
+                        <span className="min-w-0">
+                          <span className="block break-words text-sm font-medium">{company.name}</span>
+                          <span className="mt-0.5 block font-mono text-xs text-slate-500">{company.code}</span>
+                        </span>
+                      </label>
+                      <CollectStatus value={company.collectStatus} />
+                    </div>
+                    <dl className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                      <div><dt className="text-slate-500">企业类型</dt><dd className="mt-0.5 break-words">{company.enterpriseType}</dd></div>
+                      <div><dt className="text-slate-500">纳税资格</dt><dd className="mt-0.5">{company.taxType}</dd></div>
+                      <div><dt className="text-slate-500">账期</dt><dd className="mt-0.5">{company.period}</dd></div>
+                      <div><dt className="text-slate-500">税号</dt><dd className="mt-0.5 truncate font-mono">{company.taxId || '-'}</dd></div>
+                    </dl>
+                    <div className="mt-3 flex items-center justify-end gap-3 text-xs">
+                      <button type="button" onClick={() => void handleSelectCompany(company.id)} className="font-medium text-[#145369] dark:text-[#67c6df]">
+                        进入账套
+                      </button>
+                      <RowActionMenu label={`账套 ${company.name} 操作`} items={buildRowActions(company)} />
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </>
+          )}
+
+          <OperationalPagination
+            page={accountPage}
+            onPageChange={setAccountPageNumber}
+            onPageSizeChange={(size) => {
+              setAccountPageSize(size)
+              setAccountPageNumber(1)
+            }}
+          />
+        </section>
+
+        {pendingRiskAction && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]" role="dialog" aria-modal="true" aria-label="确认高风险账套操作">
+            <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white shadow-elevated dark:border-[#344254] dark:bg-[#141b23]">
+              <div className="border-b border-slate-200 px-5 py-4 dark:border-[#26303d]">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {pendingRiskAction.action === 'delete' ? '提交删除审批' : '确认停用账套'}
+                </h2>
+                <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                  {pendingRiskAction.action === 'delete'
+                    ? '删除属于高风险操作。确认后仅提交本地审批申请，审批通过前不会删除任何账套数据。'
+                    : '停用后账套将不再出现在正常列表中，可在停用账套中查看。'}
+                </p>
+              </div>
+              <div className="px-5 py-4">
+                <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                  操作对象：{pendingRiskAction.label}
+                </p>
+              </div>
+              <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-[#26303d]">
+                <Button size="sm" variant="secondary" onClick={() => setPendingRiskAction(null)}>取消</Button>
+                <Button size="sm" onClick={() => { void confirmCompanyRiskAction() }}>
+                  {pendingRiskAction.action === 'delete' ? '提交删除审批' : '确认停用'}
+                </Button>
+              </div>
             </div>
-            <div className="min-h-0 flex-1 overflow-auto px-4 py-5 sm:px-8 sm:py-6">
+          </div>
+        )}
+
+        {memoCompany && (
+          <div role="dialog" aria-modal="true" aria-label="客户备忘录">
+            <DetailDrawer
+              title="客户备忘录"
+              subtitle={`${memoCompany.code} · ${memoCompany.name}`}
+              widthClass="max-w-md"
+              includeDialogRole={false}
+              onClose={() => setMemoCompany(null)}
+              footer={
+                <>
+                  <Button size="sm" variant="secondary" onClick={() => setMemoCompany(null)}>
+                    取消
+                  </Button>
+                  <Button size="sm" type="submit" form="company-memo-form">
+                    保存备忘录
+                  </Button>
+                </>
+              }
+            >
+              <form
+                id="company-memo-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void handleSaveCompanyMemo()
+                }}
+                className="space-y-4 p-5"
+              >
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  备忘内容
+                  <textarea
+                    required
+                    rows={6}
+                    value={memoDraft.content}
+                    onChange={(event) => setMemoDraft((draft) => ({ ...draft, content: event.target.value }))}
+                    placeholder="记录客户沟通、待补资料或服务跟进事项"
+                    className="mt-1.5 w-full resize-y rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  提醒日期
+                  <input
+                    type="date"
+                    value={memoDraft.reminderDate}
+                    onChange={(event) => setMemoDraft((draft) => ({ ...draft, reminderDate: event.target.value }))}
+                    className="mt-1.5 h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+                  />
+                </label>
+                <p className="text-[11px] leading-5 text-slate-500 dark:text-slate-400">
+                  {isTauri ? '备忘录保存至本地数据库并保留留痕。' : '浏览器预览仅临时保存于本机浏览器。'}
+                </p>
+              </form>
+            </DetailDrawer>
+          </div>
+        )}
+
+        {showAddModal && (
+          <DocumentDialog title={editingCompanyId ? '编辑企业' : '新增企业'} onClose={() => resetCompanyEditor()} busy={companySaveBusy} width="max-w-[1040px]">
+            {companyEditError && (
+              <p role="alert" className="break-words border-b border-rose-200 px-5 py-3 text-xs text-rose-700 dark:border-rose-900 dark:text-rose-300">
+                {companyEditError}
+              </p>
+            )}
+            {companySaveUncertain && (
+              <div className="flex items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs dark:border-amber-900 dark:bg-amber-950/30">
+                <p>上次保存结果待核对，不能重复保存。</p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const row = realRows.find((item) => item.id === editingCompanyId)
+                    if (row) void handleEditCompany(row)
+                  }}
+                >
+                  重新读取企业资料
+                </Button>
+              </div>
+            )}
+            <fieldset disabled={companySaveBusy || companySaveUncertain} className="min-w-0 px-5 py-5 sm:px-7">
               <FormSection title="企业基本信息">
                 <FormRow label="企业名称" required className="xl:col-span-2">
                   <TextInput value={newCompany.name} onChange={(value) => setNewCompany({ ...newCompany, name: value })} />
@@ -1336,7 +1816,7 @@ export function Welcome() {
                   <ChinaRegionSelect required value={newCompany} onChange={(region) => setNewCompany({ ...newCompany, ...region })} />
                 </FormRow>
                 <FormRow label="纳税人资格" required>
-                  <div className="flex h-9 items-center gap-4">
+                  <div className="flex h-8 items-center gap-4">
                     <Radio checked={newCompany.taxpayerType === 'general'} label="一般纳税人" onChange={() => setNewCompany({ ...newCompany, taxpayerType: 'general' })} />
                     <Radio checked={newCompany.taxpayerType === 'small'} label="小规模纳税人" onChange={() => setNewCompany({ ...newCompany, taxpayerType: 'small' })} />
                   </div>
@@ -1345,19 +1825,46 @@ export function Welcome() {
                   <TextInput value={newCompany.taxId} onChange={(value) => setNewCompany({ ...newCompany, taxId: value })} />
                 </FormRow>
                 <FormRow label="企业编码">
-                  <TextInput value={newCompany.code} onChange={(value) => setNewCompany({ ...newCompany, code: value })} placeholder="不填则自动生成" />
+                  <TextInput value={newCompany.code} onChange={(value) => setNewCompany({ ...newCompany, code: value })} placeholder={editingCompanyId ? '企业编码不能为空' : '不填则自动生成'} />
                 </FormRow>
               </FormSection>
 
-              <FormSection title="账套信息" warning="温馨提示：请选择正确的会计制度和启用期间，会计制度启用后无法修改，有业务数据后启用期间无法修改！">
+              <FormSection title="账套信息" warning="会计制度启用后无法修改，有业务数据后启用期间无法修改。">
                 <FormRow label="会计制度" required>
-                  <Select value={newCompany.accountingSystem} onChange={(value) => setNewCompany({ ...newCompany, accountingSystem: value as AccountingSystem })} options={Object.keys(accountingSystemLabels)} labels={accountingSystemLabels} />
+                  {editingCompanyContext?.policy_locked ? (
+                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                      {accountingSystemLabels[editingCompanyContext.company.accounting_system || ''] || editingCompanyContext.company.accounting_system || '未登记'}
+                    </span>
+                  ) : (
+                    <Select
+                      value={newCompany.accountingSystem}
+                      onChange={(value) => setNewCompany({ ...newCompany, accountingSystem: value as AccountingSystem })}
+                      options={['', ...withCurrentReferenceOption(Object.keys(accountingSystemLabels), newCompany.accountingSystem)]}
+                      labels={{ '': '未登记', ...accountingSystemLabels }}
+                    />
+                  )}
                 </FormRow>
                 <FormRow label="启用期间" required>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Select value={String(newCompany.enableYear)} onChange={(value) => setNewCompany({ ...newCompany, enableYear: Number(value) })} options={buildEnableYearOptions(currentYear, String(newCompany.enableYear))} />
-                    <Select value={String(newCompany.enableMonth)} onChange={(value) => setNewCompany({ ...newCompany, enableMonth: Number(value) })} options={Array.from({ length: 12 }, (_, index) => String(index + 1))} labels={Object.fromEntries(Array.from({ length: 12 }, (_, index) => [String(index + 1), `${index + 1}月`]))} />
-                  </div>
+                  {editingCompanyContext?.policy_locked ? (
+                    <span aria-label="已登记启用期间" className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                      {editingCompanyContext.company.enable_year ?? '未登记'} 年 / {editingCompanyContext.company.enable_month ?? '未登记'} 月
+                    </span>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Select
+                        value={newCompany.enableYear ? String(newCompany.enableYear) : ''}
+                        onChange={(value) => setNewCompany({ ...newCompany, enableYear: Number(value) })}
+                        options={['', ...buildEnableYearOptions(currentYear, String(newCompany.enableYear))]}
+                        labels={{ '': '未登记' }}
+                      />
+                      <Select
+                        value={newCompany.enableMonth ? String(newCompany.enableMonth) : ''}
+                        onChange={(value) => setNewCompany({ ...newCompany, enableMonth: Number(value) })}
+                        options={['', ...Array.from({ length: 12 }, (_, index) => String(index + 1))]}
+                        labels={{ '': '未登记', ...Object.fromEntries(Array.from({ length: 12 }, (_, index) => [String(index + 1), `${index + 1}月`])) }}
+                      />
+                    </div>
+                  )}
                 </FormRow>
                 <FormRow label="服务期限起">
                   <TextInput type="date" value={newCompany.serviceStart} onChange={(value) => setNewCompany({ ...newCompany, serviceStart: value })} />
@@ -1369,20 +1876,18 @@ export function Welcome() {
                   <Select value={newCompany.industry} onChange={(value) => setNewCompany({ ...newCompany, industry: value })} options={['', ...withCurrentReferenceOption(industryOptions, newCompany.industry)]} labels={{ '': '--请选择--' }} />
                 </FormRow>
                 <FormRow label="企业类型">
-                  <Select value={newCompany.enterpriseType} onChange={(value) => setNewCompany({ ...newCompany, enterpriseType: value })} options={withCurrentReferenceOption(enterpriseTypeOptions, newCompany.enterpriseType)} />
+                  <Select value={newCompany.enterpriseType} onChange={(value) => setNewCompany({ ...newCompany, enterpriseType: value })} options={['', ...withCurrentReferenceOption(enterpriseTypeOptions, newCompany.enterpriseType)]} labels={{ '': '未登记' }} />
                 </FormRow>
               </FormSection>
 
               <FormSection title="税务授权信息">
-                <FormRow label="人员" required>
-                  <div>
-                    <Select value={newCompany.taxLoginPerson} onChange={(value) => setNewCompany({ ...newCompany, taxLoginPerson: value })} options={['', '法人', '财务负责人', '办税员']} labels={{ '': '---请选择人员---' }} />
-                  </div>
+                <FormRow label="人员" required={!editingCompanyId}>
+                  <Select value={newCompany.taxLoginPerson} onChange={(value) => setNewCompany({ ...newCompany, taxLoginPerson: value })} options={['', '法人', '财务负责人', '办税员']} labels={{ '': '---请选择人员---' }} />
                 </FormRow>
                 <FormRow label="授权身份">
                   <Select value={newCompany.taxLoginIdentity} onChange={(value) => setNewCompany({ ...newCompany, taxLoginIdentity: value })} options={['', '法人', '财务负责人', '办税员', '代理记账人员']} labels={{ '': '--请选择--' }} />
                 </FormRow>
-                <FormRow label="授权方式" required>
+                <FormRow label="授权方式" required={!editingCompanyId}>
                   <Select value={newCompany.taxLoginMethod} onChange={(value) => setNewCompany({ ...newCompany, taxLoginMethod: value })} options={['', '电子税务局授权', '办税人员授权', '代理记账授权']} labels={{ '': '---请选择授权方式---' }} />
                 </FormRow>
                 <FormRow label="账号标识（脱敏）">
@@ -1390,49 +1895,109 @@ export function Welcome() {
                 </FormRow>
               </FormSection>
 
-              <FormSection title="个税授权方式">
-                <FormRow label="授权状态" required>
+              <FormSection title="个税与工商联络">
+                <FormRow label="个税授权状态" required>
                   <Select value={newCompany.individualVerifyMethod} onChange={(value) => setNewCompany({ ...newCompany, individualVerifyMethod: value })} options={['待确认', '自然人电子税务局授权', '办税人员授权']} />
                 </FormRow>
-              </FormSection>
-
-              <FormSection title="工商授权联系人">
-                <FormRow label="联系人手机号码（脱敏）">
+                <FormRow label="联系人手机（脱敏）">
                   <TextInput value={newCompany.businessContactPhone} onChange={(value) => setNewCompany({ ...newCompany, businessContactPhone: value })} />
                 </FormRow>
                 <FormRow label="联系人邮箱">
                   <TextInput value={newCompany.businessContactEmail} onChange={(value) => setNewCompany({ ...newCompany, businessContactEmail: value })} />
                 </FormRow>
               </FormSection>
+            </fieldset>
+            <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3 dark:border-[#26303d] dark:bg-[#19212b]">
+              <Button size="sm" disabled={companySaveBusy} variant="secondary" onClick={() => resetCompanyEditor()}>取消</Button>
+              {!editingCompanyId && (
+                <Button size="sm" variant="outline" onClick={() => void handleCreateCompany(true).catch((error) => setCompanyEditError(String(error)))}>
+                  保存并新增
+                </Button>
+              )}
+              <Button size="sm" disabled={companySaveBusy || companySaveUncertain} onClick={() => void handleCreateCompany(false).catch((error) => setCompanyEditError(String(error)))}>
+                保存
+              </Button>
             </div>
-            <div className="flex justify-end gap-3 border-t border-slate-200 bg-white px-5 py-4">
-              <Button onClick={() => handleCreateCompany(false)}>保存</Button>
-              {!editingCompanyId && <Button onClick={() => handleCreateCompany(true)}>保存并新增</Button>}
-              <Button variant="secondary" onClick={() => { setShowAddModal(false); setEditingCompanyId(null); setNewCompany(emptyCompanyForm) }}>取消</Button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+          </DocumentDialog>
+        )}
+      </main>
+    </DesktopShell>
   )
 }
 
-function FilterField({ label, value, placeholder, onChange }: { label: string; value?: string; placeholder?: string; onChange?: (value: string) => void }) {
+function SummaryPill({
+  label,
+  value,
+  tone = 'neutral',
+}: {
+  label: string
+  value: number
+  tone?: 'neutral' | 'brand' | 'amber' | 'rose'
+}) {
+  const classes = {
+    neutral: 'border-slate-200 bg-slate-50 text-slate-700 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300',
+    brand: 'border-[#b7d5df] bg-[#e9f3f6] text-[#145369] dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]',
+    amber: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300',
+    rose: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300',
+  }[tone]
+
+  return (
+    <span className={cn('inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium tabular-nums', classes)}>
+      <span className="font-normal">{label}</span>
+      <span className="font-semibold">{value}</span>
+    </span>
+  )
+}
+
+function FilterField({
+  label,
+  value,
+  placeholder,
+  onChange,
+}: {
+  label: string
+  value?: string
+  placeholder?: string
+  onChange?: (value: string) => void
+}) {
   return (
     <label className="block">
-      <span className="mb-1 block font-medium text-slate-600">{label}</span>
-      <input value={value ?? ''} onChange={(event) => onChange?.(event.target.value)} placeholder={placeholder || '请输入'} className="h-9 w-full rounded border border-slate-300 bg-white px-3 text-sm outline-none focus:border-[#1f65a7]" />
+      <span className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">{label}</span>
+      <input
+        value={value ?? ''}
+        onChange={(event) => onChange?.(event.target.value)}
+        placeholder={placeholder || '请输入'}
+        className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+      />
     </label>
   )
 }
 
-function FilterSelect({ label, value, options, onChange }: { label: string; value: string; options: string[]; onChange: (value: string) => void }) {
+function FilterSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string
+  value: string
+  options: string[]
+  onChange: (value: string) => void
+}) {
   return (
     <label className="block">
-      <span className="mb-1 block font-medium text-slate-600">{label}</span>
-      <select value={value} onChange={(event) => onChange(event.target.value)} className="h-9 w-full rounded border border-slate-300 bg-white px-3 text-sm outline-none focus:border-[#1f65a7]">
+      <span className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">{label}</span>
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+      >
         <option value="">全部</option>
-        {options.map((option) => <option key={option} value={option}>{option === '-' ? '未设置' : option}</option>)}
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {option === '-' ? '未设置' : option}
+          </option>
+        ))}
       </select>
     </label>
   )
@@ -1444,50 +2009,62 @@ function formatProgressTime(value?: string | null) {
 }
 
 function ProgressFraction({ done, total, emptyLabel }: { done: number; total: number; emptyLabel: string }) {
-  if (total <= 0) return <span className="text-slate-500">{emptyLabel}</span>
+  if (total <= 0) return <span className="text-slate-400 dark:text-slate-500">{emptyLabel}</span>
   const completed = done >= total
   return (
-    <span className={cn('font-medium tabular-nums', completed ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300')}>
-      {done}/{total} {completed ? '已完成' : '处理中'}
+    <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-slate-700 dark:text-slate-200">
+      <span className={cn('h-1.5 w-1.5 rounded-full', completed ? 'bg-emerald-500' : 'bg-amber-500')} />
+      <span>{done}/{total}</span>
+      <span className="text-[11px] text-slate-500 dark:text-slate-400">{completed ? '已完成' : '处理中'}</span>
     </span>
   )
 }
 
 function CollectionProgress({ progress }: { progress?: AgencyCompanyProgress }) {
-  if (!progress || progress.invoiceCount <= 0) return <span className="text-slate-500">待采集</span>
+  if (!progress || progress.invoiceCount <= 0) return <span className="text-slate-400 dark:text-slate-500">待采集</span>
   const ready = progress.invoiceCount - progress.invoicePendingCount
   return <ProgressFraction done={ready} total={progress.invoiceCount} emptyLabel="待采集" />
 }
 
 function RiskCount({ value }: { value: number }) {
-  return value > 0
-    ? <span className="font-medium tabular-nums text-red-700 dark:text-red-300">{value} 项</span>
-    : <span className="font-medium text-emerald-700 dark:text-emerald-300">无</span>
+  return value > 0 ? (
+    <span className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+      {value} 项
+    </span>
+  ) : (
+    <span className="text-slate-500 dark:text-slate-400">正常</span>
+  )
 }
 
 function CollectStatus({ value }: { value: string }) {
-  const cls = value.includes('失败') ? 'text-red-600' : value.includes('警告') || value.includes('待处理') ? 'text-amber-600' : value.includes('成功') || value.includes('已采集') ? 'text-blue-600' : 'text-slate-500'
+  const cls = value.includes('失败')
+    ? 'text-rose-600 dark:text-rose-300'
+    : value.includes('警告') || value.includes('待处理')
+      ? 'text-amber-700 dark:text-amber-300'
+      : value.includes('成功') || value.includes('已采集')
+        ? 'text-[#145369] dark:text-[#67c6df]'
+        : 'text-slate-500 dark:text-slate-400'
   return <span className={cn('font-medium', cls)}>{value}</span>
 }
 
 function FormSection({ title, warning, children }: { title: string; warning?: string; children: React.ReactNode }) {
   return (
-    <section className="mb-6">
-      <div className="mb-3 flex flex-wrap items-center gap-4">
-        <h3 className="w-36 text-base font-semibold text-slate-800">{title}</h3>
-        {warning && <p className="text-sm font-semibold text-red-600">{warning}</p>}
+    <section className="mb-5 last:mb-0">
+      <div className="mb-3 flex flex-wrap items-center gap-3 border-b border-slate-100 pb-2 dark:border-[#26303d]">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-800 dark:text-slate-200">{title}</h3>
+        {warning && <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">{warning}</p>}
       </div>
-      <div className="grid gap-x-8 gap-y-3 xl:grid-cols-2">{children}</div>
+      <div className="grid gap-x-6 gap-y-2.5 xl:grid-cols-2">{children}</div>
     </section>
   )
 }
 
 function FormRow({ label, required, children, className }: { label: string; required?: boolean; children: React.ReactNode; className?: string }) {
   return (
-    <label className={cn('grid min-w-0 grid-cols-1 items-center gap-1 sm:grid-cols-[160px_minmax(0,1fr)] sm:gap-3', className)}>
-      <span className="text-left text-sm font-semibold text-slate-700 sm:text-right">
+    <label className={cn('grid min-w-0 grid-cols-1 items-center gap-1 sm:grid-cols-[140px_minmax(0,1fr)] sm:gap-3', className)}>
+      <span className="text-left text-xs font-medium text-slate-600 dark:text-slate-300 sm:text-right">
         {label}
-        {required && <span className="ml-1 rounded bg-red-500 px-1 py-0.5 text-[11px] text-white">必须</span>}
+        {required && <span aria-hidden="true" className="ml-0.5 text-rose-600 dark:text-rose-400">*</span>}
       </span>
       {children}
     </label>
@@ -1495,14 +2072,38 @@ function FormRow({ label, required, children, className }: { label: string; requ
 }
 
 function TextInput({ value, onChange, placeholder, type = 'text' }: { value: string; onChange: (value: string) => void; placeholder?: string; type?: string }) {
-  return <input type={type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} className="h-9 w-full rounded border border-slate-300 bg-white px-3 text-sm outline-none focus:border-[#1f65a7]" />
+  return (
+    <input
+      type={type}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder={placeholder}
+      className="h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+    />
+  )
 }
 
-function Select({ value, options, labels, onChange }: { value: string; options: string[]; labels?: Record<string, string>; onChange: (value: string) => void }) {
+function Select({
+  value,
+  options,
+  labels,
+  onChange,
+}: {
+  value: string
+  options: string[]
+  labels?: Record<string, string>
+  onChange: (value: string) => void
+}) {
   return (
-    <select value={value} onChange={(event) => onChange(event.target.value)} className="h-9 w-full rounded border border-slate-300 bg-white px-3 text-sm outline-none focus:border-[#1f65a7]">
+    <select
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className="h-8 w-full rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100"
+    >
       {options.map((option) => (
-        <option key={option} value={option}>{labels?.[option] || option}</option>
+        <option key={option} value={option}>
+          {labels?.[option] || option}
+        </option>
       ))}
     </select>
   )
@@ -1510,7 +2111,7 @@ function Select({ value, options, labels, onChange }: { value: string; options: 
 
 function Radio({ checked, label, onChange }: { checked: boolean; label: string; onChange: () => void }) {
   return (
-    <label className="inline-flex items-center gap-1 text-sm">
+    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200">
       <input type="radio" checked={checked} onChange={onChange} />
       {label}
     </label>

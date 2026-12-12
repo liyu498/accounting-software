@@ -315,99 +315,45 @@ async fn create_company_record(
     Ok(company)
 }
 
+async fn authenticated_profile_actor(
+    id: &str,
+    auth_token: &str,
+    db: &Database,
+) -> Result<String, String> {
+    let (user_id, admin) = authenticated_company_scope(auth_token, db).await?;
+    if !admin {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_companies WHERE user_id=? AND company_id=?",
+        )
+        .bind(&user_id)
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .map_err(|e| e.to_string())?;
+        if count != 1 {
+            return Err("当前用户无权访问此账套企业资料".into());
+        }
+    }
+    authenticated_actor(db.pool(), auth_token).await
+}
+#[tauri::command]
+pub async fn get_company_profile_context(
+    id: String,
+    auth_token: String,
+    db: State<'_, Database>,
+) -> Result<super::company_profile_records::CompanyProfileContext, String> {
+    authenticated_profile_actor(&id, &auth_token, &db).await?;
+    super::company_profile_records::context(db.pool(), &id).await
+}
 #[tauri::command]
 pub async fn update_company(
     id: String,
-    input: CreateCompanyInput,
+    input: super::company_profile_records::UpdateCompanyProfileInput,
+    auth_token: String,
     db: State<'_, Database>,
 ) -> Result<Company, String> {
-    log::info!("Updating company: {}", id);
-
-    validate_accounting_system_change(db.pool(), &id, input.accounting_system.as_deref()).await?;
-
-    let now = chrono::Utc::now().to_rfc3339();
-
-    sqlx::query(
-        r#"
-        UPDATE companies
-        SET code = ?, name = ?, tax_id = ?, tax_type = ?, industry = ?, accounting_system = ?,
-            province = ?, city = ?, district = ?, enterprise_type = ?, service_start = ?, service_end = ?,
-            enable_year = ?, enable_month = ?, updated_at = ?
-        WHERE id = ?
-        "#,
-    )
-    .bind(&input.code)
-    .bind(&input.name)
-    .bind(&input.tax_id)
-    .bind(&input.tax_type)
-    .bind(&input.industry)
-    .bind(&input.accounting_system)
-    .bind(&input.province)
-    .bind(&input.city)
-    .bind(&input.district)
-    .bind(&input.enterprise_type)
-    .bind(&input.service_start)
-    .bind(&input.service_end)
-    .bind(input.enable_year)
-    .bind(input.enable_month)
-    .bind(&now)
-    .bind(&id)
-    .execute(db.pool())
-    .await
-    .map_err(|e| format!("Failed to update company: {}", e))?;
-
-    let company: Company = sqlx::query_as("SELECT * FROM companies WHERE id = ?")
-        .bind(&id)
-        .fetch_one(db.pool())
-        .await
-        .map_err(|e| format!("Failed to fetch updated company: {}", e))?;
-
-    log::info!("Company updated successfully: {}", id);
-    Ok(company)
-}
-
-async fn validate_accounting_system_change(
-    pool: &DbPool,
-    company_id: &str,
-    requested_accounting_system: Option<&str>,
-) -> Result<(), String> {
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT accounting_system FROM companies WHERE id = ?")
-            .bind(company_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("读取账套会计准则失败: {error}"))?;
-    let current = current.ok_or_else(|| "账套不存在".to_string())?;
-    let requested = requested_accounting_system
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(&current);
-
-    if requested == current {
-        return Ok(());
-    }
-
-    let initialized_records: i64 = sqlx::query_scalar(
-        r#"SELECT
-               (SELECT COUNT(*) FROM account_codes WHERE company_id = ?) +
-               (SELECT COUNT(*) FROM accounting_periods WHERE company_id = ?) +
-               (SELECT COUNT(*) FROM vouchers WHERE company_id = ?)"#,
-    )
-    .bind(company_id)
-    .bind(company_id)
-    .bind(company_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| format!("检查账套初始化状态失败: {error}"))?;
-
-    if initialized_records > 0 {
-        return Err(
-            "账套已初始化会计科目或业务数据，不能直接修改会计准则；请使用会计准则迁移功能完成科目映射、期初余额和报表公式校验。"
-                .to_string(),
-        );
-    }
-
-    Ok(())
+    let actor = authenticated_profile_actor(&id, &auth_token, &db).await?;
+    super::company_profile_records::save(db.pool(), &id, input, &actor).await
 }
 
 #[tauri::command]
@@ -631,9 +577,7 @@ fn days_in_month(year: i32, month: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        create_company_record, permanently_delete_company_record, validate_accounting_system_change,
-    };
+    use super::{create_company_record, permanently_delete_company_record};
     use crate::db::{CreateCompanyInput, Database};
 
     fn company_input(code: &str) -> CreateCompanyInput {
@@ -705,6 +649,83 @@ mod tests {
         cleanup(database, data_dir).await;
     }
 
+    fn profile_input(
+        company: &crate::db::Company,
+        profile: CreateCompanyInput,
+    ) -> super::super::company_profile_records::UpdateCompanyProfileInput {
+        super::super::company_profile_records::UpdateCompanyProfileInput {
+            profile,
+            contact: company.contact.clone(),
+            phone: company.phone.clone(),
+            email: company.email.clone(),
+            address: company.address.clone(),
+            expected_company: Some(company.clone()),
+        }
+    }
+    #[tokio::test]
+    async fn company_profile_null_standard_cannot_bypass_initialized_guard() {
+        let (database, path) = test_database("null-standard").await;
+        let company = create_company_record(company_input("NULL-STANDARD"), database.pool())
+            .await
+            .unwrap();
+        let mut input = company_input("NULL-STANDARD");
+        input.accounting_system = None;
+        assert!(
+            super::super::company_profile_records::save(
+                database.pool(),
+                &company.id,
+                profile_input(&company, input),
+                "隔离复核员"
+            )
+            .await
+            .is_err(),
+            "NULL must not erase an initialized accounting standard"
+        );
+        cleanup(database, path).await;
+    }
+    #[tokio::test]
+    async fn company_profile_enable_period_cannot_move_after_initialization() {
+        let (database, path) = test_database("enable-period").await;
+        let company = create_company_record(company_input("ENABLE-PERIOD"), database.pool())
+            .await
+            .unwrap();
+        let mut input = company_input("ENABLE-PERIOD");
+        input.enable_month = Some(2);
+        assert!(
+            super::super::company_profile_records::save(
+                database.pool(),
+                &company.id,
+                profile_input(&company, input),
+                "隔离复核员"
+            )
+            .await
+            .is_err(),
+            "registered enable period must not diverge from initialized records"
+        );
+        cleanup(database, path).await;
+    }
+    #[tokio::test]
+    async fn company_profile_reversed_service_dates_are_not_saved() {
+        let (database, path) = test_database("service-dates").await;
+        let company = create_company_record(company_input("SERVICE-DATES"), database.pool())
+            .await
+            .unwrap();
+        let mut input = company_input("SERVICE-DATES");
+        input.service_end = Some("2025-12-31".into());
+        assert!(
+            super::super::company_profile_records::save(
+                database.pool(),
+                &company.id,
+                profile_input(&company, input),
+                "隔离复核员"
+            )
+            .await
+            .is_err(),
+            "service end must not precede its registered start"
+        );
+        cleanup(database, path).await;
+    }
+
     #[tokio::test]
     async fn initialized_company_cannot_silently_switch_accounting_system() {
         let (database, data_dir) = test_database("accounting-system-guard").await;
@@ -712,10 +733,16 @@ mod tests {
             .await
             .expect("creates complete company");
 
-        let error =
-            validate_accounting_system_change(database.pool(), &company.id, Some("non_profit"))
-                .await
-                .expect_err("initialized chart must block a silent standard switch");
+        let mut profile = company_input("STANDARD");
+        profile.accounting_system = Some("non_profit".into());
+        let error = super::super::company_profile_records::save(
+            database.pool(),
+            &company.id,
+            profile_input(&company, profile),
+            "隔离复核员",
+        )
+        .await
+        .expect_err("initialized chart must block a silent standard switch");
 
         assert!(error.contains("会计准则迁移"));
         let persisted: String =

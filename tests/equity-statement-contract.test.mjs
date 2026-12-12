@@ -9,7 +9,6 @@ test('enterprise and cooperative equity changes use statutory layouts with compo
   const commands = read('src-tauri/src/commands/periods.rs')
   const store = read('src/stores/periodStore.ts')
   const workspace = read('src/pages/operations/FinancialStatementWorkspace.tsx')
-  const liveRows = read('src/lib/liveModuleRows.ts')
 
   assert.match(rustEntry, /commands::periods::get_equity_change_statement/)
   assert.match(commands, /pub async fn get_equity_change_statement/)
@@ -31,6 +30,7 @@ test('enterprise and cooperative equity changes use statutory layouts with compo
   assert.match(workspace, /净资产变动分析/)
   assert.match(workspace, /所有者权益变动分析/)
   assert.match(workspace, /reportKind: 'management_statement'/)
-  assert.doesNotMatch(liveRows, /\['capitalReserve', 'BS602'\]/)
-  assert.match(liveRows, /findEquityItemByName/)
+  assert.doesNotMatch(workspace, /\['capitalReserve', 'BS602'\]/)
+  assert.match(workspace, /equityRows\(balanceSheet\)/)
+  assert.match(workspace, /equityChangeStatement\.columns\.map/)
 })

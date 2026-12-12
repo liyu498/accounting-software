@@ -1,1249 +1,196 @@
-import {
-  CheckCheck,
-  FileCheck2,
-  FilePenLine,
-  FilePlus2,
-  Landmark,
-  Power,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { useAccountStore, type AccountCode } from "../../stores/accountStore";
-import { useCompanyStore } from "../../stores/companyStore";
-import {
-  useMatchingRuleStore,
-  type MatchingRule,
-  type MatchingRuleDirection,
-  type MatchingRuleInput,
-  type MatchingRuleScope,
-} from "../../stores/matchingRuleStore";
-import {
-  useReportTemplateStore,
-  type ReportItem,
-} from "../../stores/reportTemplateStore";
+import { Eye, FilePenLine, Plus, Power, RefreshCw, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { VoucherAccountCombobox } from '../../components/operations/VoucherAccountCombobox'
+import { assertMatchingRuleCurrent, isReportMapping, matchingReferences, matchingRuleInput, readMatchingPreview, readMatchingRuleAudit, readMatchingRuleData, saveMatchingPreview, validateMatchingRules } from '../../lib/matchingRuleWorkflow.js'
+import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { useCompanyStore } from '../../stores/companyStore'
+import type { MatchingRule, MatchingRuleScope } from '../../stores/matchingRuleStore'
 
-type RuleVariant = "invoice" | "bill" | "cash" | "equity";
-type RuleDraft = {
-  name: string;
-  conditionText: string;
-  actionText: string;
-  targetAccountCode: string;
-  voucherTemplateId: string;
-  sourceAccountCode: string;
-  cashDirection: MatchingRuleDirection;
-  cashFlowItemCode: string;
-  summaryKeyword: string;
-  priority: string;
-  isEnabled: boolean;
-};
-type RuleProfile = {
-  title: string;
-  description: string;
-  scope: MatchingRuleScope;
-  sourceLabel: string;
-  actionLabel: string;
-  targetLabel: string;
-  sourcePath: string;
-  sourceAction: string;
-  conditionHint: string;
-  actionHint: string;
-  targetHint: string;
-  boundary: string;
-  empty: string;
-};
+type RuleVariant = 'invoice' | 'bill' | 'cash' | 'equity' | 'training'
+type Draft = { name: string; conditionText: string; actionText: string; targetAccountCode: string; voucherTemplateId: string; sourceAccountCode: string; cashDirection: string; cashFlowItemCode: string; summaryKeyword: string; priority: string; isEnabled: boolean }
+type RuleInput = ReturnType<typeof matchingRuleInput>
+type References = ReturnType<typeof matchingReferences>
+type RuleData = { rules: MatchingRule[]; references: References }
+type RuleAudit = Awaited<ReturnType<typeof readMatchingRuleAudit>>[number]
+type Change = { kind: 'save' | 'toggle' | 'delete'; original: MatchingRule | null; input?: RuleInput }
+const profiles: Record<RuleVariant, { title: string; scope: MatchingRuleScope; path: string; link: string }> = {
+  training: { title: 'AI规则定义', scope: 'ai_training', path: '/ai/suggestions', link: '凭证建议' },
+  invoice: { title: '发票匹配规则', scope: 'invoice', path: '/invoices/input', link: '进项发票' },
+  bill: { title: '流水匹配规则', scope: 'bill', path: '/bills', link: '账单一览' },
+  cash: { title: '现金流量映射', scope: 'cash_flow', path: '/reports/cash-flow', link: '现金流量表' },
+  equity: { title: '权益变动映射', scope: 'equity_change', path: '/reports/equity-change', link: '所有者权益变动表' },
+}
+const button = 'inline-flex h-8 items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]'
+const inputClass = 'h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100'
+const muted = 'text-slate-500 dark:text-slate-400'
+const cell = 'break-words border-b border-slate-200 p-3 align-top dark:border-[#26303d]'
+const linkClass = 'text-[#145369] underline dark:text-[#67c6df]'
+const directionLabel = (value: string | null) => ({ inflow: '现金流入', outflow: '现金流出', increase: '权益增加', decrease: '权益减少' }[value] || value || '未配置')
+const emptyDraft = (scope: MatchingRuleScope): Draft => ({ name: '', conditionText: '', actionText: '', targetAccountCode: '', voucherTemplateId: '', sourceAccountCode: '', cashDirection: scope === 'equity_change' ? 'increase' : 'inflow', cashFlowItemCode: '', summaryKeyword: '', priority: '50', isEnabled: false })
+const draftFrom = (row: MatchingRule): Draft => ({ name: row.name, conditionText: row.condition_text, actionText: row.action_text, targetAccountCode: row.target_account_code || '', voucherTemplateId: row.voucher_template_id || '', sourceAccountCode: row.source_account_code || '', cashDirection: row.cash_direction || '', cashFlowItemCode: row.cash_flow_item_code || '', summaryKeyword: row.summary_keyword || '', priority: String(row.priority), isEnabled: row.is_enabled === 1 })
+const rawInput = (row: MatchingRule): RuleInput => ({ company_id: row.company_id, rule_scope: row.rule_scope, name: row.name, condition_text: row.condition_text, action_text: row.action_text, target_account_code: row.target_account_code, voucher_template_id: row.voucher_template_id, source_account_code: row.source_account_code, cash_direction: row.cash_direction, cash_flow_item_code: row.cash_flow_item_code, summary_keyword: row.summary_keyword, priority: row.priority, is_enabled: row.is_enabled })
 
-const storageKey = "accounting-preview-matching-rules-v1";
-const profiles: Record<RuleVariant, RuleProfile> = {
-  invoice: {
-    title: "发票自动匹配规则",
-    description: "按发票票种、购销方、商品、税率和金额条件生成待确认凭证建议。",
-    scope: "invoice",
-    sourceLabel: "发票字段条件",
-    actionLabel: "候选处理动作",
-    targetLabel: "目标科目",
-    sourcePath: "/invoices/input",
-    sourceAction: "查看进项发票",
-    conditionHint: "如：进项专票，购方名称包含办公，税率为 13%",
-    actionHint: "如：生成待确认费用凭证建议",
-    targetHint: "如：6602 管理费用",
-    boundary:
-      "规则只生成待确认建议，不会自动生成已审核凭证，也不会替代会计对发票异常、税额和凭证的复核。",
-    empty: "暂无发票自动匹配规则。新增后会在后续发票处理时生成待确认建议。",
-  },
-  bill: {
-    title: "账单自动匹配规则",
-    description: "按银行账户、摘要、对方户名和金额特征识别账单用途与候选分录。",
-    scope: "bill",
-    sourceLabel: "流水匹配条件",
-    actionLabel: "候选处理动作",
-    targetLabel: "目标科目",
-    sourcePath: "/bills",
-    sourceAction: "查看账单一览",
-    conditionHint: "如：摘要包含货款，且对方户名匹配供应商",
-    actionHint: "如：生成待确认应付结算建议",
-    targetHint: "如：2202 应付账款",
-    boundary:
-      "规则只提供流水匹配候选，不会自动核销、记账或生成已审核凭证；金额与对方单位仍需人工确认。",
-    empty: "暂无账单自动匹配规则。新增后会在后续流水处理时生成待确认候选。",
-  },
-  cash: {
-    title: "现金流量映射",
-    description: "按当前会计准则维护对方科目、现金方向和摘要到现金流量表项目的取数映射。",
-    scope: "cash_flow",
-    sourceLabel: "来源科目与方向",
-    actionLabel: "项目名称",
-    targetLabel: "现金流量项目",
-    sourcePath: "/reports/cash-flow",
-    sourceAction: "查看现金流量表",
-    conditionHint: "如：借方 1002 且摘要包含销售回款",
-    actionHint: "如：经营活动现金流入",
-    targetHint: "如：CF-01 / 1002",
-    boundary:
-      "启用映射会参与后续现金流量表取数；冲突或未映射现金凭证会阻断勾稽，必须人工补齐，不会自动改写历史报表。",
-    empty: "暂无结构化现金流量映射。报表暂按科目公式估算，不应作为完整现金流分类结果。",
-  },
-  equity: {
-    title: "权益变动映射",
-    description: "按当前会计准则维护权益科目、增减方向和摘要到所有者权益变动表法定原因的映射。",
-    scope: "equity_change",
-    sourceLabel: "权益科目与方向",
-    actionLabel: "法定原因",
-    targetLabel: "权益变动项目",
-    sourcePath: "/reports/equity-change",
-    sourceAction: "查看权益变动表",
-    conditionHint: "如：实收资本增加且摘要包含股东投入",
-    actionHint: "如：所有者投入普通股",
-    targetHint: "如：EQ321",
-    boundary:
-      "启用映射会按已审核凭证分类权益变动；冲突、未映射或仅修改余额的变动继续阻断结账，不会自动改写凭证。",
-    empty: "暂无权益变动映射。存在权益科目变动时，法定原因分类将保持未完成。",
-  },
-};
-
-function isRule(value: unknown): value is MatchingRule {
-  const rule = value as Partial<MatchingRule>;
-  return Boolean(
-    rule &&
-    typeof rule.id === "string" &&
-    typeof rule.company_id === "string" &&
-    typeof rule.rule_scope === "string" &&
-    typeof rule.name === "string" &&
-    typeof rule.condition_text === "string" &&
-    typeof rule.action_text === "string" &&
-    Number.isInteger(rule.priority) &&
-    Number.isFinite(rule.is_enabled) &&
-    Number.isFinite(rule.hit_count),
-  );
-}
-function loadPreviewRules(): MatchingRule[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(storageKey) || "null",
-    ) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isRule) : [];
-  } catch {
-    return [];
-  }
-}
-function savePreviewRules(records: MatchingRule[]) {
-  if (typeof window !== "undefined")
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(records));
-    } catch {
-      /* Preview keeps the current rendered state when local storage is unavailable. */
-    }
-}
-function emptyDraft(profile: RuleProfile): RuleDraft {
-  return {
-    name: "",
-    conditionText: "",
-    actionText: profile.scope === "cash_flow"
-      ? "经营活动现金流入"
-      : profile.scope === "equity_change"
-        ? "所有者投入和减少资本"
-        : "生成待确认凭证建议",
-    targetAccountCode: "",
-    voucherTemplateId: "",
-    sourceAccountCode: "",
-    cashDirection: profile.scope === "equity_change" ? "increase" : "inflow",
-    cashFlowItemCode: "",
-    summaryKeyword: "",
-    priority: "50",
-    isEnabled: true,
-  };
-}
-function draftFromRule(rule: MatchingRule): RuleDraft {
-  return {
-    name: rule.name,
-    conditionText: rule.condition_text,
-    actionText: rule.action_text,
-    targetAccountCode: rule.target_account_code || "",
-    voucherTemplateId: rule.voucher_template_id || "",
-    sourceAccountCode: rule.source_account_code || "",
-    cashDirection: rule.cash_direction || "inflow",
-    cashFlowItemCode: rule.cash_flow_item_code || "",
-    summaryKeyword: rule.summary_keyword || "",
-    priority: String(rule.priority),
-    isEnabled: rule.is_enabled === 1,
-  };
-}
-function inputClass() {
-  return "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
-}
-
-export function InvoiceMatchingRuleWorkspace() {
-  return <MatchingRuleWorkspace variant="invoice" />;
-}
-export function BillMatchingRuleWorkspace() {
-  return <MatchingRuleWorkspace variant="bill" />;
-}
-export function CashFlowMappingWorkspace() {
-  return <MatchingRuleWorkspace variant="cash" />;
-}
-export function EquityChangeMappingWorkspace() {
-  return <MatchingRuleWorkspace variant="equity" />;
-}
+export function InvoiceMatchingRuleWorkspace() { return <MatchingRuleWorkspace variant="invoice" /> }
+export function AiTrainingRulesWorkspace() { return <MatchingRuleWorkspace variant="training" /> }
+export function BillMatchingRuleWorkspace() { return <MatchingRuleWorkspace variant="bill" /> }
+export function CashFlowMappingWorkspace() { return <MatchingRuleWorkspace variant="cash" /> }
+export function EquityChangeMappingWorkspace() { return <MatchingRuleWorkspace variant="equity" /> }
 
 function MatchingRuleWorkspace({ variant }: { variant: RuleVariant }) {
-  const profile = profiles[variant];
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const accounts = useAccountStore((state) => state.accounts);
-  const fetchAccounts = useAccountStore((state) => state.fetchAccounts);
-  const reportTemplates = useReportTemplateStore((state) => state.reportTemplates);
-  const reportItems = useReportTemplateStore((state) => state.reportItems);
-  const fetchReportTemplateWorkspace = useReportTemplateStore(
-    (state) => state.fetchReportTemplateWorkspace,
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const storeRules = useMatchingRuleStore((state) => state.rules);
-  const loading = useMatchingRuleStore((state) => state.isLoading);
-  const storeError = useMatchingRuleStore((state) => state.error);
-  const fetchMatchingRules = useMatchingRuleStore(
-    (state) => state.fetchMatchingRules,
-  );
-  const createMatchingRule = useMatchingRuleStore(
-    (state) => state.createMatchingRule,
-  );
-  const updateMatchingRule = useMatchingRuleStore(
-    (state) => state.updateMatchingRule,
-  );
-  const deleteMatchingRule = useMatchingRuleStore(
-    (state) => state.deleteMatchingRule,
-  );
-  const [previewRules, setPreviewRules] = useState<MatchingRule[]>([]);
-  const [keyword, setKeyword] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editorRule, setEditorRule] = useState<MatchingRule | null | undefined>(
-    undefined,
-  );
-  const [draft, setDraft] = useState<RuleDraft>(() => emptyDraft(profile));
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  const refresh = useCallback(async () => {
-    if (!companyId) {
-      setPreviewRules([]);
-      return;
-    }
-    if (!isTauri) {
-      setPreviewRules(
-        loadPreviewRules()
-          .filter(
-            (rule) =>
-              rule.company_id === companyId &&
-              rule.rule_scope === profile.scope,
-          )
-          .sort(
-            (left, right) =>
-              right.priority - left.priority ||
-              left.name.localeCompare(right.name, "zh-CN"),
-          ),
-      );
-      return;
-    }
-    await fetchMatchingRules(companyId, profile.scope);
-  }, [companyId, fetchMatchingRules, profile.scope]);
+  const profile = profiles[variant]
+  const selectedCompanyId = useCompanyStore(state => state.selectedCompanyId)
+  const companyId = selectedCompanyId || (!isTauri ? 'browser-preview-company' : null)
+  const company = useCompanyStore(state => state.companies.find(row => row.id === companyId))
+  const scope = { companyId: companyId || '', ruleScope: profile.scope, accountingSystem: company?.accounting_system }
+  const key = JSON.stringify([companyId, profile.scope, scope.accountingSystem])
+  const collection = useScopedCollection<RuleData>(key, async () => [await readMatchingRuleData(scope, invoke, { preview: !isTauri, storage: !isTauri ? window.localStorage : undefined })], Boolean(companyId && company))
+  const audit = useScopedCollection<RuleAudit>(key, () => readMatchingRuleAudit(scope, invoke), Boolean(companyId && company))
+  const rules = collection.rows[0]?.rules || []
+  const refs = collection.rows[0]?.references
+  const mapping = isReportMapping(profile.scope)
+  const [params, setParams] = useSearchParams()
+  const [keyword, setKeyword] = useState(''), [status, setStatus] = useState('all')
+  const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(20)
+  const [editing, setEditing] = useState<MatchingRule | null | undefined>()
+  const [draft, setDraft] = useState<Draft>(() => emptyDraft(profile.scope))
+  const [change, setChange] = useState<Change | null>(null)
+  const [auditView, setAuditView] = useState<RuleAudit | null>(null)
+  const [ack, setAck] = useState(false), [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState(''), [notice, setNotice] = useState('')
+  const initialDraft = useRef(''), previousKey = useRef(key)
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  useEffect(() => {
-    if (!(["cash_flow", "equity_change"] as MatchingRuleScope[]).includes(profile.scope) || !companyId) return;
-    void Promise.all([
-      fetchAccounts(companyId),
-      fetchReportTemplateWorkspace(companyId),
-    ]);
-  }, [companyId, fetchAccounts, fetchReportTemplateWorkspace, profile.scope]);
-  const cashFlowTemplate = useMemo(
-    () =>
-      reportTemplates.find(
-        (template) =>
-          template.report_type === "cash_flow" &&
-          template.company_id === companyId,
-      ) ||
-      reportTemplates.find((template) => template.report_type === "cash_flow"),
-    [companyId, reportTemplates],
-  );
-  const cashFlowItems = useMemo(
-    () =>
-      cashFlowTemplate
-        ? reportItems.filter(
-            (item) =>
-              item.template_id === cashFlowTemplate.id &&
-              item.is_total === 0 &&
-              (item.item_level > 1 ||
-                Boolean(item.formula) ||
-                item.item_name.includes("汇率变动")),
-          )
-        : [],
-    [cashFlowTemplate, reportItems],
-  );
-  const equityChangeTemplate = useMemo(
-    () =>
-      reportTemplates.find(
-        (template) =>
-          template.report_type === "equity_change" &&
-          template.company_id === companyId,
-      ) ||
-      reportTemplates.find(
-        (template) => template.report_type === "equity_change",
-      ),
-    [companyId, reportTemplates],
-  );
-  const equityChangeItems = useMemo(
-    () =>
-      equityChangeTemplate
-        ? reportItems.filter(
-            (item) =>
-              item.template_id === equityChangeTemplate.id &&
-              item.is_total === 0 &&
-              item.item_level >= 2,
-          )
-        : [],
-    [equityChangeTemplate, reportItems],
-  );
-  const isReportMapping = ["cash_flow", "equity_change"].includes(profile.scope);
-  const mappingItems = profile.scope === "equity_change" ? equityChangeItems : cashFlowItems;
-  const sourceAccounts = useMemo(
-    () =>
-      accounts.filter(
-        (account) =>
-          account.is_enabled === 1 &&
-          (profile.scope !== "equity_change" || account.account_type === "equity"),
-      ),
-    [accounts, profile.scope],
-  );
-  const rules = isTauri ? storeRules : previewRules;
-  const filteredRules = useMemo(() => {
-    const term = keyword.trim().toLowerCase();
-    return rules.filter(
-      (rule) =>
-        (statusFilter === "all" ||
-          (statusFilter === "enabled"
-            ? rule.is_enabled === 1
-            : rule.is_enabled !== 1)) &&
-        (!term ||
-          [
-            rule.name,
-            rule.condition_text,
-            rule.action_text,
-            rule.target_account_code || "",
-            rule.voucher_template_id || "",
-            rule.source_account_code || "",
-            rule.cash_flow_item_code || "",
-            rule.summary_keyword || "",
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(term)),
-    );
-  }, [keyword, rules, statusFilter]);
-  const rulePage = useMemo(
-    () => paginateOperationalRows(filteredRules, page, pageSize),
-    [filteredRules, page, pageSize],
-  );
-  const exportHeaders = [
-    "规则名称",
-    profile.sourceLabel,
-    profile.actionLabel,
-    profile.targetLabel,
-    "凭证模板",
-    "优先级",
-    "累计命中",
-    "状态",
-    "更新时间",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRules.map((rule) => [
-        rule.name,
-        rule.condition_text,
-        rule.action_text,
-        isReportMapping
-          ? rule.cash_flow_item_code || "未配置"
-          : rule.target_account_code || "未配置",
-        rule.voucher_template_id || "未配置",
-        String(rule.priority),
-        String(rule.hit_count),
-        rule.is_enabled === 1 ? "启用" : "停用",
-        rule.updated_at || "未记录",
-      ]),
-    [filteredRules, isReportMapping],
-  );
-  const metrics = useMemo(
-    () => ({
-      total: rules.length,
-      enabled: rules.filter((rule) => rule.is_enabled === 1).length,
-      hitCount: rules.reduce((sum, rule) => sum + rule.hit_count, 0),
-      incomplete: rules.filter((rule) =>
-        isReportMapping
-          ? !rule.source_account_code?.trim() ||
-            !rule.cash_direction ||
-            !rule.cash_flow_item_code?.trim()
-          : !rule.target_account_code?.trim(),
-      ).length,
-    }),
-    [isReportMapping, rules],
-  );
-  const openCreate = () => {
-    setEditorRule(null);
-    setDraft({
-      ...emptyDraft(profile),
-      priority: String(Math.max(0, ...rules.map((rule) => rule.priority)) + 10),
-    });
-    setSaving(false);
-  };
-  const openEdit = (rule: MatchingRule) => {
-    setEditorRule(rule);
-    setDraft(draftFromRule(rule));
-    setSaving(false);
-  };
-  const asInput = (
-    rule: MatchingRule,
-    enabled = rule.is_enabled === 1,
-  ): MatchingRuleInput => ({
-    companyId: rule.company_id,
-    ruleScope: profile.scope,
-    name: rule.name,
-    conditionText: rule.condition_text,
-    actionText: rule.action_text,
-    targetAccountCode: rule.target_account_code || undefined,
-    voucherTemplateId: rule.voucher_template_id || undefined,
-    sourceAccountCode: rule.source_account_code || undefined,
-    cashDirection: rule.cash_direction || undefined,
-    cashFlowItemCode: rule.cash_flow_item_code || undefined,
-    summaryKeyword: rule.summary_keyword || undefined,
-    priority: rule.priority,
-    isEnabled: enabled,
-  });
+    if (previousKey.current !== key) { previousKey.current = key; setParams({}, { replace: true }) }
+    setKeyword(''); setStatus('all'); setPage(1); setEditing(undefined); setChange(null); setAuditView(null); setAck(false); setBusy(false); setFailure(''); setNotice('')
+  }, [key])
+  useEffect(() => { setPage(1) }, [keyword, status])
+  const ready = collection.ready && !busy
+  const filtered = rules.filter(row => (status === 'all' || row.is_enabled === (status === 'enabled' ? 1 : 0)) && [row.name, row.condition_text, row.action_text, row.target_account_code, row.source_account_code, row.cash_flow_item_code, row.summary_keyword, row.voucher_template_id].join(' ').toLowerCase().includes(keyword.trim().toLowerCase()))
+  const pagination = paginateOperationalRows(filtered, page, pageSize)
+  const viewing = rules.find(row => row.id === params.get('rule'))
+  const accountName = (code: string | null) => refs?.accounts.find(row => row.code === code)?.name || '当前科目未提供'
+  const templateName = (id: string | null) => refs?.voucherTemplates.find(row => row.template.id === id)?.template.name || '当前模板未提供'
+  const sourceText = (row: MatchingRule) => mapping ? [row.source_account_code || '来源未配置', directionLabel(row.cash_direction)].join(' · ') : row.condition_text
+  const targetText = (row: MatchingRule) => mapping ? (row.cash_flow_item_code || '项目未配置') + ' · ' + row.action_text : [row.target_account_code ? row.target_account_code + ' · ' + accountName(row.target_account_code) : '科目未关联', row.voucher_template_id ? '模板：' + templateName(row.voucher_template_id) : '模板未关联'].join('；')
+  const refresh = async () => { if (!busy) { const stamp = collection.captureScope(); setParams({}, { replace: true }); setNotice(''); await collection.refresh(); if (collection.isCurrent(stamp)) await audit.refresh() } }
+  const openEditor = (row: MatchingRule | null) => {
+    if (!ready) return
+    const value = row ? draftFrom(row) : emptyDraft(profile.scope)
+    setDraft(value); initialDraft.current = JSON.stringify(value); setEditing(row); setFailure('')
+  }
+  const closeEditor = () => { if (!busy && (JSON.stringify(draft) === initialDraft.current || window.confirm('放弃尚未保存的规则修改？'))) setEditing(undefined) }
+  const updateDraft = (field: keyof Draft, value: string | boolean) => setDraft(current => ({ ...current, [field]: value }))
+  const openChange = (value: Change) => { if (ready) { setChange(value); setAck(false); setFailure('') } }
+  const closeChange = () => { if (!busy) { if (change?.kind === 'save') setEditing(change.original); setChange(null) } }
 
-  const saveRule = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId) {
-      setNotice("请先在顶部选择账套，再维护规则。");
-      return;
-    }
-    const name = draft.name.trim();
-    const priority = Number(draft.priority);
-    const isCashFlow = profile.scope === "cash_flow";
-    const isEquityChange = profile.scope === "equity_change";
-    const selectedAccount = sourceAccounts.find(
-      (account) => account.code === draft.sourceAccountCode,
-    );
-    const selectedReportItem = mappingItems.find(
-      (item) => item.item_code === draft.cashFlowItemCode,
-    );
-    const conditionText = isReportMapping
-      ? `${isCashFlow ? (draft.cashDirection === "inflow" ? "现金流入" : "现金流出") : (draft.cashDirection === "increase" ? "权益增加" : "权益减少")}；来源科目 ${draft.sourceAccountCode}${draft.summaryKeyword.trim() ? `；摘要包含“${draft.summaryKeyword.trim()}”` : ""}`
-      : draft.conditionText.trim();
-    const actionText = isReportMapping
-      ? selectedReportItem?.item_name || ""
-      : draft.actionText.trim();
-    if (
-      !name ||
-      !conditionText ||
-      !actionText ||
-      (isReportMapping &&
-        (!selectedAccount ||
-          !selectedReportItem ||
-          !(isCashFlow
-            ? ["inflow", "outflow"].includes(draft.cashDirection)
-            : ["increase", "decrease"].includes(draft.cashDirection)))) ||
-      !Number.isInteger(priority) ||
-      priority < 0 ||
-      priority > 9999
-    ) {
-      setNotice(
-        isReportMapping
-          ? `请选择来源科目、${isEquityChange ? "权益增减方向和法定原因项目" : "现金方向和当前准则下的现金流量项目"}，并填写有效优先级。`
-          : "请填写名称、条件、动作，以及 0 至 9999 的整数优先级。",
-      );
-      return;
-    }
-    if (
-      rules.some((rule) => rule.id !== editorRule?.id && rule.name === name)
-    ) {
-      setNotice(`规则名称“${name}”已存在。`);
-      return;
-    }
-    const input: MatchingRuleInput = {
-      companyId,
-      ruleScope: profile.scope,
-      name,
-      conditionText,
-      actionText,
-      targetAccountCode: draft.targetAccountCode.trim() || undefined,
-      voucherTemplateId: draft.voucherTemplateId.trim() || undefined,
-      sourceAccountCode: isReportMapping
-        ? draft.sourceAccountCode.trim()
-        : undefined,
-      cashDirection: isReportMapping ? draft.cashDirection : undefined,
-      cashFlowItemCode: isReportMapping
-        ? draft.cashFlowItemCode.trim()
-        : undefined,
-      summaryKeyword: isReportMapping
-        ? draft.summaryKeyword.trim() || undefined
-        : undefined,
-      priority,
-      isEnabled: draft.isEnabled,
-    };
-    setSaving(true);
+  const persist = async (pending: Change) => {
+    if (!ready || !companyId) return
+    const stamp = collection.captureScope(); setBusy(true); setFailure('')
     try {
+      const fresh = await readMatchingRuleData(scope, invoke, { preview: !isTauri, storage: !isTauri ? window.localStorage : undefined }) as RuleData
+      if (!collection.isCurrent(stamp)) return
+      if (pending.original) assertMatchingRuleCurrent(pending.original, fresh.rules.find(row => row.id === pending.original.id), scope)
+      const input = pending.input
+      if (input && fresh.rules.some(row => row.id !== pending.original?.id && row.name.trim() === input.name)) throw new Error('同名规则已存在，请刷新后核对')
+      if (input && !(pending.kind === 'toggle' && input.is_enabled === 0)) {
+        const asRule = { ...input, id: pending.original?.id || 'new', hit_count: 0, created_at: '', updated_at: '' } as MatchingRule
+        const checked = matchingRuleInput(draftFrom(asRule), scope, fresh.references, pending.original)
+        if (Object.keys(input).some(key => (input[key] ?? null) !== (checked[key] ?? null))) throw new Error('关联资料已发生变化，请重新读取并复核规则')
+      }
+      let saved: MatchingRule | null = null
       if (!isTauri) {
-        const timestamp = new Date().toISOString();
-        const record: MatchingRule = {
-          id: editorRule?.id || `preview-matching-rule-${crypto.randomUUID()}`,
-          company_id: companyId,
-          rule_scope: profile.scope,
-          name,
-          condition_text: conditionText,
-          action_text: actionText,
-          target_account_code: input.targetAccountCode || null,
-          voucher_template_id: input.voucherTemplateId || null,
-          source_account_code: input.sourceAccountCode || null,
-          cash_direction: input.cashDirection || null,
-          cash_flow_item_code: input.cashFlowItemCode || null,
-          summary_keyword: input.summaryKeyword || null,
-          priority,
-          is_enabled: draft.isEnabled ? 1 : 0,
-          hit_count: editorRule?.hit_count || 0,
-          created_at: editorRule?.created_at || timestamp,
-          updated_at: timestamp,
-        };
-        const next = editorRule
-          ? loadPreviewRules().map((rule) =>
-              rule.id === record.id ? record : rule,
-            )
-          : [...loadPreviewRules(), record];
-        savePreviewRules(next);
-        await refresh();
-      } else if (editorRule) await updateMatchingRule(editorRule.id, input);
-      else await createMatchingRule(input);
-      setEditorRule(undefined);
-      setNotice(
-        `规则“${name}”已${editorRule ? "更新" : "保存"}。${profile.boundary}`,
-      );
-    } catch (error) {
-      setNotice(`保存规则失败：${String(error)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-  const switchRule = async (rule: MatchingRule) => {
-    const isEnabled = rule.is_enabled !== 1;
-    const action = isEnabled ? "启用" : "停用";
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(`确认${action}规则“${rule.name}”吗？变更只影响后续候选。`)
-    )
-      return;
+        const all = readMatchingPreview(window.localStorage) as MatchingRule[]
+        if (pending.original) assertMatchingRuleCurrent(pending.original, all.find(row => row.id === pending.original.id), scope)
+        if (pending.kind === 'delete') saveMatchingPreview(window.localStorage, all.filter(row => row.id !== pending.original.id))
+        else {
+          const now = new Date().toISOString()
+          saved = { ...pending.original, ...input, id: pending.original?.id || 'preview-rule-' + crypto.randomUUID(), hit_count: pending.original?.hit_count || 0, created_at: pending.original ? pending.original.created_at : now, updated_at: now } as MatchingRule
+          saveMatchingPreview(window.localStorage, pending.original ? all.map(row => row.id === saved.id ? saved : row) : [...all, saved])
+        }
+      } else if (pending.kind === 'delete') await invoke('delete_matching_rule', { id: pending.original.id, companyId, expectedRule: pending.original })
+      else saved = await invoke<MatchingRule>(pending.original ? 'update_matching_rule' : 'create_matching_rule', { id: pending.original?.id, input: { ...input, expected_rule: pending.original } })
+      if (!collection.isCurrent(stamp)) return
+      if (saved) {
+        validateMatchingRules([saved], scope)
+        if (pending.original && saved.id !== pending.original.id || Object.keys(input).some(key => (saved[key] ?? null) !== (input[key] ?? null))) throw new Error('保存回读定义不一致，请刷新核对，勿重复写入')
+      }
+      setEditing(undefined); setChange(null); setNotice(pending.kind === 'delete' ? '规则已删除。' : '规则定义已保存。')
+      await collection.refresh()
+      if (collection.isCurrent(stamp)) await audit.refresh()
+    } catch (error) { if (collection.isCurrent(stamp)) setFailure(documentErrorMessage(error)) }
+    finally { if (collection.isCurrent(stamp)) setBusy(false) }
+  }
+  const save = async (event: FormEvent) => {
+    event.preventDefault(); if (!ready || editing === undefined || !refs) return
     try {
-      if (!isTauri) {
-        savePreviewRules(
-          loadPreviewRules().map((item) =>
-            item.id === rule.id
-              ? {
-                  ...item,
-                  is_enabled: isEnabled ? 1 : 0,
-                  updated_at: new Date().toISOString(),
-                }
-              : item,
-          ),
-        );
-        await refresh();
-      } else await updateMatchingRule(rule.id, asInput(rule, isEnabled));
-      setNotice(`规则“${rule.name}”已${action}。`);
-    } catch (error) {
-      setNotice(`${action}规则失败：${String(error)}`);
-    }
-  };
-  const removeRule = async (rule: MatchingRule) => {
-    if (
-      !companyId ||
-      (typeof window !== "undefined" &&
-        !window.confirm(
-          `确认删除规则“${rule.name}”吗？历史匹配记录和凭证不会变更。`,
-        ))
-    )
-      return;
-    try {
-      if (!isTauri) {
-        savePreviewRules(
-          loadPreviewRules().filter((item) => item.id !== rule.id),
-        );
-        await refresh();
-      } else await deleteMatchingRule(rule.id, companyId);
-      setNotice(`规则“${rule.name}”已删除。`);
-    } catch (error) {
-      setNotice(`删除规则失败：${String(error)}`);
-    }
-  };
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-        data-operational-export-root
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <FileCheck2 className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">{profile.title}</h1>
-            </div>
-            <p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">
-              {profile.description}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title={`${profile.title}清单`}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate(profile.sourcePath)}
-              className="inline-flex h-8 items-center gap-1 border border-sky-300 px-3 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-            >
-              <Landmark className="h-3.5 w-3.5" />
-              {profile.sourceAction}
-            </button>
-            <button
-              type="button"
-              onClick={openCreate}
-              disabled={!companyId}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <FilePlus2 className="h-3.5 w-3.5" />
-              新增规则
-            </button>
-          </div>
-        </header>
-        {!companyId && <EmptyState message="请选择账套后查看或维护规则。" />}
-        {companyId && (
-          <>
-            <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
-              <Metric
-                icon={FileCheck2}
-                label="规则数量"
-                value={String(metrics.total)}
-              />
-              <Metric
-                icon={CheckCheck}
-                label="已启用"
-                value={String(metrics.enabled)}
-                tone="text-emerald-600 dark:text-emerald-400"
-              />
-              <Metric
-                icon={ShieldCheck}
-                label="累计命中"
-                value={String(metrics.hitCount)}
-                tone="text-sky-700 dark:text-sky-300"
-              />
-              <Metric
-                icon={Power}
-                label="待补目标"
-                value={String(metrics.incomplete)}
-                tone="text-amber-600 dark:text-amber-400"
-              />
-            </div>
-            <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-[minmax(0,1fr)_9rem_19rem]">
-              <p className="self-center text-xs leading-5 text-slate-500 dark:text-slate-400">
-                {profile.boundary}
-              </p>
-              <select
-                aria-label="规则状态"
-                value={statusFilter}
-                onChange={(event) => {
-                  setStatusFilter(event.target.value);
-                  setPage(1);
-                }}
-                className={inputClass()}
-              >
-                <option value="all">全部状态</option>
-                <option value="enabled">已启用</option>
-                <option value="disabled">已停用</option>
-              </select>
-              <label className="relative block">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-                <input
-                  value={keyword}
-                  onChange={(event) => {
-                    setKeyword(event.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="搜索名称、条件、动作或目标"
-                  className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-                />
-              </label>
-            </div>
-            {notice && <Notice value={notice} />}
-            {storeError && (
-              <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
-                读取规则失败：{storeError}
-              </div>
-            )}
-            {isTauri && loading ? (
-              <EmptyState message="正在读取当前账套的规则..." />
-            ) : (
-              <RuleList
-                profile={profile}
-                rules={rulePage.rows}
-                onEdit={openEdit}
-                onToggle={(rule) => void switchRule(rule)}
-                onDelete={(rule) => void removeRule(rule)}
-              />
-            )}
-            <OperationalPagination
-              page={rulePage}
-              onPageChange={setPage}
-              onPageSizeChange={(nextPageSize) => {
-                setPageSize(nextPageSize);
-                setPage(1);
-              }}
-            />
-          </>
-        )}
-      </section>
-      {editorRule !== undefined && (
-        <RuleEditor
-          profile={profile}
-          draft={draft}
-          editing={Boolean(editorRule)}
-          saving={saving}
-          sourceAccounts={sourceAccounts}
-          mappingItems={mappingItems}
-          onChange={setDraft}
-          onClose={() => setEditorRule(undefined)}
-          onSubmit={saveRule}
-        />
-      )}
-    </main>
-  );
+      const input = matchingRuleInput(draft, scope, refs, editing)
+      const pending: Change = { kind: 'save', original: editing, input }
+      if (input.is_enabled === 1 || editing?.is_enabled === 1) { setEditing(undefined); openChange(pending) }
+      else await persist(pending)
+    } catch (error) { setFailure(documentErrorMessage(error)) }
+  }
+  const exportStamp = collection.captureScope()
+  const exportRows = filtered.map(row => [row.name, row.condition_text, row.action_text, row.source_account_code || '未关联', directionLabel(row.cash_direction), row.cash_flow_item_code || '未关联', row.summary_keyword || '未配置', row.target_account_code || '未关联', row.voucher_template_id || '未关联', row.priority, row.hit_count, row.is_enabled === 1 ? '启用' : '停用', row.created_at || '未记录', row.updated_at || '未记录'])
+  const actions = (row: MatchingRule) => <div className="flex flex-wrap justify-end gap-1.5">
+    <button type="button" aria-label={'查看规则 ' + row.name} title="只读查看规则" disabled={!ready} className={button + ' w-7 px-0'} onClick={() => setParams({ rule: row.id }, { replace: true })}><Eye className="h-3.5 w-3.5" /></button>
+    <button type="button" aria-label={'编辑规则 ' + row.name} title="编辑规则" disabled={!ready} className={button + ' w-7 px-0'} onClick={() => openEditor(row)}><FilePenLine className="h-3.5 w-3.5" /></button>
+    <button type="button" aria-label={(row.is_enabled === 1 ? '停用' : '启用') + '规则 ' + row.name} title={row.is_enabled === 1 ? '停用规则' : '启用规则'} disabled={!ready} className={button + ' w-7 px-0'} onClick={() => openChange({ kind: 'toggle', original: row, input: { ...rawInput(row), is_enabled: row.is_enabled === 1 ? 0 : 1 } })}><Power className="h-3.5 w-3.5" /></button>
+    <button type="button" aria-label={'删除规则 ' + row.name} title="删除规则" disabled={!ready} className={button + ' w-7 px-0'} onClick={() => openChange({ kind: 'delete', original: row })}><Trash2 className="h-3.5 w-3.5" /></button>
+  </div>
+  return <main data-operational-export-root className="@container min-w-0 rounded-lg border border-slate-200/90 bg-white text-slate-900 shadow-card dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
+      <div className="min-w-0"><h1 className="text-base font-semibold">{profile.title}</h1><p className={'mt-1 break-words text-xs ' + muted}>{company?.name || '未选择账套'}{mapping && refs?.reportTemplate ? ' · ' + refs.reportTemplate.template_name : ''}</p></div>
+      <div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新规则" title="刷新规则" disabled={busy || collection.loading} className={button + ' w-8 px-0'} onClick={() => void refresh()}><RefreshCw className="h-4 w-4" /></button><OperationalExportActions sourceResource="settings" key={key} title={profile.title + '定义'} companyName={company?.name} periodLabel="账套规则" exportHeaders={['规则名称', '原条件', '原处理动作', '来源科目', '方向', '报表项目', '摘要关键词', '目标科目', '凭证模板ID', '优先级', '原命中数', '状态', '创建时间', '更新时间']} exportRows={exportRows} disabled={!ready} onNotice={value => { if (collection.isCurrent(exportStamp)) setNotice(value) }} /><button type="button" className="inline-flex h-8 items-center justify-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50" disabled={!ready || mapping && !refs?.reportTemplate} onClick={() => openEditor(null)}><Plus className="h-3.5 w-3.5" />新增规则</button></div>
+    </header>
+    <dl className="grid grid-cols-2 border-b border-slate-200 sm:grid-cols-4 dark:border-[#26303d]">{[['规则数量', rules.length], ['已启用', rules.filter(row => row.is_enabled === 1).length], ['原记录命中', rules.reduce((sum, row) => sum + row.hit_count, 0)], ['关联待核对', rules.filter(row => mapping ? !refs?.sourceAccounts.some(account => account.code === row.source_account_code) || !refs?.reportItems.some(item => item.item_code === row.cash_flow_item_code) : Boolean(row.target_account_code && !refs?.targetAccounts.some(account => account.code === row.target_account_code) || row.voucher_template_id && !refs?.voucherTemplates.some(item => item.template.id === row.voucher_template_id))).length]].map(([label, value]) => <div key={label} className="min-w-0 border-r border-slate-200 px-4 py-2.5 last:border-r-0 dark:border-[#26303d]"><dt className={'text-xs ' + muted}>{label}</dt><dd className="mt-1 break-words text-base font-semibold tabular-nums">{collection.ready ? value : '—'}</dd></div>)}</dl>
+    <nav aria-label="规则关联页面" className="flex flex-wrap gap-4 border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]"><Link className={linkClass} to={profile.path}>{profile.link}</Link><Link className={linkClass} to={mapping ? '/settings/report-formulas' : '/settings/voucher-templates'}>{mapping ? '报表公式' : '凭证模板'}</Link></nav>
+    <div className="flex flex-wrap items-end gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]"><Field label="搜索规则" className="min-w-40 flex-1"><input aria-label="搜索规则" className={inputClass} value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="名称 / 科目编码 / 条件 / 项目" /></Field><Field label="规则状态" className="w-32"><select aria-label="规则状态" className={inputClass} value={status} onChange={event => setStatus(event.target.value)}><option value="all">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option></select></Field></div>
+    {notice && <p role="status" className={'break-words border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d] ' + muted}>{notice}</p>}
+    {collection.error && <p role="alert" className="break-words px-4 py-3 text-sm text-red-700 dark:text-red-300">{collection.error}</p>}
+    {!companyId || !company ? <p className="p-6 text-sm">请先读取并选择当前账套。</p> : collection.loading ? <p role="status" className="p-6 text-sm">正在读取规则及关联资料…</p> : collection.ready && <>
+      {mapping && !refs?.reportTemplate && <p role="alert" className="px-4 py-2 text-sm text-amber-800 dark:text-amber-300">当前账套未提供适用报表模板，不能新增或启用映射。</p>}
+      {params.has('rule') && !viewing && <p role="alert" className="px-4 py-2 text-sm text-red-700 dark:text-red-300">指定规则不存在或不属于当前账套。</p>}
+      {filtered.length ? <><table aria-label={profile.title + '定义清单'} className="hidden w-full table-fixed text-left text-xs @[62rem]:table"><colgroup>{['24%', '26%', '22%', '12%', '16%'].map((width, index) => <col key={index} style={{ width }} />)}</colgroup><thead className="bg-slate-50/90 dark:bg-[#18202a]"><tr>{['规则 / 状态', mapping ? profile.scope === 'cash_flow' ? '对方科目 / 现金方向' : '权益科目 / 增减方向' : '匹配条件', mapping ? '报表项目 / 关键词' : '处理目标', '优先级 / 命中', '操作'].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}</tr></thead><tbody>{pagination.rows.map(row => <tr key={row.id} className="hover:bg-slate-50/70 dark:hover:bg-[#1d2633]"><td className={cell}><button type="button" className={'text-left font-medium ' + linkClass} onClick={() => setParams({ rule: row.id }, { replace: true })}>{row.name}</button><p className={'mt-2 ' + muted}>{row.is_enabled === 1 ? '启用' : '停用'}</p></td><td className={cell}>{sourceText(row)}{mapping && <p className={'mt-1 ' + muted}>{accountName(row.source_account_code)}</p>}</td><td className={cell}>{targetText(row)}<p className={'mt-1 ' + muted}>{mapping ? row.summary_keyword ? '摘要包含：' + row.summary_keyword : '未限定摘要关键词' : row.action_text}</p></td><td className={cell + ' tabular-nums'}><p>{row.priority}</p><p className={'mt-1 ' + muted}>命中 {row.hit_count}</p></td><td className={cell}>{actions(row)}</td></tr>)}</tbody></table><div className="divide-y divide-slate-200 @[62rem]:hidden dark:divide-[#26303d]">{pagination.rows.map(row => <article key={row.id} className="min-w-0 p-3 text-xs"><h2 className="break-words text-sm font-semibold">{row.name}</h2><p className={'mt-1 ' + muted}>{row.is_enabled === 1 ? '启用' : '停用'} · 优先级 {row.priority} · 原命中 {row.hit_count}</p><dl className="mt-3 grid grid-cols-2 gap-3"><Info label={mapping ? '来源科目 / 方向' : '匹配条件'} value={sourceText(row)} /><Info label={mapping ? '报表项目' : '处理目标'} value={targetText(row)} /><Info label={mapping ? '摘要关键词' : '处理动作'} value={mapping ? row.summary_keyword || '未限定' : row.action_text} /><Info label="更新时间" value={row.updated_at || '未记录'} /></dl><div className="mt-3">{actions(row)}</div></article>)}</div></> : <p className="p-6 text-sm">当前筛选没有规则定义。</p>}
+      <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} />
+    </>}
+    <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><div className={'mt-2 max-w-[75ch] space-y-2 leading-6 ' + muted}><p>{mapping ? '现金流映射按现金凭证的对方科目分类，权益映射按权益科目分类；所选科目按实际层级包含下级，摘要关键词可进一步限定。重新生成报表时使用当前启用映射，已保存的历史报表版本不会自动改写。冲突和未分类结果仍须在报表中复核。' : '当前入口维护条件和处理目标的定义。文字条件尚无自动匹配执行器，不代表已生成或审核凭证；原记录命中数不作为实时执行证明。'}</p><p><Link className={linkClass} to="/settings/audit-log">系统操作日志</Link></p></div><div className="mt-4 border-t border-slate-200 pt-3 dark:border-[#26303d]"><h2 className="text-sm font-semibold">当前类型最近变更</h2>{audit.error ? <p role="alert" className="mt-2 break-words text-red-700 dark:text-red-300">{audit.error}</p> : audit.loading ? <p role="status" className={'mt-2 ' + muted}>正在读取规则日志…</p> : audit.rows.length ? <ol className="mt-2 divide-y divide-slate-200 dark:divide-[#26303d]">{audit.rows.slice(0,20).map(row => <li key={row.id} className="min-w-0 py-3"><div className="flex flex-wrap gap-2"><span>{row.action}</span><button type="button" aria-label={'查看规则日志 ' + (row.after || row.before).name} className={'break-words text-left ' + linkClass} onClick={() => setAuditView(row)}>{(row.after || row.before).name}</button><span className={muted}>{row.result === 'success' ? '成功' : row.result === 'failed' ? '失败' : row.result}</span></div><p className={'mt-1 break-words ' + muted}>{row.operator || '操作人未记录'} · {row.created_at}</p></li>)}</ol> : <p className={'mt-2 ' + muted}>当前读取范围暂无此类型的变更记录。</p>}<p className={'mt-2 ' + muted}>日志接口本次最多读取200条，此处展示当前类型最近20条。</p></div></details>
+    {viewing && refs && <DocumentDialog title="规则定义详情" onClose={() => setParams({}, { replace: true })} width="max-w-3xl"><RuleDefinition rule={viewing} refs={refs} /></DocumentDialog>}
+    {auditView && <DocumentDialog title="规则变更记录" onClose={() => setAuditView(null)} width="max-w-5xl"><div className={'border-b border-slate-200 p-4 text-xs dark:border-[#26303d] ' + muted}>{auditView.action} · {auditView.operator || '操作人未记录'} · {auditView.created_at}</div><div className="grid min-w-0 gap-4 p-4 md:grid-cols-2">{[['修改前', auditView.before], ['修改后', auditView.after]].map(([label, definition]) => <section key={label} aria-label={label} className="min-w-0"><h2 className="px-4 text-sm font-semibold">{label}</h2>{definition ? <RuleDefinition rule={definition} refs={refs} /> : <p className={'p-4 text-xs ' + muted}>{label === '修改前' ? '新增前没有此定义。' : '原定义已删除。'}</p>}</section>)}</div></DocumentDialog>}
+    {editing !== undefined && refs && <DocumentDialog title="规则编辑" onClose={closeEditor} busy={busy} width="max-w-3xl"><form onSubmit={event => void save(event)}>
+      {failure && <p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{failure}</p>}
+      <div className="grid gap-4 p-4 sm:grid-cols-2"><Field label="规则名称"><input required aria-label="规则名称" className={inputClass} value={draft.name} onChange={event => updateDraft('name', event.target.value)} /></Field><Field label="优先级"><input required type="number" min="0" max="9999" step="1" aria-label="优先级" className={inputClass} value={draft.priority} onChange={event => updateDraft('priority', event.target.value)} /></Field>
+      {mapping ? <><Field label={profile.scope === 'cash_flow' ? '对方科目' : '权益科目'}><VoucherAccountCombobox compact value={draft.sourceAccountCode} options={refs.sourceAccounts} accountName={accountName(draft.sourceAccountCode)} label={profile.scope === 'cash_flow' ? '规则对方科目' : '规则权益科目'} onChange={code => updateDraft('sourceAccountCode', code)} /></Field><Field label={profile.scope === 'equity_change' ? '权益方向' : '现金方向'}><select aria-label={profile.scope === 'equity_change' ? '权益方向' : '现金方向'} className={inputClass} value={draft.cashDirection} onChange={event => updateDraft('cashDirection', event.target.value)}>{(profile.scope === 'equity_change' ? ['increase', 'decrease'] : ['inflow', 'outflow']).map(value => <option key={value} value={value}>{directionLabel(value)}</option>)}</select></Field><Field label={profile.scope === 'equity_change' ? '法定原因项目' : '现金流量项目'} className="sm:col-span-2"><select required aria-label="规则报表项目" className={inputClass} value={draft.cashFlowItemCode} onChange={event => updateDraft('cashFlowItemCode', event.target.value)}><option value="">请选择实际报表项目</option>{draft.cashFlowItemCode && !refs.reportItems.some(row => row.item_code === draft.cashFlowItemCode) && <option value={draft.cashFlowItemCode} disabled>{draft.cashFlowItemCode}（原项目当前不可选）</option>}{refs.reportItems.map(row => <option key={row.id} value={row.item_code}>{row.item_code} · {row.item_name}</option>)}</select></Field><Field label="摘要关键词" className="sm:col-span-2"><input aria-label="摘要关键词" className={inputClass} value={draft.summaryKeyword} onChange={event => updateDraft('summaryKeyword', event.target.value)} /></Field></> : <><Field label="匹配条件" className="sm:col-span-2"><textarea required aria-label="匹配条件" rows={3} className={inputClass + ' h-auto py-2'} value={draft.conditionText} onChange={event => updateDraft('conditionText', event.target.value)} /></Field><Field label="处理动作" className="sm:col-span-2"><input required aria-label="处理动作" className={inputClass} value={draft.actionText} onChange={event => updateDraft('actionText', event.target.value)} /></Field><Field label="目标科目"><VoucherAccountCombobox compact value={draft.targetAccountCode} accountName={accountName(draft.targetAccountCode)} options={refs.targetAccounts} label="规则目标科目" onChange={code => updateDraft('targetAccountCode', code)} /></Field><Field label="凭证模板"><select aria-label="规则凭证模板" className={inputClass} value={draft.voucherTemplateId} onChange={event => updateDraft('voucherTemplateId', event.target.value)}><option value="">未关联模板</option>{draft.voucherTemplateId && !refs.voucherTemplates.some(row => row.template.id === draft.voucherTemplateId) && <option value={draft.voucherTemplateId} disabled>{draft.voucherTemplateId}（原模板当前不可选）</option>}{refs.voucherTemplates.map(row => <option key={row.template.id} value={row.template.id}>{row.template.name}</option>)}</select></Field></>}
+      <label className="flex items-center gap-2 text-xs sm:col-span-2"><input type="checkbox" checked={draft.isEnabled} onChange={event => updateDraft('isEnabled', event.target.checked)} />启用此规则</label></div>
+      <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" className={button} disabled={busy} onClick={closeEditor}>取消</button><button type="submit" className={button} disabled={!ready}>{busy ? '正在保存' : '保存规则'}</button></footer>
+    </form></DocumentDialog>}
+    {change && <DocumentDialog title="规则变更确认" onClose={closeChange} busy={busy} width="max-w-2xl"><div className="space-y-4 p-4 text-sm">
+      {failure && <p role="alert" className="break-words text-red-700 dark:text-red-300">{failure}</p>}
+      <p className="break-words">{change.kind === 'delete' ? '删除' : change.kind === 'toggle' ? change.input.is_enabled === 1 ? '启用' : '停用' : '保存启用状态下的'}规则：{change.input?.name || change.original?.name}</p>
+      <p className={'text-xs leading-6 ' + muted}>{mapping ? '重新生成当前及历史期间的报表时，分类结果可能随当前映射改变；不会改写原始凭证或已保存报表版本。' : '此操作维护规则定义，不会执行文字条件、自动审核凭证或发起收付款。'}{change.kind === 'delete' ? '删除后不能从此页面恢复。' : ''}</p>
+      <label className="flex items-start gap-2 text-xs leading-6"><input type="checkbox" className="mt-1" aria-label="确认当前规则变更" checked={ack} onChange={event => setAck(event.target.checked)} />已核对规则、处理目标和影响范围</label>
+    </div><footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" className={button} disabled={busy} onClick={closeChange}>取消</button><button type="button" className={button} disabled={!ready || !ack} onClick={() => void persist(change)}>{busy ? '正在处理' : '确认变更'}</button></footer></DocumentDialog>}
+  </main>
 }
 
-function RuleList({
-  profile,
-  rules,
-  onEdit,
-  onToggle,
-  onDelete,
-}: {
-  profile: RuleProfile;
-  rules: MatchingRule[];
-  onEdit: (rule: MatchingRule) => void;
-  onToggle: (rule: MatchingRule) => void;
-  onDelete: (rule: MatchingRule) => void;
-}) {
-  const targetValue = (rule: MatchingRule) =>
-    ["cash_flow", "equity_change"].includes(profile.scope)
-      ? rule.cash_flow_item_code || "待补"
-      : rule.target_account_code || "待补";
-  return (
-    <>
-      <div className="hidden lg:block">
-        <table className="w-full table-fixed text-left text-xs">
-          <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-            <tr>
-              <th className="w-[7%] px-3 py-3 font-medium">优先级</th>
-              <th className="w-[16%] px-3 py-3 font-medium">规则名称</th>
-              <th className="w-[23%] px-3 py-3 font-medium">
-                {profile.sourceLabel}
-              </th>
-              <th className="w-[18%] px-3 py-3 font-medium">
-                {profile.actionLabel}
-              </th>
-              <th className="w-[14%] px-3 py-3 font-medium">
-                {profile.targetLabel}
-              </th>
-              <th className="w-[7%] px-3 py-3 text-right font-medium">命中</th>
-              <th className="w-[15%] px-3 py-3 text-right font-medium">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {rules.map((rule) => (
-              <tr
-                key={rule.id}
-                className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-              >
-                <td className="px-3 py-3 font-mono tabular-nums">
-                  {rule.priority}
-                </td>
-                <td
-                  className="truncate px-3 py-3 font-medium"
-                  title={rule.name}
-                >
-                  {rule.name}
-                </td>
-                <td
-                  className="truncate px-3 py-3 text-slate-500 dark:text-slate-400"
-                  title={rule.condition_text}
-                >
-                  {rule.condition_text}
-                </td>
-                <td className="truncate px-3 py-3" title={rule.action_text}>
-                  {rule.action_text}
-                </td>
-                <td
-                  className="truncate px-3 py-3 font-mono"
-                  title={targetValue(rule)}
-                >
-                  {targetValue(rule)}
-                </td>
-                <td className="px-3 py-3 text-right font-mono tabular-nums">
-                  {rule.hit_count}
-                </td>
-                <td className="px-3 py-3">
-                  <div className="flex justify-end gap-1">
-                    <span className="mr-1 inline-flex items-center border border-slate-300 px-1.5 text-[11px] text-slate-600 dark:border-slate-700 dark:text-slate-300">
-                      {rule.is_enabled === 1 ? "启用" : "停用"}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="编辑规则"
-                      onClick={() => onEdit(rule)}
-                      className="inline-flex h-7 w-7 items-center justify-center border border-slate-300 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                    >
-                      <FilePenLine className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={
-                        rule.is_enabled === 1 ? "停用规则" : "启用规则"
-                      }
-                      onClick={() => onToggle(rule)}
-                      className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-                    >
-                      <Power className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="删除规则"
-                      onClick={() => onDelete(rule)}
-                      className="inline-flex h-7 w-7 items-center justify-center border border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="space-y-2 p-3 lg:hidden">
-        {rules.map((rule) => (
-          <article
-            key={rule.id}
-            className="border border-slate-200 p-3 dark:border-slate-800"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{rule.name}</p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  优先级 {rule.priority} · 累计命中 {rule.hit_count}
-                </p>
-              </div>
-              <span className="border border-slate-300 px-2 py-0.5 text-xs dark:border-slate-700">
-                {rule.is_enabled === 1 ? "启用" : "停用"}
-              </span>
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-              <Info label={profile.sourceLabel} value={rule.condition_text} />
-              <Info label={profile.actionLabel} value={rule.action_text} />
-              <Info
-                label={profile.targetLabel}
-                value={targetValue(rule)}
-              />
-            </div>
-            <div className="mt-3 flex justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => onEdit(rule)}
-                className="h-7 border border-slate-300 px-2 text-xs dark:border-slate-700"
-              >
-                编辑
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggle(rule)}
-                className="h-7 border border-sky-300 px-2 text-xs text-sky-700 dark:border-sky-800 dark:text-sky-300"
-              >
-                {rule.is_enabled === 1 ? "停用" : "启用"}
-              </button>
-              <button
-                type="button"
-                onClick={() => onDelete(rule)}
-                className="h-7 border border-rose-300 px-2 text-xs text-rose-700 dark:border-rose-900 dark:text-rose-300"
-              >
-                删除
-              </button>
-            </div>
-          </article>
-        ))}
-      </div>
-      {rules.length === 0 && <EmptyState message={profile.empty} />}
-    </>
-  );
+function Field({ label, children, className = '' }: { label: string; children: ReactNode; className?: string }) {
+  return <div className={'min-w-0 space-y-1 ' + className}><p className={'text-xs ' + muted}>{label}</p>{children}</div>
 }
-function RuleEditor({
-  profile,
-  draft,
-  editing,
-  saving,
-  sourceAccounts,
-  mappingItems,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  profile: RuleProfile;
-  draft: RuleDraft;
-  editing: boolean;
-  saving: boolean;
-  sourceAccounts: AccountCode[];
-  mappingItems: ReportItem[];
-  onChange: (value: RuleDraft | ((current: RuleDraft) => RuleDraft)) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const className = inputClass();
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-0 sm:items-center sm:justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={editing ? `编辑${profile.title}` : `新增${profile.title}`}
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-2xl"
-      >
-        <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <h2 className="text-base font-semibold">
-            {editing ? `编辑${profile.title}` : `新增${profile.title}`}
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {profile.boundary}
-          </p>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <Field label="规则名称 *">
-            <input
-              required
-              autoFocus
-              value={draft.name}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  name: event.target.value,
-                }))
-              }
-              placeholder="如：销售回款识别"
-              className={className}
-            />
-          </Field>
-          <Field label="优先级 *">
-            <input
-              required
-              type="number"
-              min="0"
-              max="9999"
-              step="1"
-              value={draft.priority}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  priority: event.target.value,
-                }))
-              }
-              className={className}
-            />
-          </Field>
-          {["cash_flow", "equity_change"].includes(profile.scope) ? (
-            <>
-              <Field label="来源科目 *">
-                <select
-                  required
-                  value={draft.sourceAccountCode}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      sourceAccountCode: event.target.value,
-                    }))
-                  }
-                  className={className}
-                >
-                  <option value="">{profile.scope === "equity_change" ? "请选择权益科目" : "请选择对方科目"}</option>
-                  {sourceAccounts.map((account) => (
-                    <option key={account.code} value={account.code}>
-                      {account.code} {account.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label={profile.scope === "equity_change" ? "权益方向 *" : "现金方向 *"}>
-                <select
-                  required
-                  value={draft.cashDirection}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      cashDirection: event.target.value as MatchingRuleDirection,
-                    }))
-                  }
-                  className={className}
-                >
-                  {profile.scope === "equity_change" ? <>
-                    <option value="increase">权益增加</option>
-                    <option value="decrease">权益减少</option>
-                  </> : <>
-                    <option value="inflow">现金流入</option>
-                    <option value="outflow">现金流出</option>
-                  </>}
-                </select>
-              </Field>
-              <Field label={profile.scope === "equity_change" ? "法定原因项目 *" : "现金流量项目 *"} className="sm:col-span-2">
-                <select
-                  required
-                  value={draft.cashFlowItemCode}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      cashFlowItemCode: event.target.value,
-                    }))
-                  }
-                  className={className}
-                >
-                  <option value="">请选择当前会计准则的报表项目</option>
-                  {mappingItems.map((item) => (
-                    <option key={item.id} value={item.item_code}>
-                      {item.line_number || item.item_code} {item.item_name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="摘要关键词（可选）" className="sm:col-span-2">
-                <input
-                  value={draft.summaryKeyword}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      summaryKeyword: event.target.value,
-                    }))
-                  }
-                  placeholder={profile.scope === "equity_change" ? "留空则匹配该科目的全部同方向权益凭证" : "留空则匹配该科目的全部同方向现金凭证"}
-                  className={className}
-                />
-              </Field>
-            </>
-          ) : (
-            <>
-              <Field label={`${profile.sourceLabel} *`} className="sm:col-span-2">
-                <textarea
-                  required
-                  rows={3}
-                  value={draft.conditionText}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      conditionText: event.target.value,
-                    }))
-                  }
-                  placeholder={profile.conditionHint}
-                  className="w-full resize-y border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-                />
-              </Field>
-              <Field label={`${profile.actionLabel} *`} className="sm:col-span-2">
-                <input
-                  required
-                  value={draft.actionText}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      actionText: event.target.value,
-                    }))
-                  }
-                  placeholder={profile.actionHint}
-                  className={className}
-                />
-              </Field>
-              <Field label={profile.targetLabel}>
-                <input
-                  value={draft.targetAccountCode}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      targetAccountCode: event.target.value,
-                    }))
-                  }
-                  placeholder={profile.targetHint}
-                  className={className}
-                />
-              </Field>
-              <Field label="凭证模板（可选）">
-                <input
-                  value={draft.voucherTemplateId}
-                  onChange={(event) =>
-                    onChange((current) => ({
-                      ...current,
-                      voucherTemplateId: event.target.value,
-                    }))
-                  }
-                  placeholder="模板 ID 或名称"
-                  className={className}
-                />
-              </Field>
-            </>
-          )}
-          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={draft.isEnabled}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  isEnabled: event.target.checked,
-                }))
-              }
-            />
-            启用并用于后续候选
-          </label>
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {saving ? "正在保存" : editing ? "保存修改" : "保存规则"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
+function Info({ label, value }: { label: string; value: ReactNode }) {
+  return <div className="min-w-0"><dt className={muted}>{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{value}</dd></div>
 }
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  icon: typeof FileCheck2;
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-        <span>{label}</span>
-        <Icon className="h-4 w-4" />
-      </div>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Field({
-  label,
-  className = "",
-  children,
-}: {
-  label: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <label
-      className={`grid gap-1 text-xs text-slate-600 dark:text-slate-300 ${className}`}
-    >
-      <span>{label}</span>
-      {children}
-    </label>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p
-        className="mt-0.5 truncate text-slate-800 dark:text-slate-100"
-        title={value}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-function Notice({ value }: { value: string }) {
-  return (
-    <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-      {value}
-    </div>
-  );
-}
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
+function RuleDefinition({ rule, refs }: { rule: MatchingRule; refs?: References }) {
+  const mapping = isReportMapping(rule.rule_scope)
+  return <div className="p-4 text-sm"><h2 className="break-words font-semibold">{rule.name}</h2><dl className="mt-4 grid gap-4 text-xs sm:grid-cols-2">{[
+    ['规则类型', rule.rule_scope], ['状态', rule.is_enabled === 1 ? '启用' : '停用'], ['原条件', rule.condition_text], ['原处理动作', rule.action_text],
+    ['来源科目', rule.source_account_code || '未关联'], ['方向', directionLabel(rule.cash_direction)], ['报表项目编码', rule.cash_flow_item_code || '未关联'], ['摘要关键词', rule.summary_keyword || '未限定'],
+    ['目标科目', rule.target_account_code || '未关联'], ['凭证模板ID', rule.voucher_template_id || '未关联'], ['优先级', rule.priority], ['原记录命中', rule.hit_count],
+    ['创建时间', rule.created_at || '未记录'], ['更新时间', rule.updated_at || '未记录'],
+    ...(mapping ? [['当前报表模板', refs?.reportTemplate?.template_name || '未提供'], ['当前项目名称', refs?.reportItems.find(row => row.item_code === rule.cash_flow_item_code)?.item_name || '当前不可选']] : []),
+  ].map(([label, value]) => <Info key={label} label={label as string} value={value} />)}</dl></div>
 }

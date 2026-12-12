@@ -1,3 +1,8 @@
+import { resolveTransferMapping, transferFigures, validateTransferDate } from './accountTransferWorkflow.js';
+import { validateDocumentFields } from './documentRecordWorkflow.js';
+import { validateOrderFields } from './businessOrderWorkflow.js';
+import { costVoucherPrefill } from './costCarryoverWorkflow.js';
+
 const BUSINESS_STORAGE_KEY = "accounting-preview-document-business-data-v2";
 const TRANSFER_STORAGE_KEY = "accounting-preview-account-transfer-data-v1";
 const COST_CARRYOVER_STORAGE_KEY = "accounting-preview-cost-carryover-data-v1";
@@ -80,8 +85,9 @@ function periodEndDate(period) {
     .slice(0, 10);
 }
 
-export function buildBusinessVoucherPrefill({ kind, record, accounts, periodLabel }) {
+export function buildBusinessVoucherPrefill({ kind, record, accounts, companyAccounts = [], periodLabel }) {
   assertSource(kind, record, periodLabel);
+  if (kind === "cost_carryover") return costVoucherPrefill(record, accounts, periodLabel);
   const amount = money(
     kind === "cost_carryover"
       ? record.costAmount ?? record.cost_amount
@@ -106,6 +112,7 @@ export function buildBusinessVoucherPrefill({ kind, record, accounts, periodLabe
   if (amount <= 0) throw new Error("业务来源金额必须大于零");
 
   if (kind === "document_record") {
+    validateDocumentFields(record, periodLabel);
     const referenceNumber = text(record.documentCode ?? record.document_code);
     const voucherDate = text(record.businessDate ?? record.business_date);
     const businessType = text(record.businessType ?? record.business_type);
@@ -139,6 +146,7 @@ export function buildBusinessVoucherPrefill({ kind, record, accounts, periodLabe
   }
 
   if (kind === "business_order") {
+    validateOrderFields(record, periodLabel);
     const orderType = text(record.orderType ?? record.order_type);
     const referenceNumber = text(record.orderNo ?? record.order_no);
     const voucherDate = text(record.businessDate ?? record.business_date);
@@ -162,28 +170,6 @@ export function buildBusinessVoucherPrefill({ kind, record, accounts, periodLabe
             { ...shared, ...accountEntry(accounts, "1405"), direction: "debit" },
             { ...shared, ...accountEntry(accounts, "2202"), direction: "credit" },
           ],
-    };
-  }
-
-  if (kind === "cost_carryover") {
-    const referenceNumber = text(record.batchNo ?? record.batch_no);
-    const voucherDate = text(record.carryoverDate ?? record.carryover_date);
-    const inventoryName = text(record.inventoryName ?? record.inventory_name);
-    const debitSubject = text(record.debitSubject ?? record.debit_subject);
-    const creditSubject = text(record.creditSubject ?? record.credit_subject);
-    if (!referenceNumber || !voucherDate || !debitSubject || !creditSubject) {
-      throw new Error("成本结转缺少日期、批次或借贷科目");
-    }
-    const summary = `结转${inventoryName || "存货"}成本`;
-    const shared = sharedEntry(summary, referenceNumber, amount);
-    return {
-      voucherDate,
-      summary,
-      referenceNumber,
-      entries: [
-        { ...shared, ...accountEntry(accounts, debitSubject), direction: "debit" },
-        { ...shared, ...accountEntry(accounts, creditSubject), direction: "credit" },
-      ],
     };
   }
 
@@ -324,27 +310,28 @@ export function buildBusinessVoucherPrefill({ kind, record, accounts, periodLabe
 
   const referenceNumber = text(record.serialNo ?? record.serial_no) || text(record.id);
   const voucherDate = text(record.transferDate ?? record.transfer_date);
-  const fromAccount = text(record.fromAccount ?? record.from_account);
-  const toAccount = text(record.toAccount ?? record.to_account);
-  const fee = money(record.fee);
-  if (!voucherDate || !fromAccount || !toAccount || fee < 0) {
-    throw new Error("账户转账缺少日期、转出转入账户或手续费无效");
-  }
-  const summary = `内部转账 ${fromAccount} 至 ${toAccount}`;
-  const transferShared = sharedEntry(summary, referenceNumber, amount);
+  validateTransferDate(voucherDate, periodLabel);
+  const figures = transferFigures(record);
+  const { from, to, feeSubject } = resolveTransferMapping(record, companyAccounts, accounts);
+  const subjectEntry = code => {
+    const row = accounts.find(row => row.company_id === (record.companyId ?? record.company_id) && row.code === code);
+    return { accountCode: row.code, accountName: row.name };
+  };
+  const summary = `内部转账 ${from.account_name} 至 ${to.account_name}`;
+  const transferShared = sharedEntry(summary, referenceNumber, figures.amount);
   const entries = [
-    { ...transferShared, ...accountEntry(accounts, toAccount), direction: "debit" },
+    { ...transferShared, ...subjectEntry(to.subject_code), direction: "debit" },
   ];
-  if (fee > 0) {
+  if (figures.fee > 0) {
     entries.push({
-      ...sharedEntry("银行手续费", referenceNumber, fee),
-      ...accountEntry(accounts, "6602"),
+      ...sharedEntry("转账手续费", referenceNumber, figures.fee),
+      ...subjectEntry(feeSubject.code),
       direction: "debit",
     });
   }
   entries.push({
-    ...sharedEntry(summary, referenceNumber, amount + fee),
-    ...accountEntry(accounts, fromAccount),
+    ...sharedEntry(summary, referenceNumber, figures.outflow),
+    ...subjectEntry(from.subject_code),
     direction: "credit",
   });
   return { voucherDate, summary, referenceNumber, entries };

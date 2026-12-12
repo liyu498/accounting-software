@@ -126,6 +126,14 @@ test("operational print document escapes business data and uses a repeatable A4 
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
 });
 
+test('registered rates keep numeric percentage formats without changing default money columns', async () => {
+  const { buildXlsxSheetData } = await import(new URL('../src/lib/xlsxExport.ts', import.meta.url))
+  const workbook = buildXlsxSheetData({ sheetRows: [['单据登记'], [], ['单号', '金额', '经办人', '登记印花税率'], ['DOC-1', 0.29, '登记人', 0.0007]], columnWidths: [{ wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }], columnFormats: { 3: '0.########%' } })
+  assert.equal(workbook.data[3][3].value, 0.0007)
+  assert.equal(workbook.data[3][3].format, '0.########%')
+  assert.equal(workbook.data[3][1].format, '#,##0.00')
+})
+
 test("paginated operational workspaces export the complete filtered result", () => {
   const files = [
     "src/pages/operations/InputInvoiceWorkspace.tsx",
@@ -162,7 +170,7 @@ test("paginated operational workspaces export the complete filtered result", () 
     "src/pages/operations/AssetCategoryWorkspace.tsx",
     "src/pages/operations/BusinessTagWorkspace.tsx",
     "src/pages/operations/CompanyAccountWorkspace.tsx",
-    "src/pages/operations/AiOperationsWorkspace.tsx",
+    "src/pages/operations/AiRecordWorkspace.tsx",
     "src/pages/operations/ArchiveProfileWorkspace.tsx",
     "src/pages/operations/HistoryMigrationWorkspace.tsx",
     "src/pages/operations/AdapterAuthorizationWorkspace.tsx",
@@ -181,7 +189,7 @@ test("paginated operational workspaces export the complete filtered result", () 
   ];
 
   for (const file of files) {
-    const source = readFileSync(join(root, file), "utf8");
+    const source = readFileSync(join(root, file.endsWith('BillListWorkspace.tsx') ? 'src/pages/operations/BankStatementWorkspace.tsx' : file), "utf8");
     assert.match(source, /exportHeaders=/);
     assert.match(source, /exportRows=/);
   }
@@ -192,9 +200,16 @@ test("file center sub-workspaces export their own filtered records", () => {
     join(root, "src/pages/operations/FileCenterWorkspace.tsx"),
     "utf8",
   );
-  assert.equal((source.match(/<OperationalExportActions/g) || []).length, 3);
-  assert.equal((source.match(/exportHeaders=/g) || []).length, 3);
-  assert.equal((source.match(/exportRows=/g) || []).length, 3);
+  assert.equal((source.match(/<OperationalExportActions/g) || []).length, 1);
+  assert.equal((source.match(/exportHeaders=/g) || []).length, 1);
+  assert.equal((source.match(/exportRows=/g) || []).length, 1);
+  const attachments=readFileSync(join(root,'src/pages/operations/AttachmentWorkspace.tsx'),'utf8');
+  assert.equal((attachments.match(/<OperationalExportActions/g)||[]).length,1);
+  assert.match(attachments,/exportRows=\{filtered\.map/);
+  assert.match(source,/DownloadWorkspace scopeKind="account"/);
+  const downloads=readFileSync(join(root,'src/pages/operations/DownloadWorkspace.tsx'),'utf8');
+  assert.equal((downloads.match(/<OperationalExportActions/g)||[]).length,1);
+  assert.match(downloads,/exportRows=\{filtered\.map\(values\)\}/);
 });
 
 test("auxiliary master-data routes share the parameterized export control", () => {
@@ -203,18 +218,21 @@ test("auxiliary master-data routes share the parameterized export control", () =
     "utf8",
   );
   assert.equal((source.match(/<OperationalExportActions/g) || []).length, 1);
-  assert.equal((source.match(/exportHeaders=/g) || []).length, 1);
-  assert.equal((source.match(/exportRows=/g) || []).length, 1);
+  assert.equal((source.match(/\bexportHeaders=\{/g) || []).length, 1);
+  assert.equal((source.match(/\bexportRows=\{/g) || []).length, 1);
 });
 
 test("AI operations export jobs and training rules independently", () => {
   const source = readFileSync(
-    join(root, "src/pages/operations/AiOperationsWorkspace.tsx"),
+    join(root, "src/pages/operations/AiRecordWorkspace.tsx"),
     "utf8",
   );
-  assert.equal((source.match(/<OperationalExportActions/g) || []).length, 2);
-  assert.equal((source.match(/exportHeaders=/g) || []).length, 2);
-  assert.equal((source.match(/exportRows=/g) || []).length, 2);
+  const training = readFileSync(join(root, 'src/pages/operations/MatchingRuleWorkspace.tsx'), 'utf8');
+  assert.match(training, /training:.*scope: 'ai_training'/);
+  assert.equal((source.match(/<OperationalExportActions/g) || []).length, 1);
+  assert.equal((training.match(/<OperationalExportActions/g) || []).length, 1);
+  assert.match(source, /exportRows=\{exportRows\}/);
+  assert.match(training, /exportRows=\{exportRows\}/);
 });
 
 test("parameterized archive and history routes each share one export control", () => {
@@ -252,7 +270,8 @@ test("initialization exports balances and tax tasks independently", () => {
     join(root, "src/pages/operations/InitializationWorkspace.tsx"),
     "utf8",
   );
-  assert.equal((source.match(/<OperationalExportActions/g) || []).length, 2);
+  assert.equal((source.match(/<OperationalExportActions/g) || []).length, 1);
+  assert.equal((source.match(/<AccountingReportExportActions/g) || []).length, 1);
   assert.equal((source.match(/exportHeaders=/g) || []).length, 2);
   assert.equal((source.match(/exportRows=/g) || []).length, 2);
 });
@@ -276,13 +295,13 @@ test("remaining configuration lists each own one full-result export", () => {
   }
 });
 
-test("tax declaration package exports the complete filtered result", () => {
+test("tax snapshot exports use the complete filtered result and retain version identity", () => {
   const source = readFileSync(
     join(root, "src/pages/tax/TaxWorkspace.tsx"),
     "utf8",
   );
 
-  assert.match(source, /const taxPackageRows = filteredDeclarationRows/);
-  assert.match(source, /buildTaxDeclarationPackageHtml\(exportedAt, taxPackageRows,/);
-  assert.match(source, /rowCount: taxPackageRows\.length/);
+  assert.match(source, /const exportRows=filtered\.map/);
+  assert.match(source, /exportRows=\{exportRows\}/);
+  assert.match(source, /row\.snapshotVersion,row\.snapshotFingerprint/);
 });

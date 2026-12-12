@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { invoke } from '../lib/tauri'
 import { usePeriodStore } from './periodStore'
+import { readAllVoucherPages } from '../lib/voucherListData.js'
 
 export interface Voucher {
   id: string
@@ -31,6 +32,7 @@ export interface Voucher {
   settlement_rule_id: string | null
   is_deleted: number
   deleted_at: string | null
+  currency_revaluation_batch_id?: string | null
   entries: VoucherEntry[]
 }
 
@@ -55,6 +57,7 @@ export interface VoucherEntry {
   unit: string | null
   currency_id: string | null
   exchange_rate: number | null
+  original_amount?: number | null
   created_at: string
 }
 
@@ -98,6 +101,7 @@ interface VoucherListResponse {
     settlement_rule_id: string | null
     is_deleted: number
     deleted_at: string | null
+    currency_revaluation_batch_id?: string | null
     entries: VoucherEntry[]
   }[]
   total: number
@@ -155,6 +159,7 @@ interface VoucherState {
       unit?: string
       currency_id?: string
       exchange_rate?: number
+      original_amount?: number
       auxiliary_items?: {
         auxiliary_category_id: string
         auxiliary_item_id: string
@@ -183,6 +188,7 @@ interface VoucherState {
       unit?: string
       currency_id?: string
       exchange_rate?: number
+      original_amount?: number
       auxiliary_items?: {
         auxiliary_category_id: string
         auxiliary_item_id: string
@@ -251,8 +257,14 @@ function mapVoucher(raw: VoucherListResponse['vouchers'][0]): Voucher {
     settlement_rule_id: raw.settlement_rule_id ?? null,
     is_deleted: raw.is_deleted ?? 0,
     deleted_at: raw.deleted_at ?? null,
+    currency_revaluation_batch_id: raw.currency_revaluation_batch_id ?? null,
     entries: raw.entries,
   }
+}
+
+export async function readVoucherCollection(filters: { company_id: string; period_id: string }, isCurrent?: () => boolean): Promise<Voucher[]> {
+  const rows = await readAllVoucherPages(filters, (input: typeof filters & { page: number; page_size: number }) => invoke<VoucherListResponse>('query_vouchers', { input }), isCurrent)
+  return rows.map(mapVoucher)
 }
 
 export const useVoucherStore = create<VoucherState>((set, get) => ({
@@ -556,11 +568,12 @@ export const useVoucherStore = create<VoucherState>((set, get) => ({
 
   getDeletedVouchers: async (companyId) => {
     try {
-      const result = await invoke<Voucher[]>('get_deleted_vouchers', { companyId })
-      return result
+      const result = await invoke<VoucherListResponse['vouchers']>('get_deleted_vouchers', { companyId })
+      if (result.some(voucher => voucher.company_id !== companyId || !Array.isArray(voucher.entries))) throw new Error('回收凭证范围或原始分录不完整，请刷新重试')
+      return result.map(mapVoucher)
     } catch (error) {
       set({ error: String(error) })
-      return []
+      throw error
     }
   },
 

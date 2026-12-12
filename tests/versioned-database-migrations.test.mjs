@@ -35,7 +35,7 @@ test('migration tests cover legacy upgrades and transactional rollback', () => {
   assert.match(db, /tax_calendar_days/)
 })
 
-test('release recovery drill gates v14 upgrade, safe restore and failure rollback', () => {
+test('release recovery drill gates v14 to v28 upgrade, safe restore and failure rollback', () => {
   assert.match(
     packageJson.scripts?.['verify:release-recovery'] ?? '',
     /cargo test.*release_recovery/,
@@ -43,7 +43,7 @@ test('release recovery drill gates v14 upgrade, safe restore and failure rollbac
   assert.match(desktopWorkflow, /npm run verify:release-recovery/)
   assert.match(
     backups,
-    /release_recovery_cross_version_restore_upgrades_v14_to_v15_and_preserves_data/,
+    /release_recovery_cross_version_restore_upgrades_v14_to_v28_and_preserves_data/,
   )
   assert.match(
     backups,

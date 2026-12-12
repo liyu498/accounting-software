@@ -4,7 +4,9 @@ import {
   loadWorkspaceSelection,
   saveSelectedPeriodId,
 } from '../lib/workspaceSelection.js'
-import { findLatestOpenBrowserPreviewPeriod } from '../lib/browserPreviewPeriods.js'
+import { choosePeriodId, validatePeriodCollection, validatePeriodCreation } from '../lib/periodSettingsWorkflow.js'
+import { validateEndPeriod } from '../lib/periodEndWorkflow.js'
+import { useCompanyStore } from './companyStore'
 
 export interface AccountingPeriod {
   id: string
@@ -82,6 +84,7 @@ export interface AccountingReconciliationCheck {
   difference: number
   status: 'passed' | 'blocked'
   detail: string
+  available?: boolean
 }
 
 export interface AccountingReconciliationResult {
@@ -118,6 +121,9 @@ export interface GeneralLedgerItem {
 }
 
 export interface SubsidiaryLedgerItem {
+  entry_id: string
+  account_code: string
+  account_name: string
   voucher_id: string
   voucher_date: string
   voucher_number: string
@@ -127,6 +133,26 @@ export interface SubsidiaryLedgerItem {
   credit: number
   balance: number
   balance_direction: string
+}
+
+export interface InitialBalanceRow {
+  account_code: string
+  account_name: string
+  account_type: string
+  account_level: number
+  is_detail: boolean
+  is_enabled: boolean
+  opening_debit: number
+  opening_credit: number
+  updated_at: string
+}
+export interface InitialBalanceContext {
+  rows: InitialBalanceRow[]
+  finalized_at: string | null
+  finalized_by: string | null
+  period_status: string
+  opening_period_id: string
+  opening_period_label: string
 }
 
 export interface BalanceSheetItem {
@@ -271,9 +297,10 @@ interface PeriodState {
   accountBalances: AccountBalance[]
   isLoading: boolean
   error: string | null
+  periodReadError: string | null
   dataVersion: number
 
-  fetchPeriods: (companyId: string) => Promise<void>
+  fetchPeriods: (companyId: string, force?: boolean) => Promise<void>
   ensurePeriods: (companyId: string) => Promise<void>
   fetchOpenPeriods: (companyId: string) => Promise<AccountingPeriod[]>
   createPeriod: (companyId: string, year: number, month: number) => Promise<AccountingPeriod>
@@ -296,15 +323,22 @@ interface PeriodState {
   getCashFlowStatement: (periodId: string) => Promise<CashFlowResult>
   getEquityChangeStatement: (periodId: string) => Promise<EquityChangeResult>
 
+  getInitialBalances: (periodId: string, companyId: string) => Promise<InitialBalanceContext>
+  deleteInitialBalance: (periodId: string, companyId: string, accountCode: string) => Promise<void>
   saveInitialBalance: (input: {
     period_id: string
     account_code: string
     opening_debit: number
     opening_credit: number
-  }) => Promise<void>
-  validateInitialBalances: (periodId: string) => Promise<{ is_balanced: boolean; message: string }>
-  finalizeInitialBalances: (periodId: string) => Promise<void>
+  }, companyId: string) => Promise<void>
+  validateInitialBalances: (periodId: string, companyId: string) => Promise<{ is_balanced: boolean; message: string }>
+  finalizeInitialBalances: (periodId: string, companyId: string) => Promise<void>
 }
+
+let periodEpoch = 0
+let pendingPeriods: { key: string; promise: Promise<void> } | null = null
+let failedPeriods: string | null = null
+const currentPeriodScope = (companyId: string, epoch: number) => epoch === periodEpoch && (!useCompanyStore.getState().selectedCompanyId || useCompanyStore.getState().selectedCompanyId === companyId)
 
 export const usePeriodStore = create<PeriodState>((set, get) => ({
   periods: [],
@@ -314,41 +348,40 @@ export const usePeriodStore = create<PeriodState>((set, get) => ({
   accountBalances: [],
   isLoading: false,
   error: null,
+  periodReadError: null,
   dataVersion: 0,
 
   notifyDataChange: () => {
     set((state) => ({ dataVersion: state.dataVersion + 1, trialBalance: null }))
   },
 
-  fetchPeriods: async (companyId) => {
-    set({ isLoading: true, error: null })
-    try {
-      // Ensure all periods exist first, then fetch
-      await invoke<AccountingPeriod[]>('ensure_periods', { companyId })
-      const result = await invoke<AccountingPeriod[]>('get_accounting_periods', {
-        companyId,
-      })
-      const currentPeriodId = get().currentPeriodId
-      const selectedPeriod = result.find((period) => period.id === currentPeriodId)
-      const validCurrentPeriodId = selectedPeriod && selectedPeriod.status !== 'closed'
-        ? currentPeriodId
-        : findLatestOpenBrowserPreviewPeriod(result, companyId)?.id ?? null
-      if (validCurrentPeriodId !== currentPeriodId) {
-        saveSelectedPeriodId(validCurrentPeriodId)
-      }
-      set({ periods: result, currentPeriodId: validCurrentPeriodId, isLoading: false })
-    } catch (error) {
-      set({ error: String(error), isLoading: false })
-    }
+  fetchPeriods: async (companyId, force = false) => {
+    const epoch = periodEpoch; const key = companyId + ':' + epoch
+    if (!companyId || !currentPeriodScope(companyId, epoch)) return
+    if (pendingPeriods?.key === key) return pendingPeriods.promise
+    if (!force && failedPeriods === key) return
+    set({ isLoading: true, error: null, periodReadError: null })
+    const promise = (async () => {
+      try {
+        await invoke<AccountingPeriod[]>('ensure_periods', { companyId })
+        const result = validatePeriodCollection(await invoke<AccountingPeriod[]>('get_accounting_periods', { companyId }), companyId)
+        if (!currentPeriodScope(companyId, epoch)) return
+        const currentPeriodId = choosePeriodId(result, companyId, get().currentPeriodId)
+        saveSelectedPeriodId(currentPeriodId); failedPeriods = null
+        set({ periods: result, currentPeriodId, isLoading: false })
+      } catch (error) {
+        if (currentPeriodScope(companyId, epoch)) {
+          failedPeriods = key
+          set({ periods: [], currentPeriodId: null, error: String(error), periodReadError: String(error), isLoading: false, trialBalance: null, accountBalances: [] })
+        }
+      } finally { if (pendingPeriods?.key === key) pendingPeriods = null }
+    })()
+    pendingPeriods = { key, promise }
+    return promise
   },
 
   ensurePeriods: async (companyId) => {
-    try {
-      const result = await invoke<AccountingPeriod[]>('ensure_periods', { companyId })
-      set({ periods: result })
-    } catch (error) {
-      set({ error: String(error) })
-    }
+    await get().fetchPeriods(companyId, true)
   },
 
   fetchOpenPeriods: async (companyId) => {
@@ -361,48 +394,55 @@ export const usePeriodStore = create<PeriodState>((set, get) => ({
   },
 
   createPeriod: async (companyId, year, month) => {
+    const epoch = periodEpoch
+    const input = validatePeriodCreation({ year, month }, get().periods.filter(row => row.company_id === companyId), companyId)
     set({ isLoading: true, error: null })
     try {
       const result = await invoke<AccountingPeriod>('create_accounting_period', {
-        input: { company_id: companyId, period_year: year, period_month: month },
+        input,
       })
-      set((state) => ({
+      validateEndPeriod(result, companyId)
+      if (currentPeriodScope(companyId, epoch)) set((state) => ({
         periods: [result, ...state.periods],
         isLoading: false,
       }))
       return result
     } catch (error) {
-      set({ error: String(error), isLoading: false })
+      if (currentPeriodScope(companyId, epoch)) set({ error: String(error), isLoading: false })
       throw error
     }
   },
 
   closePeriod: async (periodId) => {
+    const companyId = get().periods.find(row => row.id === periodId)?.company_id
+    const epoch = periodEpoch
+    if (!companyId) throw new Error('会计期间不存在')
     set({ isLoading: true, error: null })
     try {
-      await invoke('close_period', {
+      const result = await invoke<AccountingPeriod>('close_period', {
         input: { period_id: periodId },
       })
-      await get().fetchPeriods(
-        get().periods.find((p) => p.id === periodId)?.company_id ?? '',
-      )
-      set({ isLoading: false })
+      validateEndPeriod(result, companyId)
+      if (result.id !== periodId || result.status !== 'closed') throw new Error('结账响应状态或归属无效')
+      if (currentPeriodScope(companyId, epoch)) set(state => ({ periods: state.periods.map(row => row.id === periodId ? result : row), isLoading: false, dataVersion: state.dataVersion + 1 }))
     } catch (error) {
-      set({ error: String(error), isLoading: false })
+      if (currentPeriodScope(companyId, epoch)) set({ error: String(error), isLoading: false })
       throw error
     }
   },
 
   reopenPeriod: async (periodId) => {
+    const companyId = get().periods.find(row => row.id === periodId)?.company_id
+    const epoch = periodEpoch
+    if (!companyId) throw new Error('会计期间不存在')
     set({ isLoading: true, error: null })
     try {
-      await invoke('reopen_period', { periodId })
-      await get().fetchPeriods(
-        get().periods.find((p) => p.id === periodId)?.company_id ?? '',
-      )
-      set({ isLoading: false })
+      const result = await invoke<AccountingPeriod>('reopen_period', { periodId })
+      validateEndPeriod(result, companyId)
+      if (result.id !== periodId || result.status !== 'open') throw new Error('反结账响应状态或归属无效')
+      if (currentPeriodScope(companyId, epoch)) set(state => ({ periods: state.periods.map(row => row.id === periodId ? result : row), isLoading: false, dataVersion: state.dataVersion + 1 }))
     } catch (error) {
-      set({ error: String(error), isLoading: false })
+      if (currentPeriodScope(companyId, epoch)) set({ error: String(error), isLoading: false })
       throw error
     }
   },
@@ -466,7 +506,7 @@ export const usePeriodStore = create<PeriodState>((set, get) => ({
       })
     } catch (error) {
       set({ error: String(error) })
-      return []
+      throw error
     }
   },
 
@@ -520,32 +560,41 @@ export const usePeriodStore = create<PeriodState>((set, get) => ({
     }
   },
 
-  saveInitialBalance: async (input) => {
+  getInitialBalances: async (periodId, companyId) => {
+    try { return await invoke<InitialBalanceContext>('get_initial_balances', { periodId, companyId }) }
+    catch (error) { set({ error: String(error) }); throw error }
+  },
+
+  deleteInitialBalance: async (periodId, companyId, accountCode) => {
+    try { await invoke('delete_initial_balance', { periodId, companyId, accountCode }) }
+    catch (error) { set({ error: String(error) }); throw error }
+  },
+
+  saveInitialBalance: async (input, companyId) => {
     try {
-      await invoke('save_initial_balance', { input })
+      await invoke('save_initial_balance', { input, companyId })
     } catch (error) {
       set({ error: String(error) })
       throw error
     }
   },
 
-  validateInitialBalances: async (periodId) => {
+  validateInitialBalances: async (periodId, companyId) => {
     try {
       return await invoke<{ is_balanced: boolean; message: string }>(
         'validate_initial_balances',
-        { periodId },
+        { periodId, companyId },
       )
     } catch (error) {
       set({ error: String(error) })
-      return { is_balanced: false, message: String(error) }
+      throw error
     }
   },
 
-  finalizeInitialBalances: async (periodId) => {
+  finalizeInitialBalances: async (periodId, companyId) => {
     set({ isLoading: true, error: null })
     try {
-      await invoke('finalize_initial_balances', { periodId })
-      const companyId = get().periods.find((period) => period.id === periodId)?.company_id
+      await invoke('finalize_initial_balances', { periodId, companyId })
       if (companyId) await get().fetchPeriods(companyId)
       set({ isLoading: false })
     } catch (error) {
@@ -554,3 +603,9 @@ export const usePeriodStore = create<PeriodState>((set, get) => ({
     }
   },
 }))
+
+useCompanyStore.subscribe((state, previous) => {
+  if (state.selectedCompanyId === previous.selectedCompanyId) return
+  periodEpoch += 1; pendingPeriods = null; failedPeriods = null
+  usePeriodStore.setState({ periods: [], currentPeriodId: null, trialBalance: null, accountBalances: [], isLoading: false, error: null, periodReadError: null })
+})

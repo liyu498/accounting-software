@@ -32,7 +32,32 @@ test('export producers register successful account and agency jobs', () => {
   assert.match(registry, /scopeKind:\s*'account'\s*\|\s*'agency'/)
   assert.match(operational, /await recordExportJob/)
   assert.match(accounting, /await recordExportJob/)
-  assert.match(agency, /useExportJobs\('agency'\)/)
+  assert.match(agency, /DownloadWorkspace scopeKind="agency"/)
   assert.match(agency, /await recordExportJob/)
-  assert.match(fileCenter, /useExportJobs\('account'\)/)
+  assert.match(fileCenter, /DownloadWorkspace scopeKind="account"/)
+  const workspace=read('src/pages/operations/DownloadWorkspace.tsx')
+  assert.match(workspace,/listExportJobs\(scopeKind,companyId\)/)
+  assert.match(workspace,/downloadExportArtifact\(job\)/)
+})
+
+test('operational export captures account identity before asynchronous file generation', () => {
+  const registry = read('src/lib/exportJobs.ts')
+  const operational = read('src/components/operations/OperationalExportActions.tsx')
+  assert.match(registry, /companyId\?: string \| null/)
+  assert.match(registry, /input\.companyId === undefined/)
+  for (const name of ['exportExcel', 'exportPdf', 'printList']) {
+    const method = operational.slice(operational.indexOf(`const ${name} =`)).split('\n  const ')[0]
+    assert.match(method, /const companyId = scopeKind === 'agency' \? null : useCompanyStore\.getState\(\)\.selectedCompanyId/)
+    assert.match(method, /recordExportJob\(\{ scopeKind, companyId,/)
+    assert.ok(method.indexOf('const companyId =') < method.indexOf('await '))
+  }
+})
+
+test('download registry must not promise a downloadable file from legacy metadata', () => {
+  const registry = read('src/lib/exportJobs.ts')
+  assert.doesNotMatch(registry, /7天内可下载/)
+  assert.match(registry, /未保存原件/)
+  for (const command of ['verify_export_artifact', 'download_export_artifact', 'delete_export_artifact']) {
+    assert.match(registry, new RegExp(`invoke<[^>]+>\\('${command}'`))
+  }
 })

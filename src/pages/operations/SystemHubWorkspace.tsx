@@ -126,7 +126,7 @@ function todoStatusClass(status: CompanyTodo["status"]) {
     return "border-rose-300 text-rose-700 dark:border-rose-800 dark:text-rose-300";
   if (status === "review")
     return "border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-300";
-  return "border-sky-300 text-sky-700 dark:border-sky-800 dark:text-sky-300";
+  return "border-sky-300 text-sky-700 dark:border-sky-800 dark:text-[#67c6df]";
 }
 
 function priorityLabel(priority: CompanyTodo["priority"]) {
@@ -417,15 +417,15 @@ export function NotificationCenterWorkspace() {
   ];
 
   return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-w-0 text-slate-900 dark:text-slate-100">
       <section
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
+        className="rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]"
         data-operational-export-root
       >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
+        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <BellRing className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <BellRing className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
               <h1 className="text-base font-semibold">通知待办</h1>
             </div>
             <p className="mt-1 max-w-3xl text-xs leading-5 text-slate-500 dark:text-slate-400">
@@ -433,7 +433,7 @@ export function NotificationCenterWorkspace() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
+            <OperationalExportActions sourceResource="settings"
               title="通知待办清单"
               companyName={companyName}
               periodLabel={currentPeriodLabel}
@@ -444,7 +444,7 @@ export function NotificationCenterWorkspace() {
             <button
               type="button"
               onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
@@ -457,7 +457,7 @@ export function NotificationCenterWorkspace() {
                 setDraft(emptyTodoDraft);
                 setShowCreate(true);
               }}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82]"
+              className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]"
             >
               <ClipboardPlus className="h-3.5 w-3.5" />
               新建待办
@@ -503,7 +503,7 @@ export function NotificationCenterWorkspace() {
                   setScope(item.id);
                   setPage(1);
                 }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
+                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#145369] bg-blue-50 text-[#0f4052] dark:border-sky-500 dark:bg-sky-950/30 dark:text-[#67c6df]" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
               >
                 {item.label}
               </button>
@@ -518,7 +518,7 @@ export function NotificationCenterWorkspace() {
                 setPage(1);
               }}
               placeholder="搜索事项、模块、负责人或关联依据"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
+              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
             />
           </label>
         </div>
@@ -623,7 +623,7 @@ export function NotificationCenterWorkspace() {
                             onClick={() =>
                               navigate(sourceRoute(todo.sourceModule))
                             }
-                            className="text-xs text-[#1f65a7] hover:underline dark:text-sky-400"
+                            className="text-xs text-[#145369] hover:underline dark:text-sky-400"
                           >
                             处理
                           </button>
@@ -680,7 +680,7 @@ export function NotificationCenterWorkspace() {
                     <button
                       type="button"
                       onClick={() => navigate(sourceRoute(todo.sourceModule))}
-                      className="text-[#1f65a7] dark:text-sky-400"
+                      className="text-[#145369] dark:text-sky-400"
                     >
                       前往处理
                     </button>
@@ -802,12 +802,12 @@ export function SettingsOverviewWorkspace() {
   ];
 
   return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]">
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
+    <main className="min-w-0 text-slate-900 dark:text-slate-100">
+      <section className="rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <Settings2 className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <Settings2 className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
               <h1 className="text-base font-semibold">设置总览</h1>
             </div>
             <p className="mt-1 max-w-3xl text-xs leading-5 text-slate-500 dark:text-slate-400">
@@ -817,13 +817,13 @@ export function SettingsOverviewWorkspace() {
           <button
             type="button"
             onClick={() => navigate("/settings/company-info")}
-            className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"
           >
             <Settings2 className="h-3.5 w-3.5" />
             账套资料
           </button>
         </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800">
+        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-[#26303d] dark:border-[#26303d]">
           <Metric icon={Landmark} label="当前账套" value={companyName} />
           <Metric icon={Clock3} label="账期范围" value={currentPeriodLabel} />
           <Metric
@@ -832,21 +832,21 @@ export function SettingsOverviewWorkspace() {
             value={loading ? "读取中" : `${reportTemplates.length} 个`}
           />
         </div>
-        <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs leading-5 text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-100">
+        <div className="border-b border-[#b7d5df] bg-[#e9f3f6]/70 px-4 py-2 text-xs leading-5 text-[#145369] dark:border-[#265363] dark:bg-[#132b36]/60 dark:text-[#67c6df]">
           配置范围：{companyName} · {currentPeriodLabel}
           。修改会计制度、账期、权限或外部授权时，将在对应受控模块执行并保留审计记录。
         </div>
-        <div className="grid gap-px bg-slate-200 sm:grid-cols-2 xl:grid-cols-3 dark:bg-slate-800">
+        <div className="grid gap-px bg-slate-200 sm:grid-cols-2 xl:grid-cols-3 dark:bg-[#26303d]">
           {settings.map((setting) => (
             <button
               key={setting.title}
               type="button"
               onClick={() => navigate(setting.path)}
-              className="group min-w-0 bg-white p-4 text-left hover:bg-sky-50 dark:bg-[#111827] dark:hover:bg-sky-950/20"
+              className="group min-w-0 bg-white p-4 text-left hover:bg-[#e9f3f6]/40 dark:bg-[#141b23] dark:hover:bg-[#19212b]"
             >
               <div className="flex items-start justify-between gap-3">
-                <setting.icon className="h-4 w-4 shrink-0 text-[#1f65a7] dark:text-sky-400" />
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-[#1f65a7] dark:group-hover:text-sky-400" />
+                <setting.icon className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 group-hover:text-[#145369] dark:group-hover:text-[#67c6df]" />
               </div>
               <p className="mt-5 text-xs text-slate-500 dark:text-slate-400">
                 {setting.title}
@@ -860,7 +860,7 @@ export function SettingsOverviewWorkspace() {
               <p className="mt-2 min-h-10 text-xs leading-5 text-slate-500 dark:text-slate-400">
                 {setting.detail}
               </p>
-              <span className="mt-3 inline-flex text-xs text-[#1f65a7] dark:text-sky-400">
+              <span className="mt-3 inline-flex text-xs text-[#145369] dark:text-sky-400">
                 {setting.action}
               </span>
             </button>
@@ -905,7 +905,7 @@ function TodoForm({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const inputClass =
-    "h-8 w-full border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
+    "h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100";
   return (
     <form
       onSubmit={onSubmit}
@@ -1026,7 +1026,7 @@ function TodoForm({
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           {saving ? "正在保存" : "保存待办"}
@@ -1118,9 +1118,9 @@ function QuickLink({
     <button
       type="button"
       onClick={onClick}
-      className="border border-slate-200 bg-white p-4 text-left hover:border-sky-300 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-800 dark:hover:bg-sky-950/20"
+      className="rounded-lg border border-slate-200 bg-white p-4 text-left hover:border-[#145369]/40 hover:bg-[#e9f3f6]/40 dark:border-[#26303d] dark:bg-[#141b23] dark:hover:border-[#265363] dark:hover:bg-[#19212b]"
     >
-      <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+      <Icon className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
       <h2 className="mt-3 text-sm font-semibold">{title}</h2>
       <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
         {description}

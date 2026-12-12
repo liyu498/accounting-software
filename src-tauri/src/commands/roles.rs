@@ -108,8 +108,8 @@ async fn create_user_record(
 ) -> Result<String, String> {
     let username = input.username.trim();
     let real_name = input.real_name.trim();
-    if username.chars().count() < 3 || username.chars().count() > 64 {
-        return Err("成员用户名须为 3 至 64 个字符".to_string());
+    if username.chars().count() < 2 || username.chars().count() > 64 {
+        return Err("成员用户名须为 2 至 64 个字符".to_string());
     }
     if username.chars().any(char::is_control) || real_name.is_empty() {
         return Err("成员用户名或姓名不合法".to_string());
@@ -213,9 +213,9 @@ mod tests {
         let user_id = create_user_record(
             &pool,
             CreateUserInput {
-                username: "finance_01".to_string(),
+                username: "李喻".to_string(),
                 real_name: "财务一号".to_string(),
-                password: "Strong#Ledger2026".to_string(),
+                password: "123456".to_string(),
                 role_id: "role-1".to_string(),
                 company_ids: vec!["company-a".to_string(), "company-b".to_string()],
             },
@@ -229,8 +229,8 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("created user");
-        assert_ne!(password_hash, "Strong#Ledger2026");
-        assert!(bcrypt::verify("Strong#Ledger2026", &password_hash).expect("valid hash"));
+        assert_ne!(password_hash, "123456");
+        assert!(bcrypt::verify("123456", &password_hash).expect("valid hash"));
         assert_eq!(role, "accountant");
         let scope_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM user_companies WHERE user_id = ?")

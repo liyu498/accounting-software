@@ -1,972 +1,109 @@
-import {
-  Calculator,
-  FilePenLine,
-  FileText,
-  ListChecks,
-  PackageCheck,
-  RefreshCw,
-  Search,
-  TriangleAlert,
-  Warehouse,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import { costCarryoverApi, type CostCarryoverRecord } from "../../lib/api";
-import {
-  loadBrowserPreviewOpenPeriod,
-  previewPeriodLabel,
-} from "../../lib/browserPreviewPeriod";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { buildVoucherSourcePath } from "../../lib/voucherSourceWorkflow.js";
-import { useCompanyStore } from "../../stores/companyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { FilePenLine, FilePlus2, FileText, RefreshCw, Warehouse } from 'lucide-react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { InventoryEditor, InventoryField, InventoryInfo, InventorySubjectPicker, inventoryButton as button, inventoryCell as cell, inventoryInput as inputClass, inventoryMuted as muted } from '../../components/operations/InventoryMasterParts'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { costCarryoverApi, inventoryItemApi, inventoryMovementApi, type CostCarryoverRecord, type InventoryMovement } from '../../lib/api'
+import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
+import { validateAccountSubjects } from '../../lib/companyAccountMapping.js'
+import { costCarryoverSourceIssue, costCarryoverSummary, costIsLinked, costKeys, costReviewInput, costSubjectCode, costVoucherPrefill, savePreviewCostReview, validateCostCarryovers } from '../../lib/costCarryoverWorkflow.js'
+import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
+import { validateScopedIds } from '../../lib/financialSourceValidation.js'
+import { readInventoryArray } from '../../lib/inventoryMasterWorkflow.js'
+import { carryoverPreviewMovement, validateMovementRows } from '../../lib/inventoryMovementWorkflow.js'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { buildVoucherSourcePath } from '../../lib/voucherSourceWorkflow.js'
+import type { AccountCode } from '../../stores/accountStore'
+import { useCompanyStore } from '../../stores/companyStore'
+import { usePeriodStore } from '../../stores/periodStore'
 
-type CarryoverScope = "all" | "review" | "pending" | "vouchered";
-type CarryoverDraft = {
-  batchNo: string;
-  carryoverDate: string;
-  valuationMethod: string;
-  sourceBillNo: string;
-  inventoryName: string;
-  debitSubject: string;
-  creditSubject: string;
-  costAmount: string;
-  differenceAmount: string;
-  status: string;
-  sourceDocument: string;
-};
-
-const browserStorageKey = "accounting-preview-cost-carryover-data-v1";
-const valuationMethods = ["移动加权", "月末一次加权", "先进先出", "个别计价"];
-const scopes: Array<{ id: CarryoverScope; label: string }> = [
-  { id: "all", label: "全部结转" },
-  { id: "review", label: "差异复核" },
-  { id: "pending", label: "待确认" },
-  { id: "vouchered", label: "已关联凭证" },
-];
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat("zh-CN", {
-    style: "currency",
-    currency: "CNY",
-    minimumFractionDigits: 2,
-  }).format(value);
-}
-
-function carryoverStatus(record: CostCarryoverRecord) {
-  if (record.status === "异常") return "异常";
-  if (record.status === "已生成凭证" || record.voucherId || record.voucherNo) return "已关联凭证";
-  return record.status || "待确认";
-}
-
-function statusClass(status: string) {
-  if (status === "已关联凭证" || status === "已核验")
-    return "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300";
-  if (status === "异常")
-    return "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-300";
-  return "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300";
-}
-
-function isCostCarryoverRecord(value: unknown): value is CostCarryoverRecord {
-  if (!value || typeof value !== "object") return false;
-  const record = value as Partial<CostCarryoverRecord>;
-  return (
-    typeof record.id === "string" &&
-    typeof record.companyId === "string" &&
-    typeof record.period === "string" &&
-    typeof record.batchNo === "string" &&
-    typeof record.carryoverDate === "string" &&
-    typeof record.valuationMethod === "string" &&
-    typeof record.sourceBillNo === "string" &&
-    typeof record.inventoryName === "string" &&
-    typeof record.debitSubject === "string" &&
-    typeof record.creditSubject === "string" &&
-    Number.isFinite(record.costAmount) &&
-    Number.isFinite(record.differenceAmount) &&
-    typeof record.status === "string" &&
-    typeof record.createdAt === "string" &&
-    typeof record.updatedAt === "string"
-  );
-}
-
-function loadBrowserCarryovers(): CostCarryoverRecord[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(browserStorageKey) || "null",
-    ) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isCostCarryoverRecord) : [];
-  } catch {
-    return [];
+type Snapshot={records:CostCarryoverRecord[];movements:InventoryMovement[];subjects:AccountCode[]}
+type Draft={debitSubject:string;creditSubject:string;differenceAmount:string;status:string;sourceDocument:string}
+const currency=(value:number)=>new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(value)
+const number=(value:number)=>value.toLocaleString('zh-CN',{maximumFractionDigits:12})
+function InfoGrid({values}:{values:[string,ReactNode][]}){return <dl className="grid grid-cols-2 gap-4">{values.map(([label,value])=><InventoryInfo key={label} label={label} value={value}/>)}</dl>}
+export function CostCarryoverWorkspace(){
+  const companyId=useCompanyStore(state=>state.selectedCompanyId)||(isTauri?null:'browser-preview-company')
+  const company=useCompanyStore(state=>state.companies.find(row=>row.id===companyId))
+  const periods=usePeriodStore(state=>state.periods);const currentPeriodId=usePeriodStore(state=>state.currentPeriodId);const fetchPeriods=usePeriodStore(state=>state.fetchPeriods)
+  let previewError:string|null=null;if(!isTauri){try{readInventoryArray(costKeys.periods)}catch(error){previewError=documentErrorMessage(error)}}
+  const current=periods.find(row=>row.id===currentPeriodId&&row.company_id===companyId)||(!currentPeriodId&&!isTauri?loadBrowserPreviewOpenPeriod(companyId):undefined)
+  const period=previewPeriodLabel(current);const scope={companyId:companyId||'',period:period||'',status:current?.status||''}
+  const key=JSON.stringify([companyId,current?.id,period,current?.status])
+  useEffect(()=>{if(isTauri&&companyId&&!periods.some(row=>row.company_id===companyId))void fetchPeriods(companyId)},[companyId,fetchPeriods,periods])
+  const collection=useScopedCollection<Snapshot>(key,async()=>{
+    let records:CostCarryoverRecord[];let movements:InventoryMovement[]
+    if(isTauri){
+      const a=await costCarryoverApi.getCostCarryoverRecords({companyId:companyId!,period:period!})
+      const b=await inventoryMovementApi.getInventoryMovements({companyId:companyId!,period:period!})
+      const c=await inventoryItemApi.getInventoryItems({companyId:companyId!})
+      if(!a.success||!b.success||!c.success||!a.data||!b.data||!c.data)throw new Error(a.error||b.error||c.error||'成本来源读取失败')
+      records=a.data;movements=b.data;validateScopedIds(c.data,companyId)
+      if(movements.some(row=>row.inventoryItemId&&!c.data!.some(item=>item.id===row.inventoryItemId)))throw new Error('成本出库关联存货不属于当前账套')
+    }else{
+      const owned=(key:string)=>{const rows=readInventoryArray(key);if(rows.some(row=>!row.id||!row.companyId)||new Set(rows.map(row=>row.id)).size!==rows.length)throw new Error('成本来源标识无效或重复');return rows.filter(row=>row.companyId===companyId&&row.period===period)}
+      records=owned(costKeys.carryovers);movements=owned(costKeys.movements)
+    }
+    validateCostCarryovers(records,scope);validateMovementRows(movements,scope)
+    const subjects=validateAccountSubjects(await invoke<AccountCode[]>('get_account_codes',{companyId}),companyId)
+    return[{records,movements,subjects}]
+  },Boolean(companyId&&current&&period&&!previewError))
+  const data=collection.rows[0];const records=data?.records||[];const movements=data?.movements||[];const subjects=data?.subjects||[]
+  const [view,setView]=useState<'register'|'sources'>('register');const [keyword,setKeyword]=useState('');const [status,setStatus]=useState('all')
+  const [page,setPage]=useState(1);const [pageSize,setPageSize]=useState(20)
+  const [detailId,setDetailId]=useState('');const [sourceId,setSourceId]=useState('');const [editId,setEditId]=useState('')
+  const [busy,setBusy]=useState(false);const [failure,setFailure]=useState<string|null>(null);const [notice,setNotice]=useState('')
+  const [draft,setDraft]=useState<Draft>({debitSubject:'',creditSubject:'',differenceAmount:'0',status:'待确认',sourceDocument:''})
+  useEffect(()=>{setView('register');setKeyword('');setStatus('all');setPage(1);setDetailId('');setSourceId('');setEditId('');setBusy(false);setFailure(null);setNotice('')},[key])
+  useEffect(()=>setPage(1),[view,keyword,status])
+  const writable=collection.ready&&current?.status==='open'&&!busy
+  const detail=records.find(row=>row.id===detailId);const sourceDetail=movements.find(row=>row.id===sourceId);const editing=records.find(row=>row.id===editId)
+  const summary=costCarryoverSummary(records);const issue=(row:CostCarryoverRecord)=>costCarryoverSourceIssue(row,movements,scope)
+  const canVoucher=(row:CostCarryoverRecord)=>{if(!writable||issue(row))return false;try{costVoucherPrefill(row,subjects,period);return true}catch{return false}}
+  const matches=(values:unknown[])=>values.join(' ').toLowerCase().includes(keyword.trim().toLowerCase())
+  const filtered=records.filter(row=>matches([row.batchNo,row.sourceBillNo,row.inventoryName,row.debitSubject,row.creditSubject,row.sourceDocument,row.voucherNo])&&(status==='all'||(status==='difference'?row.differenceAmount!==0:status==='linked'?costIsLinked(row):row.status===status)))
+  const eligible=movements.filter(row=>['已核验','已生成凭证'].includes(row.status)&&row.direction==='outbound'&&['销售出库','其他出库'].includes(row.movementType)&&row.amount>0&&row.inventoryItemId&&row.warehouseId)
+  const filteredSources=eligible.filter(row=>matches([row.billNo,row.inventoryName,row.warehouse,row.counterparty,row.sourceDocument]))
+  const registerPage=paginateOperationalRows(filtered,page,pageSize);const sourcePage=paginateOperationalRows(filteredSources,page,pageSize)
+  const startEdit=(row:CostCarryoverRecord)=>{if(!writable||costIsLinked(row)||issue(row))return;setDraft({debitSubject:costSubjectCode(row.debitSubject),creditSubject:costSubjectCode(row.creditSubject),differenceAmount:String(row.differenceAmount),status:row.status,sourceDocument:row.sourceDocument||''});setFailure(null);setEditId(row.id)}
+  const mutate=async<T,>(work:()=>Promise<T>,message:string,after?:(result:T)=>void)=>{
+    const stamp=collection.captureScope();setBusy(true);setFailure(null);setNotice('')
+    try{const result=await work();if(collection.isCurrent(stamp)){setEditId('');setNotice(message);await collection.refresh();if(collection.isCurrent(stamp))after?.(result)}}
+    catch(error){if(collection.isCurrent(stamp)){if(editId)setFailure(documentErrorMessage(error));else setNotice(documentErrorMessage(error))}}
+    finally{if(collection.isCurrent(stamp))setBusy(false)}
   }
-}
-
-function saveBrowserCarryovers(records: CostCarryoverRecord[]) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(browserStorageKey, JSON.stringify(records));
-  } catch {
-    // The active preview remains usable if storage is unavailable.
+  const save=async(event:FormEvent)=>{event.preventDefault();if(!writable||!editing)return;let input:CostCarryoverRecord
+    try{input=costReviewInput(editing,draft,scope,subjects,movements)}catch(error){setFailure(documentErrorMessage(error));return}
+    await mutate(async()=>{if(!isTauri)return savePreviewCostReview(editing.id,draft,scope,subjects);const result=await costCarryoverApi.updateCostCarryoverRecord(input);if(!result.success||!result.data)throw new Error(result.error||'保存成本复核失败');return result.data},'成本复核已保存；可生成待复核凭证草稿，审核仍在凭证流程中完成。')
   }
-}
-
-function emptyDraft(carryoverDate: string): CarryoverDraft {
-  return {
-    batchNo: "",
-    carryoverDate,
-    valuationMethod: "移动加权",
-    sourceBillNo: "",
-    inventoryName: "",
-    debitSubject: "主营业务成本",
-    creditSubject: "库存商品",
-    costAmount: "",
-    differenceAmount: "0",
-    status: "待确认",
-    sourceDocument: "",
-  };
-}
-
-function draftFromRecord(record: CostCarryoverRecord): CarryoverDraft {
-  return {
-    batchNo: record.batchNo,
-    carryoverDate: record.carryoverDate,
-    valuationMethod: record.valuationMethod,
-    sourceBillNo: record.sourceBillNo,
-    inventoryName: record.inventoryName,
-    debitSubject: record.debitSubject,
-    creditSubject: record.creditSubject,
-    costAmount: String(record.costAmount),
-    differenceAmount: String(record.differenceAmount),
-    status: record.status === "已生成凭证" ? "已核验" : record.status,
-    sourceDocument: record.sourceDocument || "",
-  };
-}
-
-export function CostCarryoverWorkspace() {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const periods = usePeriodStore((state) => state.periods);
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
-  const currentPeriod = periods.find(
-    (candidate) => candidate.id === currentPeriodId,
-  );
-  const browserPreviewPeriod = isTauri
-    ? undefined
-    : loadBrowserPreviewOpenPeriod(selectedCompanyId);
-  const period =
-    previewPeriodLabel(currentPeriod) ||
-    previewPeriodLabel(browserPreviewPeriod);
-  const defaultDate =
-    currentPeriod?.end_date || browserPreviewPeriod?.end_date || "";
-  const [records, setRecords] = useState<CostCarryoverRecord[]>([]);
-  const [scope, setScope] = useState<CarryoverScope>("all");
-  const [keyword, setKeyword] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [editingRecord, setEditingRecord] =
-    useState<CostCarryoverRecord | null>(null);
-  const [showEditor, setShowEditor] = useState(false);
-  const [draft, setDraft] = useState<CarryoverDraft>(() =>
-    emptyDraft(defaultDate),
-  );
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  useEffect(() => {
-    if (companyId && isTauri) void fetchPeriods(companyId);
-  }, [companyId, fetchPeriods]);
-  const refresh = useCallback(async () => {
-    if (!companyId || !period) {
-      setRecords([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    if (!isTauri) {
-      setRecords(
-        loadBrowserCarryovers().filter(
-          (record) =>
-            record.companyId === companyId && record.period === period,
-        ),
-      );
-      setLoading(false);
-      return;
-    }
-    const result = await costCarryoverApi.getCostCarryoverRecords({
-      companyId,
-      period,
-    });
-    setRecords(result.success ? result.data || [] : []);
-    setNotice(
-      result.success ? null : `读取成本结转失败：${result.error || "未知错误"}`,
-    );
-    setLoading(false);
-  }, [companyId, period]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const filteredRecords = useMemo(() => {
-    const term = keyword.trim().toLowerCase();
-    return records.filter((record) => {
-      const status = carryoverStatus(record);
-      const scopeMatch =
-        scope === "all" ||
-        (scope === "review" && Math.abs(record.differenceAmount) > 0.005) ||
-        (scope === "pending" && status === "待确认") ||
-        (scope === "vouchered" && status === "已关联凭证");
-      return (
-        scopeMatch &&
-        (!term ||
-          [
-            record.batchNo,
-            record.inventoryName,
-            record.sourceBillNo,
-            record.debitSubject,
-            record.creditSubject,
-            record.voucherNo,
-            record.sourceDocument,
-          ]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase()
-            .includes(term))
-      );
-    });
-  }, [keyword, records, scope]);
-  const carryoverPage = useMemo(
-    () => paginateOperationalRows(filteredRecords, page, pageSize),
-    [filteredRecords, page, pageSize],
-  );
-  const exportHeaders = [
-    "结转日期",
-    "结转批次",
-    "计价方法",
-    "出库来源",
-    "存货",
-    "结转成本",
-    "差异金额",
-    "借方科目",
-    "贷方科目",
-    "凭证",
-    "状态",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRecords.map((record) => [
-        record.carryoverDate,
-        record.batchNo,
-        record.valuationMethod,
-        record.sourceBillNo,
-        record.inventoryName,
-        formatCurrency(record.costAmount),
-        formatCurrency(record.differenceAmount),
-        record.debitSubject,
-        record.creditSubject,
-        record.voucherNo || "未关联",
-        carryoverStatus(record),
-      ]),
-    [filteredRecords],
-  );
-
-  const metrics = useMemo(
-    () => ({
-      cost: records.reduce((sum, record) => sum + record.costAmount, 0),
-      difference: records.reduce(
-        (sum, record) => sum + Math.abs(record.differenceAmount),
-        0,
-      ),
-      pending: records.filter((record) => carryoverStatus(record) === "待确认")
-        .length,
-      vouchered: records.filter(
-        (record) => carryoverStatus(record) === "已关联凭证",
-      ).length,
-    }),
-    [records],
-  );
-
-  const openEdit = (record: CostCarryoverRecord) => {
-    if (carryoverStatus(record) === "已关联凭证") {
-      setNotice("该结转批次已关联凭证，不能修改来源和科目。");
-      return;
-    }
-    setEditingRecord(record);
-    setDraft(draftFromRecord(record));
-    setShowEditor(true);
-  };
-
-  const saveRecord = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId || !period || !editingRecord) {
-      setNotice("请先选择需要复核的成本结转记录。");
-      return;
-    }
-    const costAmount = Number(draft.costAmount);
-    const differenceAmount = Number(draft.differenceAmount || 0);
-    if (
-      !draft.batchNo.trim() ||
-      !draft.carryoverDate ||
-      !draft.valuationMethod ||
-      !draft.sourceBillNo.trim() ||
-      !draft.inventoryName.trim() ||
-      !draft.debitSubject.trim() ||
-      !draft.creditSubject.trim() ||
-      !Number.isFinite(costAmount) ||
-      costAmount < 0 ||
-      !Number.isFinite(differenceAmount)
-    ) {
-      setNotice(
-        "请填写批次、日期、计价方法、出库来源、存货、借贷科目、非负结转成本和有效差异金额。",
-      );
-      return;
-    }
-    const input = {
-      companyId,
-      period,
-      batchNo: draft.batchNo.trim(),
-      carryoverDate: draft.carryoverDate,
-      valuationMethod: draft.valuationMethod,
-      sourceBillNo: draft.sourceBillNo.trim(),
-      inventoryName: draft.inventoryName.trim(),
-      debitSubject: draft.debitSubject.trim(),
-      creditSubject: draft.creditSubject.trim(),
-      costAmount,
-      differenceAmount,
-      voucherNo: undefined,
-      status: draft.status,
-      sourceDocument: draft.sourceDocument.trim() || undefined,
-    };
-    setSaving(true);
-    if (!isTauri) {
-      const now = new Date().toISOString();
-      const record: CostCarryoverRecord = {
-        ...editingRecord,
-        ...input,
-        voucherNo: editingRecord.voucherNo,
-        sourceDocument: input.sourceDocument || null,
-        updatedAt: now,
-      };
-      saveBrowserCarryovers([
-        record,
-        ...loadBrowserCarryovers().filter((item) => item.id !== record.id),
-      ]);
-      setSaving(false);
-      setShowEditor(false);
-      setNotice("预览成本结转已更新。");
-      await refresh();
-      return;
-    }
-    const result = await costCarryoverApi.updateCostCarryoverRecord({
-      ...input,
-      id: editingRecord.id,
-    });
-    setSaving(false);
-    if (!result.success) {
-      setNotice(`更新成本结转失败：${result.error || "未知错误"}`);
-      return;
-    }
-    setShowEditor(false);
-    setNotice("成本结转已更新。");
-    await refresh();
-  };
-
-  const rowActions = (record: CostCarryoverRecord) => (
-    <div className="flex flex-wrap justify-end gap-2">
-      <button
-        type="button"
-        onClick={() =>
-          navigate(
-            record.voucherId
-              ? `/vouchers/detail/${record.voucherId}`
-              : buildVoucherSourcePath({
-                  kind: "cost_carryover",
-                  id: record.id,
-                }),
-          )
-        }
-        className="inline-flex h-7 items-center gap-1 border border-emerald-300 px-2 text-xs text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
-      >
-        <FileText className="h-3.5 w-3.5" />
-        {record.voucherId ? "查看凭证" : "生成凭证"}
-      </button>
-      <button
-        type="button"
-        onClick={() => navigate("/inventory/movements")}
-        className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-      >
-        <Warehouse className="h-3.5 w-3.5" />
-        出入库来源
-      </button>
-      <button
-        type="button"
-        disabled={carryoverStatus(record) === "已关联凭证"}
-        onClick={() => openEdit(record)}
-        className="inline-flex h-7 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-      >
-        <FilePenLine className="h-3.5 w-3.5" />
-        编辑
-      </button>
-    </div>
-  );
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Calculator className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">成本结转与差异复核</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              按已核验的出库来源登记存货计价、借贷科目和成本差异；可生成待复核凭证草稿，不自动审核或过账。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="成本结转清单"
-              companyName={selectedCompany?.name}
-              periodLabel={period}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              disabled={!companyId || !period}
-              onClick={() => navigate("/inventory/movements")}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Warehouse className="h-3.5 w-3.5" />
-              选择已核验出库
-            </button>
-          </div>
-        </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-          <Metric
-            icon={Calculator}
-            label="本期结转成本"
-            value={formatCurrency(metrics.cost)}
-          />
-          <Metric
-            icon={TriangleAlert}
-            label="待复核差异"
-            value={formatCurrency(metrics.difference)}
-            tone="text-amber-600 dark:text-amber-400"
-          />
-          <Metric
-            icon={ListChecks}
-            label="待确认批次"
-            value={`${metrics.pending} 批`}
-            tone="text-sky-700 dark:text-sky-300"
-          />
-          <Metric
-            icon={FileText}
-            label="已关联凭证"
-            value={`${metrics.vouchered} 批`}
-            tone="text-emerald-600 dark:text-emerald-400"
-          />
-        </div>
-        <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="flex flex-wrap gap-1">
-            {scopes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setScope(item.id);
-                  setPage(1);
-                }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <label className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value);
-                setPage(1);
-              }}
-              placeholder="搜索批次、存货、来源单据、科目或凭证"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-        </div>
-        {notice && (
-          <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-            {notice}
-          </div>
-        )}
-        {!companyId && (
-          <Placeholder message="请选择账套后查看或维护成本结转。" />
-        )}
-        {companyId && !period && (
-          <Placeholder message="请选择账期后读取本期成本结转。" />
-        )}
-        {companyId && period && loading && (
-          <Placeholder message="正在读取成本结转..." />
-        )}
-        {companyId && period && !loading && (
-          <>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="w-[10%] px-3 py-3 font-medium">结转日期</th>
-                    <th className="w-[12%] px-3 py-3 font-medium">结转批次</th>
-                    <th className="w-[11%] px-3 py-3 font-medium">计价方法</th>
-                    <th className="w-[13%] px-3 py-3 font-medium">出库来源</th>
-                    <th className="w-[12%] px-3 py-3 font-medium">存货</th>
-                    <th className="w-[11%] px-3 py-3 text-right font-medium">
-                      结转成本
-                    </th>
-                    <th className="w-[10%] px-3 py-3 text-right font-medium">
-                      差异金额
-                    </th>
-                    <th className="w-[10%] px-3 py-3 font-medium">状态</th>
-                    <th className="w-[11%] px-3 py-3 text-right font-medium">
-                      操作
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {carryoverPage.rows.map((record) => (
-                    <tr
-                      key={record.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="whitespace-nowrap px-3 py-3">
-                        {record.carryoverDate}
-                      </td>
-                      <td
-                        className="truncate px-3 py-3 font-mono text-slate-700 dark:text-slate-200"
-                        title={record.batchNo}
-                      >
-                        {record.batchNo}
-                      </td>
-                      <td
-                        className="truncate px-3 py-3"
-                        title={record.valuationMethod}
-                      >
-                        {record.valuationMethod}
-                      </td>
-                      <td
-                        className="truncate px-3 py-3"
-                        title={record.sourceBillNo}
-                      >
-                        {record.sourceBillNo}
-                      </td>
-                      <td
-                        className="truncate px-3 py-3"
-                        title={record.inventoryName}
-                      >
-                        {record.inventoryName}
-                      </td>
-                      <td className="px-3 py-3 text-right tabular-nums">
-                        {formatCurrency(record.costAmount)}
-                      </td>
-                      <td
-                        className={`px-3 py-3 text-right tabular-nums ${Math.abs(record.differenceAmount) > 0.005 ? "text-amber-700 dark:text-amber-300" : ""}`}
-                      >
-                        {formatCurrency(record.differenceAmount)}
-                      </td>
-                      <td className="px-3 py-3">
-                        <Status status={carryoverStatus(record)} />
-                      </td>
-                      <td className="px-3 py-3">{rowActions(record)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {carryoverPage.rows.map((record) => (
-                <article
-                  key={record.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate font-mono text-sm font-medium">
-                        {record.batchNo}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {record.carryoverDate} · {record.valuationMethod}
-                      </p>
-                    </div>
-                    <Status status={carryoverStatus(record)} />
-                  </div>
-                  <p className="mt-2 truncate text-sm">
-                    {record.inventoryName} · {record.sourceBillNo}
-                  </p>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <Info
-                      label="结转成本"
-                      value={formatCurrency(record.costAmount)}
-                    />
-                    <Info
-                      label="差异金额"
-                      value={formatCurrency(record.differenceAmount)}
-                    />
-                    <Info label="借方科目" value={record.debitSubject} />
-                    <Info label="贷方科目" value={record.creditSubject} />
-                  </div>
-                  <div className="mt-3">{rowActions(record)}</div>
-                </article>
-              ))}
-            </div>
-            {filteredRecords.length === 0 && (
-              <Placeholder message="当前筛选没有成本结转批次。" />
-            )}
-            <OperationalPagination
-              page={carryoverPage}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-          </>
-        )}
-      </section>
-      <section className="mt-3 grid gap-3 lg:grid-cols-3">
-        <WorkflowLink
-          icon={Warehouse}
-          title="核对出入库来源"
-          description="结转前先核验出库单、存货数量和来源资料，避免跨期或未核价出库。"
-          onClick={() => navigate("/inventory/movements")}
-        />
-        <WorkflowLink
-          icon={TriangleAlert}
-          title="复核成本差异"
-          description="存在差异时必须先补齐计价依据和科目，不应直接把差异写入账簿。"
-          onClick={() => setScope("review")}
-        />
-        <WorkflowLink
-          icon={FileText}
-          title="查看凭证台账"
-          description="成本结转可生成待复核草稿；审核和过账仍在凭证流程中独立完成。"
-          onClick={() => navigate("/vouchers")}
-        />
-      </section>
-      {showEditor && (
-        <CarryoverEditor
-          draft={draft}
-          editing={Boolean(editingRecord)}
-          saving={saving}
-          onChange={setDraft}
-          onClose={() => setShowEditor(false)}
-          onSubmit={saveRecord}
-        />
-      )}
-    </main>
-  );
-}
-
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  icon: typeof FileText;
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-3 text-slate-500 dark:text-slate-400">
-        <p className="text-xs">{label}</p>
-        <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-      </div>
-      <p className={`mt-1 text-lg font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Status({ status }: { status: string }) {
-  return (
-    <span
-      className={`inline-flex border px-2 py-0.5 text-xs ${statusClass(status)}`}
-    >
-      {status}
-    </span>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p
-        className="mt-0.5 truncate text-slate-800 dark:text-slate-200"
-        title={value}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-function Placeholder({ message }: { message: string }) {
-  return (
-    <div className="p-7 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function WorkflowLink({
-  icon: Icon,
-  title,
-  description,
-  onClick,
-}: {
-  icon: typeof FileText;
-  title: string;
-  description: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex items-start gap-3 border border-slate-200 bg-white p-4 text-left hover:border-sky-300 hover:bg-sky-50/40 dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-900 dark:hover:bg-sky-950/20"
-    >
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-sky-50 text-[#1f65a7] dark:bg-sky-950/40 dark:text-sky-300">
-        <Icon className="h-4 w-4" />
-      </span>
-      <span>
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="mt-1 block text-xs leading-5 text-slate-500 dark:text-slate-400">
-          {description}
-        </span>
-      </span>
-    </button>
-  );
-}
-
-function CarryoverEditor({
-  draft,
-  editing,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  draft: CarryoverDraft;
-  editing: boolean;
-  saving: boolean;
-  onChange: (draft: CarryoverDraft) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="成本结转编辑"
-    >
-      <form
-        onSubmit={onSubmit}
-        className="max-h-[calc(100vh-2rem)] w-full max-w-3xl overflow-y-auto border border-slate-300 bg-white shadow-xl dark:border-slate-700 dark:bg-[#111827]"
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <div>
-            <h2 className="text-sm font-semibold">
-              复核成本结转
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              出库来源、计价方法和结转成本由已核验出库单锁定；这里只复核科目、差异和证据。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
-          >
-            取消
-          </button>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <Field label="结转批次 *">
-            <input
-              required
-              disabled
-              value={draft.batchNo}
-              onChange={(event) =>
-                onChange({ ...draft, batchNo: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="结转日期 *">
-            <input
-              required
-              disabled
-              type="date"
-              value={draft.carryoverDate}
-              onChange={(event) =>
-                onChange({ ...draft, carryoverDate: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="计价方法 *">
-            <select
-              disabled
-              value={draft.valuationMethod}
-              onChange={(event) =>
-                onChange({ ...draft, valuationMethod: event.target.value })
-              }
-            >
-              {valuationMethods.map((method) => (
-                <option key={method} value={method}>
-                  {method}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="出库来源单据 *">
-            <input
-              required
-              disabled
-              value={draft.sourceBillNo}
-              onChange={(event) =>
-                onChange({ ...draft, sourceBillNo: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="存货名称 *">
-            <input
-              required
-              disabled
-              value={draft.inventoryName}
-              onChange={(event) =>
-                onChange({ ...draft, inventoryName: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="来源资料">
-            <input
-              value={draft.sourceDocument}
-              onChange={(event) =>
-                onChange({ ...draft, sourceDocument: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="借方科目 *">
-            <input
-              required
-              value={draft.debitSubject}
-              onChange={(event) =>
-                onChange({ ...draft, debitSubject: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="贷方科目 *">
-            <input
-              required
-              value={draft.creditSubject}
-              onChange={(event) =>
-                onChange({ ...draft, creditSubject: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="结转成本 *">
-            <input
-              required
-              type="number"
-              disabled
-              min="0"
-              step="0.01"
-              value={draft.costAmount}
-              onChange={(event) =>
-                onChange({ ...draft, costAmount: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="差异金额">
-            <input
-              required
-              type="number"
-              step="0.01"
-              value={draft.differenceAmount}
-              onChange={(event) =>
-                onChange({ ...draft, differenceAmount: event.target.value })
-              }
-            />
-          </Field>
-          <Field label="核验状态">
-            <select
-              value={draft.status}
-              onChange={(event) =>
-                onChange({ ...draft, status: event.target.value })
-              }
-            >
-              <option value="待确认">待确认</option>
-              <option value="已核验">已核验</option>
-              <option value="异常">异常</option>
-            </select>
-          </Field>
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
-            取消
-          </button>
-          <button
-            disabled={saving}
-            className="h-8 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {saving ? "保存中..." : "保存结转批次"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-      <span>{label}</span>
-      <span className="[&_input]:h-8 [&_input]:w-full [&_input]:border [&_input]:border-slate-300 [&_input]:bg-white [&_input]:px-2 [&_input]:text-sm [&_input]:text-slate-900 [&_input]:outline-none [&_input:focus]:border-[#1f65a7] [&_select]:h-8 [&_select]:w-full [&_select]:border [&_select]:border-slate-300 [&_select]:bg-white [&_select]:px-2 [&_select]:text-sm [&_select]:text-slate-900 [&_select]:outline-none [&_select:focus]:border-[#1f65a7] dark:[&_input]:border-slate-700 dark:[&_input]:bg-[#0d1423] dark:[&_input]:text-slate-100 dark:[&_select]:border-slate-700 dark:[&_select]:bg-[#0d1423] dark:[&_select]:text-slate-100">
-        {children}
-      </span>
-    </label>
-  );
+  const create=(row:InventoryMovement)=>{if(!writable||!window.confirm('从已核验出库单 '+row.billNo+' 生成成本结转待确认批次？'))return
+    void mutate(async()=>{if(!isTauri)return carryoverPreviewMovement(row.id,scope);const result=await inventoryMovementApi.createCostCarryoverFromInventoryMovement({id:row.id,companyId:companyId!});if(!result.success||!result.data)throw new Error(result.error||'生成成本结转失败');return result.data},'已取得来源锁定的待确认批次。',row=>{setView('register');setDetailId(row.id)})
+  }
+  const recordIdentity=(row:CostCarryoverRecord)=><button type="button" aria-label={'查看结转批次 '+row.batchNo} title="查看只读结转详情" className="break-words text-left font-mono text-[#145369] hover:underline dark:text-[#67c6df]" onClick={()=>setDetailId(row.id)}>{row.batchNo}</button>
+  const sourceIdentity=(row:InventoryMovement)=><button type="button" aria-label={'查看结转来源 '+row.billNo} title="查看已核验出库原单" className="break-words text-left font-mono text-[#145369] hover:underline dark:text-[#67c6df]" onClick={()=>setSourceId(row.id)}>{row.billNo}</button>
+  const actions=(row:CostCarryoverRecord)=><div className="flex flex-wrap gap-1"><button type="button" aria-label={'复核结转 '+row.batchNo} title={issue(row)||'复核科目与差异'} disabled={!writable||costIsLinked(row)||Boolean(issue(row))} className={button+' w-8 px-0'} onClick={()=>startEdit(row)}><FilePenLine className="h-3.5 w-3.5"/></button>{row.voucherId?<Link aria-label={'查看成本凭证 '+row.batchNo} title="查看实际关联凭证" to={'/vouchers/detail/'+row.voucherId} className={button+' w-8 px-0'}><FileText className="h-3.5 w-3.5"/></Link>:canVoucher(row)?<Link aria-label={'生成成本凭证 '+row.batchNo} title="生成待审核凭证" to={buildVoucherSourcePath({kind:'cost_carryover',id:row.id})} className={button+' w-8 px-0'}><FilePlus2 className="h-3.5 w-3.5"/></Link>:null}</div>
+  const sourceAction=(row:InventoryMovement)=>{const existing=records.find(record=>record.sourceBillNo===row.billNo);return existing?<button type="button" title="查看已有结转批次" aria-label={'已有结转 '+row.billNo} className={button+' w-8 px-0'} onClick={()=>setDetailId(existing.id)}><FileText className="h-3.5 w-3.5"/></button>:<button type="button" title="生成来源结转批次" aria-label={'生成结转批次 '+row.billNo} disabled={!writable} className={button+' w-8 px-0'} onClick={()=>create(row)}><FilePlus2 className="h-3.5 w-3.5"/></button>}
+  const recordInfo=(row:CostCarryoverRecord):[string,ReactNode][]=>[['批次',row.batchNo],['日期',row.carryoverDate],['存货快照',row.inventoryName],['计价方法',row.valuationMethod],['来源出库单',row.sourceBillNo],['锁定成本',currency(row.costAmount)],['登记差异',currency(row.differenceAmount)],['借方科目',row.debitSubject],['贷方科目',row.creditSubject],['复核状态',row.status],['复核依据',row.sourceDocument||'未登记'],['实际凭证',row.voucherId||row.voucherNo||'未关联']]
+  const sourceInfo=(row:InventoryMovement):[string,ReactNode][]=>[['出库单',row.billNo],['日期',row.movementDate],['存货快照',row.inventoryName],['仓库快照',row.warehouse],['数量',number(row.quantity)+' '+row.unit],['单位成本',number(row.unitCost)],['锁定成本',currency(row.amount)],['来源状态',row.status],['实际存货ID',row.inventoryItemId||'未关联'],['实际仓库ID',row.warehouseId||'未关联'],['往来登记',row.counterparty||'未登记'],['来源资料',row.sourceDocument||'未登记']]
+  const exportHeaders=view==='register'?['结转批次','日期','存货快照','计价方法','来源出库单','结转成本','差异金额','借方科目','贷方科目','复核状态','凭证ID','凭证号','复核依据']:['来源出库单','日期','存货快照','仓库快照','单位','出库数量','锁定成本','单位成本','核验状态','实际存货ID','实际仓库ID']
+  const exportRows=view==='register'?filtered.map(row=>[row.batchNo,row.carryoverDate,row.inventoryName,row.valuationMethod,row.sourceBillNo,row.costAmount,row.differenceAmount,row.debitSubject,row.creditSubject,row.status,row.voucherId||'未关联',row.voucherNo||'未登记',row.sourceDocument||'未登记']):filteredSources.map(row=>[row.billNo,row.movementDate,row.inventoryName,row.warehouse,row.unit,row.quantity,row.amount,row.unitCost,row.status,row.inventoryItemId||'未关联',row.warehouseId||'未关联'])
+  return <main data-operational-export-root className="@container min-h-full min-w-0 bg-white text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">成本结转</h1><p className={'mt-1 break-words text-xs '+muted}>{company?.name||'未选择账套'} · {period||'未选择账期'} · {current?(current.status==='open'?'开放期间':'已结账'):'待选择期间'}</p></div><div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新成本结转" title="刷新成本结转" disabled={busy} className={button+' w-8 px-0'} onClick={()=>void collection.refresh()}><RefreshCw className="h-3.5 w-3.5"/></button><OperationalExportActions sourceResource="inventory" title={view==='register'?'成本结转台账':'已核验出库来源'} companyName={company?.name} periodLabel={period} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{'结转成本':'0.00','差异金额':'0.00','出库数量':'0.############','锁定成本':'0.00','单位成本':'0.000000'}} disabled={!collection.ready||busy}/><button type="button" disabled={!collection.ready||busy} className={button} onClick={()=>setView('sources')}><Warehouse className="h-3.5 w-3.5"/>选择已核验出库</button></div></header>
+    {notice&&<p role="status" className="break-words border-b border-slate-200 px-4 py-2 text-sm dark:border-[#26303d]">{notice}</p>}
+    {(collection.error||previewError)&&<p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{collection.error||previewError}</p>}
+    <dl className="grid grid-cols-2 divide-x divide-slate-200 border-b border-slate-200 sm:grid-cols-4 dark:divide-[#26303d] dark:border-[#26303d]">{[['登记结转成本',collection.ready?currency(summary.cost):'—'],['正向登记差异',collection.ready?currency(summary.positiveDifference):'—'],['负向登记差异',collection.ready?currency(summary.negativeDifference):'—'],['未核验 / 已关联',collection.ready?summary.unreviewed+' / '+summary.linked+' 批':'—']].map(([label,value])=><div key={label} className="min-w-0 p-3"><dt className={'text-xs '+muted}>{label}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value}</dd></div>)}</dl>
+    <nav aria-label="成本结转视图" className="flex flex-wrap gap-1 border-b border-slate-200 px-3 dark:border-[#26303d]">{([['register','结转台账'],['sources','已核验出库']] as const).map(([value,label])=><button key={value} type="button" aria-pressed={view===value} className={'h-10 border-b-2 px-3 text-xs '+(view===value?'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]':'border-transparent')} onClick={()=>setView(value)}>{label}</button>)}</nav>
+    {!companyId||!current?<p className="p-6 text-sm">请选择账套与会计期间。</p>:collection.loading?<p className="p-6 text-sm">正在读取成本批次与核验来源...</p>:null}
+    {collection.ready&&<><div className="flex flex-wrap gap-2 border-b border-slate-200 p-3 dark:border-[#26303d]"><input aria-label="搜索成本结转" placeholder="批次、出库单、存货、科目或依据" className={inputClass+' min-w-0 flex-[1_1_16rem]'} value={keyword} onChange={event=>setKeyword(event.target.value)}/>{view==='register'&&<select aria-label="筛选成本状态" className={inputClass+' max-w-40'} value={status} onChange={event=>setStatus(event.target.value)}><option value="all">全部状态</option><option value="difference">有登记差异</option><option value="linked">已关联凭证</option>{['待确认','已核验','异常'].map(value=><option key={value}>{value}</option>)}</select>}</div>
+      {view==='register'?<>{filtered.length?<><table aria-label="成本结转批次台账" className="hidden w-full table-fixed text-left text-xs @[58rem]:table"><colgroup>{['20%','22%','20%','18%','12%','8%'].map((width,index)=><col key={index} style={{width}}/>)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['批次 / 日期','存货 / 来源','核验科目','锁定成本 / 差异','状态','操作'].map(label=><th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead><tbody>{registerPage.rows.map(row=><tr key={row.id}><td className={cell}>{recordIdentity(row)}<p className={'mt-1 '+muted}>{row.carryoverDate}</p></td><td className={cell}><p>{row.inventoryName}</p><p className="mt-1">{row.sourceBillNo}</p><p className={'mt-1 '+muted}>{row.valuationMethod}</p></td><td className={cell}><p>借 {row.debitSubject}</p><p className="mt-1">贷 {row.creditSubject}</p></td><td className={cell+' tabular-nums'}><p>{currency(row.costAmount)}</p><p className={'mt-1 '+muted}>差异 {currency(row.differenceAmount)}</p></td><td className={cell}><p>{row.status}</p>{issue(row)&&<p className="mt-1 text-red-700 dark:text-red-300">来源需核对</p>}{row.voucherNo&&<p className={'mt-1 '+muted}>{row.voucherNo}</p>}</td><td className={cell}>{actions(row)}</td></tr>)}</tbody></table><div className="divide-y divide-slate-200 @[58rem]:hidden dark:divide-[#26303d]">{registerPage.rows.map(row=><article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex justify-between gap-3">{recordIdentity(row)}{actions(row)}</div><div className="mt-3"><InfoGrid values={recordInfo(row).filter(([label])=>!['批次','计价方法','复核依据','实际凭证'].includes(label))}/></div>{issue(row)&&<p className="mt-3 break-words text-red-700 dark:text-red-300">{issue(row)}</p>}</article>)}</div></>:<p className="p-6 text-sm">当前筛选没有成本结转批次。</p>}<OperationalPagination page={registerPage} onPageChange={setPage} onPageSizeChange={setPageSize}/></>:<>{filteredSources.length?<><table aria-label="已核验出库成本来源" className="hidden w-full table-fixed text-left text-xs @[58rem]:table"><colgroup>{['22%','24%','20%','22%','12%'].map((width,index)=><col key={index} style={{width}}/>)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['出库单 / 日期','存货 / 仓库快照','数量 / 单位成本','锁定成本 / 状态','结转'].map(label=><th scope="col" key={label} className={cell}>{label}</th>)}</tr></thead><tbody>{sourcePage.rows.map(row=><tr key={row.id}><td className={cell}>{sourceIdentity(row)}<p className={'mt-1 '+muted}>{row.movementDate}</p></td><td className={cell}><p>{row.inventoryName}</p><p className={'mt-1 '+muted}>{row.warehouse}</p></td><td className={cell+' tabular-nums'}><p>{number(row.quantity)} {row.unit}</p><p className={'mt-1 '+muted}>{number(row.unitCost)}</p></td><td className={cell+' tabular-nums'}><p>{currency(row.amount)}</p><p className={'mt-1 '+muted}>{row.status}</p></td><td className={cell}>{sourceAction(row)}</td></tr>)}</tbody></table><div className="divide-y divide-slate-200 @[58rem]:hidden dark:divide-[#26303d]">{sourcePage.rows.map(row=><article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex justify-between gap-3">{sourceIdentity(row)}{sourceAction(row)}</div><div className="mt-3"><InfoGrid values={sourceInfo(row).filter(([label])=>!['出库单','实际存货ID','实际仓库ID','往来登记','来源资料'].includes(label))}/></div></article>)}</div></>:<p className="p-6 text-sm">当前筛选没有已核验出库。</p>}<OperationalPagination page={sourcePage} onPageChange={setPage} onPageSizeChange={setPageSize}/></>}
+    </>}
+    <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className={'mt-2 max-w-[75ch] leading-6 '+muted}>结转成本来自已核验移动加权出库，复核只修改科目、差异和依据；有差异不能标记已核验。盘亏由盘点流程独立调整，不重复结转。已核验来源可生成待审核草稿，不代表已经入账。差异登记不直接调整出库成本。</p><Link to="/settings/audit-log" className="mt-2 inline-block text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></details>
+    {detail&&<DocumentDialog title={detail.batchNo+' · '+detail.inventoryName} label="成本结转详情" width="max-w-3xl" onClose={()=>setDetailId('')}><div className="p-4 text-sm"><InfoGrid values={recordInfo(detail)}/></div>{issue(detail)&&<p className="break-words px-4 pb-4 text-sm text-red-700 dark:text-red-300">{issue(detail)}</p>}</DocumentDialog>}
+    {sourceDetail&&<DocumentDialog title={sourceDetail.billNo+' · '+sourceDetail.inventoryName} label="成本出库来源" width="max-w-3xl" onClose={()=>setSourceId('')}><div className="p-4 text-sm"><InfoGrid values={sourceInfo(sourceDetail)}/></div></DocumentDialog>}
+    {editing&&<InventoryEditor title={editing.batchNo+' · 成本复核'} label="成本复核" draft={draft} busy={busy} failure={failure} onClose={()=>setEditId('')} onSubmit={save}><div className="mb-4 text-sm"><InfoGrid values={recordInfo(editing).filter(([label])=>['来源出库单','锁定成本','日期','计价方法'].includes(label))}/></div><div className="grid gap-4 sm:grid-cols-2"><InventorySubjectPicker label="借方成本科目" value={draft.debitSubject} subjects={subjects} companyId={companyId!} onChange={value=>setDraft({...draft,debitSubject:value})}/><InventorySubjectPicker label="贷方存货科目" value={draft.creditSubject} subjects={subjects} companyId={companyId!} onChange={value=>setDraft({...draft,creditSubject:value})}/><InventoryField label="差异金额"><input aria-label="差异金额" type="number" required step="0.01" className={inputClass} value={draft.differenceAmount} onChange={event=>setDraft({...draft,differenceAmount:event.target.value})}/></InventoryField><InventoryField label="复核状态"><select aria-label="复核状态" className={inputClass} value={draft.status} onChange={event=>setDraft({...draft,status:event.target.value})}>{['待确认','已核验','异常'].map(value=><option key={value}>{value}</option>)}</select></InventoryField><InventoryField label="复核依据"><input aria-label="复核依据" className={inputClass} value={draft.sourceDocument} onChange={event=>setDraft({...draft,sourceDocument:event.target.value})}/></InventoryField></div></InventoryEditor>}
+  </main>
 }

@@ -6,7 +6,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 
 test('invoice-pool staging is versioned, normalized, and reviewable', () => {
   const db = read('src-tauri/src/db.rs')
-  assert.match(db, /const LATEST_SCHEMA_VERSION: i64 = 15/)
+  assert.match(db, /const LATEST_SCHEMA_VERSION: i64 = 28/)
   assert.match(db, /name: "reviewable_external_invoice_staging"/)
   assert.match(db, /CREATE TABLE IF NOT EXISTS external_invoice_sync_batches/)
   assert.match(db, /CREATE TABLE IF NOT EXISTS external_invoice_sync_items/)

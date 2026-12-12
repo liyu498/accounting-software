@@ -9,7 +9,7 @@ test("inventory items reference structured measurement units", () => {
   const items = read("src-tauri/src/commands/inventory_items.rs");
   const units = read("src-tauri/src/commands/units.rs");
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /name:\s*"structured_inventory_measurement_units"/);
   assert.match(database, /inventory_items ADD COLUMN unit_id/);
   assert.match(database, /UPDATE inventory_items[\s\S]*SET unit_id/);

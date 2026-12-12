@@ -205,3 +205,10 @@ test("financial and ledger workspaces use the dedicated accounting exporter", ()
   assert.match(actions, /stickyRowsCount:\s*6/);
   assert.match(actions, /showGridLines:\s*false/);
 });
+
+test("all accounting export controls visibly enforce source permission", () => {
+  const actions = readFileSync(join(root, "src/components/operations/AccountingReportExportActions.tsx"), "utf8");
+  const buttons = actions.match(/<button\b[^>]+disabled=\{[^}]+\}/g) || [];
+  assert.equal(buttons.length, 3);
+  for (const button of buttons) assert.match(button, /!permitted/);
+});

@@ -1,10 +1,7 @@
+import { exactAiAmount } from './aiOperationsWorkflow.js'
+
 function text(value) {
   return String(value ?? "").trim();
-}
-
-function amount(value) {
-  const number = Number(value);
-  return Number.isFinite(number) ? Math.round(number * 100) / 100 : 0;
 }
 
 function enabledDetailAccount(account) {
@@ -14,20 +11,7 @@ function enabledDetailAccount(account) {
 function resolveAccount(subject, accounts) {
   const normalized = text(subject);
   if (!normalized) return null;
-  const leadingCode = normalized.match(/^([^\s/\-]+)/)?.[1] || normalized;
-  return (
-    accounts.find(
-      (account) =>
-        enabledDetailAccount(account) &&
-        [text(account.code), text(account.name), `${text(account.code)} ${text(account.name)}`].includes(
-          normalized,
-        ),
-    ) ||
-    accounts.find(
-      (account) => enabledDetailAccount(account) && text(account.code) === leadingCode,
-    ) ||
-    null
-  );
+  return accounts.find(account => enabledDetailAccount(account) && text(account.code) === normalized && !accounts.some(child => child.parent_code === account.code)) || null;
 }
 
 export function validateAiVoucherSuggestion({
@@ -35,10 +19,12 @@ export function validateAiVoucherSuggestion({
   accounts,
   periodLabel,
   requireConfirmed = true,
+  companyId,
 }) {
   if (!job || text(job.jobType || job.job_type) !== "voucher_suggestion") {
     throw new Error("记录不是 AI 凭证建议");
   }
+  if (companyId && text(job.companyId || job.company_id) !== companyId) throw new Error('AI建议不属于当前账套');
   if (job.generatedVoucherId || job.generated_voucher_id) {
     throw new Error("AI 凭证建议已关联凭证，不能重复生成草稿");
   }
@@ -54,10 +40,7 @@ export function validateAiVoucherSuggestion({
   if (!suggestionPeriod || suggestionPeriod !== text(periodLabel)) {
     throw new Error("AI 凭证建议账期与当前账期不一致");
   }
-  const suggestionAmount = amount(job.suggestionAmount ?? job.suggestion_amount);
-  if (suggestionAmount <= 0) {
-    throw new Error("AI 凭证建议缺少有效金额");
-  }
+  const suggestionAmount = exactAiAmount(job.suggestionAmount ?? job.suggestion_amount);
   const debitAccount = resolveAccount(
     job.debitSubject ?? job.debit_subject,
     Array.isArray(accounts) ? accounts : [],

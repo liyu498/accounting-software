@@ -1,736 +1,103 @@
-import {
-  BadgeCheck,
-  CalendarDays,
-  CheckCheck,
-  CircleAlert,
-  FileLock2,
-  FilePlus2,
-  FileText,
-  LockKeyhole,
-  RefreshCw,
-  RotateCcw,
-  Search,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { useNavigate } from "react-router-dom";
-import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
-import { OperationalPagination } from "../../components/operations/OperationalPagination";
-import { paginateOperationalRows } from "../../lib/operationalPagination";
-import { isTauri } from "../../lib/tauri";
-import { useCompanyStore } from "../../stores/companyStore";
-import {
-  usePeriodStore,
-  type AccountingPeriod,
-} from "../../stores/periodStore";
+import { Check, ClipboardCheck, Eye, Plus, RefreshCw, RotateCcw } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
+import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
+import { paginateOperationalRows } from '../../lib/operationalPagination'
+import { canReopenPeriod, validatePeriodCollection, validatePeriodCreation } from '../../lib/periodSettingsWorkflow.js'
+import { validateEndPeriod } from '../../lib/periodEndWorkflow.js'
+import { invoke, isTauri } from '../../lib/tauri'
+import { useScopedCollection } from '../../lib/useScopedCollection'
+import { useCompanyStore } from '../../stores/companyStore'
+import { usePeriodStore, type AccountingPeriod } from '../../stores/periodStore'
 
-type PeriodScope = "all" | "open" | "closed" | "current";
-type PeriodDraft = { year: string; month: string };
-const scopes: Array<{ id: PeriodScope; label: string }> = [
-  { id: "all", label: "全部账期" },
-  { id: "open", label: "开放中" },
-  { id: "closed", label: "已结账" },
-  { id: "current", label: "当前账期" },
-];
+const button='inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-medium hover:border-slate-400 disabled:opacity-50 dark:border-[#2e3a4a] dark:hover:border-slate-500'
+const inputClass='h-9 w-full min-w-0 rounded-md border border-slate-300 bg-transparent px-2.5 text-sm dark:border-[#2e3a4a]'
+const cell='break-words border-b border-slate-200 px-2.5 py-2.5 align-top dark:border-[#26303d]'
+const muted='text-slate-500 dark:text-slate-400'
+const label=(row:AccountingPeriod)=>validateEndPeriod(row,row.company_id)
 
-function labelOf(period: AccountingPeriod) {
-  return `${period.period_year}-${String(period.period_month).padStart(2, "0")}`;
-}
-function stateOf(period: AccountingPeriod) {
-  return period.status === "closed" ? "已结账" : "开放中";
-}
-function stateClass(state: string) {
-  return state === "已结账"
-    ? "border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
-    : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-300";
-}
-
-export function PeriodManagementWorkspace() {
-  const navigate = useNavigate();
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId);
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  );
-  const companyId =
-    selectedCompanyId || (isTauri ? null : "browser-preview-company");
-  const periods = usePeriodStore((state) => state.periods);
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId);
-  const loadingFromStore = usePeriodStore((state) => state.isLoading);
-  const storeError = usePeriodStore((state) => state.error);
-  const fetchPeriods = usePeriodStore((state) => state.fetchPeriods);
-  const createPeriod = usePeriodStore((state) => state.createPeriod);
-  const closePeriod = usePeriodStore((state) => state.closePeriod);
-  const reopenPeriod = usePeriodStore((state) => state.reopenPeriod);
-  const setCurrentPeriod = usePeriodStore((state) => state.setCurrentPeriod);
-  const [scope, setScope] = useState<PeriodScope>("all");
-  const [keyword, setKeyword] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
-  const [showEditor, setShowEditor] = useState(false);
-  const [draft, setDraft] = useState<PeriodDraft>({
-    year: String(new Date().getFullYear()),
-    month: String(new Date().getMonth() + 1),
-  });
-  const [saving, setSaving] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-
-  const refresh = useCallback(async () => {
-    if (!companyId) return;
-    await fetchPeriods(companyId);
-  }, [companyId, fetchPeriods]);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const records = periods;
-  const currentPeriod =
-    records.find((period) => period.id === currentPeriodId) ||
-    records.find((period) => period.status !== "closed") ||
-    null;
-  const filteredRecords = useMemo(() => {
-    const term = keyword.trim().toLowerCase();
-    return records.filter((period) => {
-      const isCurrent = period.id === currentPeriod?.id;
-      const matchesScope =
-        scope === "all" ||
-        (scope === "open" && period.status !== "closed") ||
-        (scope === "closed" && period.status === "closed") ||
-        (scope === "current" && isCurrent);
-      return (
-        matchesScope &&
-        (!term ||
-          [labelOf(period), stateOf(period), period.closed_by]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase()
-            .includes(term))
-      );
-    });
-  }, [currentPeriod?.id, keyword, records, scope]);
-  const periodPage = useMemo(
-    () => paginateOperationalRows(filteredRecords, page, pageSize),
-    [filteredRecords, page, pageSize],
-  );
-  const exportHeaders = [
-    "账期",
-    "开始日期",
-    "结束日期",
-    "状态",
-    "是否当前",
-    "关账时间",
-    "操作人",
-    "结账前控制",
-  ];
-  const exportRows = useMemo(
-    () =>
-      filteredRecords.map((period) => [
-        labelOf(period),
-        period.start_date,
-        period.end_date,
-        stateOf(period),
-        period.id === currentPeriod?.id ? "是" : "否",
-        period.closed_at || "未关账",
-        period.closed_by || "未记录",
-        period.status === "closed"
-          ? "已锁定，需反结账审批"
-          : "草稿凭证、试算平衡、税表与结转",
-      ]),
-    [currentPeriod?.id, filteredRecords],
-  );
-  const metrics = useMemo(
-    () => ({
-      total: records.length,
-      open: records.filter((period) => period.status !== "closed").length,
-      closed: records.filter((period) => period.status === "closed").length,
-      current: currentPeriod ? labelOf(currentPeriod) : "未选择",
-    }),
-    [currentPeriod, records],
-  );
-
-  const selectCurrent = async (period: AccountingPeriod) => {
-    if (period.status === "closed") {
-      setNotice(
-        `账期 ${labelOf(period)} 已结账并锁定，请反结账后再设为当前账期。`,
-      );
-      return;
-    }
-    setCurrentPeriod(period.id);
-    setNotice(`当前账期已切换为 ${labelOf(period)}。`);
-  };
-
-  const openCreate = () => {
-    const latest = records.reduce<AccountingPeriod | undefined>(
-      (current, period) =>
-        !current ||
-        period.period_year > current.period_year ||
-        (period.period_year === current.period_year &&
-          period.period_month > current.period_month)
-          ? period
-          : current,
-      undefined,
-    );
-    const nextDate = latest
-      ? new Date(latest.period_year, latest.period_month, 1)
-      : new Date();
-    setDraft({
-      year: String(nextDate.getFullYear()),
-      month: String(nextDate.getMonth() + 1),
-    });
-    setShowEditor(true);
-  };
-
-  const savePeriod = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!companyId) {
-      setNotice("请先在顶部选择账套，再创建账期。");
-      return;
-    }
-    const year = Number(draft.year);
-    const month = Number(draft.month);
-    if (
-      !Number.isInteger(year) ||
-      year < 2000 ||
-      year > 2100 ||
-      !Number.isInteger(month) ||
-      month < 1 ||
-      month > 12
-    ) {
-      setNotice("请填写有效的账期年份和月份。");
-      return;
-    }
-    if (
-      records.some(
-        (period) =>
-          period.period_year === year && period.period_month === month,
-      )
-    ) {
-      setNotice(
-        `账期 ${year}-${String(month).padStart(2, "0")} 已存在，请勿重复创建。`,
-      );
-      return;
-    }
-    setSaving(true);
-    try {
-      const period = await createPeriod(companyId, year, month);
-      setCurrentPeriod(period.id);
-      setShowEditor(false);
-      setNotice(`账期 ${labelOf(period)} 已创建并设为当前账期。`);
-    } catch (error) {
-      setNotice(`创建账期失败：${String(error)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const closeSelectedPeriod = async (period: AccountingPeriod) => {
-    if (period.status === "closed") {
-      setNotice(`账期 ${labelOf(period)} 已结账。`);
-      return;
-    }
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `确认结账账期 ${labelOf(period)} 吗？结账后该账期将锁定。`,
-      )
-    )
-      return;
-    try {
-      await closePeriod(period.id);
-      setNotice(
-        isTauri
-          ? `账期 ${labelOf(period)} 已结账并锁定。`
-          : `预览账期 ${labelOf(period)} 已标记为结账。浏览器预览不执行凭证或试算校验。`,
-      );
-    } catch (error) {
-      setNotice(`账期结账失败：${String(error)}`);
-    }
-  };
-
-  const reopenSelectedPeriod = async (period: AccountingPeriod) => {
-    if (period.status !== "closed") {
-      setNotice(`账期 ${labelOf(period)} 已处于开放状态。`);
-      return;
-    }
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `确认申请反结账 ${labelOf(period)} 吗？恢复开放后必须重新核验凭证、报表、税表和结转结果。`,
-      )
-    )
-      return;
-    try {
-      await reopenPeriod(period.id);
-      setCurrentPeriod(period.id);
-      setNotice(`账期 ${labelOf(period)} 已恢复开放。请重新执行结账前检查。`);
-    } catch (error) {
-      setNotice(`申请反结账失败：${String(error)}`);
-    }
-  };
-
-  const rowActions = (period: AccountingPeriod) => (
-    <div className="flex flex-wrap justify-end gap-1.5">
-      {period.status !== "closed" && (
-        <button
-          type="button"
-          onClick={() => void selectCurrent(period)}
-          className="inline-flex h-7 items-center gap-1 border border-sky-300 px-2 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950/30"
-        >
-          {period.id === currentPeriod?.id ? "当前账期" : "设为当前"}
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() =>
-          void (period.status === "closed"
-            ? reopenSelectedPeriod(period)
-            : closeSelectedPeriod(period))
-        }
-        className={`inline-flex h-7 items-center gap-1 border px-2 text-xs ${period.status === "closed" ? "border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:text-amber-300 dark:hover:bg-amber-950/30" : "border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30"}`}
-      >
-        {period.status === "closed" ? (
-          <RotateCcw className="h-3.5 w-3.5" />
-        ) : (
-          <LockKeyhole className="h-3.5 w-3.5" />
-        )}
-        {period.status === "closed" ? "申请反结账" : "执行结账"}
-      </button>
-    </div>
-  );
-
-  return (
-    <main className="min-h-full bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section
-        data-operational-export-root
-        className="border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
-      >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <CalendarDays className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">账期结账与锁定</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              桌面端按账期顺序关账，并强制验证结转规则、草稿凭证、试算平衡和账表勾稽；反结账须按逆序执行并写入高风险审计记录。
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
-              title="账期结账与锁定清单"
-              companyName={selectedCompany?.name}
-              exportHeaders={exportHeaders}
-              exportRows={exportRows}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="inline-flex h-8 items-center gap-1 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              刷新
-            </button>
-            <button
-              type="button"
-              disabled={!companyId}
-              onClick={openCreate}
-              className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <FilePlus2 className="h-3.5 w-3.5" />
-              新增账期
-            </button>
-          </div>
-        </header>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-          <Metric
-            icon={CalendarDays}
-            label="账期数量"
-            value={`${metrics.total} 期`}
-          />
-          <Metric
-            icon={CheckCheck}
-            label="开放中"
-            value={`${metrics.open} 期`}
-            tone="text-emerald-600 dark:text-emerald-400"
-          />
-          <Metric
-            icon={FileLock2}
-            label="已结账"
-            value={`${metrics.closed} 期`}
-            tone="text-slate-700 dark:text-slate-200"
-          />
-          <Metric
-            icon={CircleAlert}
-            label="当前账期"
-            value={metrics.current}
-            tone="text-sky-700 dark:text-sky-300"
-          />
-        </div>
-        <div className="grid gap-3 border-b border-slate-200 p-3 dark:border-slate-800 xl:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="flex flex-wrap gap-1">
-            {scopes.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setScope(item.id);
-                  setPage(1);
-                }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#1f65a7] bg-blue-50 text-[#174f82] dark:border-sky-500 dark:bg-sky-950/30 dark:text-sky-300" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <label className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value);
-                setPage(1);
-              }}
-              placeholder="搜索账期、状态或关账操作人"
-              className="h-8 w-full border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500"
-            />
-          </label>
-        </div>
-        {notice && (
-          <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-            {notice}
-          </div>
-        )}
-        {storeError && (
-          <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
-            读取账期失败：{storeError}
-          </div>
-        )}
-        {!companyId && <Placeholder message="请选择账套后查看或维护账期。" />}
-        {companyId && loadingFromStore && (
-          <Placeholder message="正在读取账期..." />
-        )}
-        {companyId && !loadingFromStore && (
-          <>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    <th className="w-[14%] px-3 py-3 font-medium">账期</th>
-                    <th className="w-[16%] px-3 py-3 font-medium">起止日期</th>
-                    <th className="w-[12%] px-3 py-3 font-medium">状态</th>
-                    <th className="w-[16%] px-3 py-3 font-medium">关账时间</th>
-                    <th className="w-[12%] px-3 py-3 font-medium">操作人</th>
-                    <th className="w-[16%] px-3 py-3 font-medium">
-                      结账前控制
-                    </th>
-                    <th className="w-[14%] px-3 py-3 text-right font-medium">
-                      操作
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {periodPage.rows.map((period) => (
-                    <tr
-                      key={period.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="px-3 py-3 font-mono text-slate-700 dark:text-slate-200">
-                        {labelOf(period)}
-                        {period.id === currentPeriod?.id && (
-                          <span className="ml-2 border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] text-sky-700 dark:border-sky-900 dark:bg-sky-950/30 dark:text-sky-300">
-                            当前
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {period.start_date} 至 {period.end_date}
-                      </td>
-                      <td className="px-3 py-3">
-                        <Status state={stateOf(period)} />
-                      </td>
-                      <td
-                        className="truncate px-3 py-3"
-                        title={period.closed_at || ""}
-                      >
-                        {period.closed_at || "—"}
-                      </td>
-                      <td className="truncate px-3 py-3">
-                        {period.closed_by || "—"}
-                      </td>
-                      <td className="px-3 py-3">
-                        {period.status === "closed"
-                          ? "已锁定，需反结账审批"
-                          : "草稿凭证、试算平衡、税表与结转"}
-                      </td>
-                      <td className="px-3 py-3">{rowActions(period)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {periodPage.rows.map((period) => (
-                <article
-                  key={period.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-mono text-sm font-medium">
-                        {labelOf(period)}
-                        {period.id === currentPeriod?.id ? " · 当前" : ""}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {period.start_date} 至 {period.end_date}
-                      </p>
-                    </div>
-                    <Status state={stateOf(period)} />
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <Info label="关账操作人" value={period.closed_by || "—"} />
-                    <Info label="关账时间" value={period.closed_at || "—"} />
-                    <Info
-                      label="桌面端校验"
-                      value={
-                        period.status === "closed"
-                          ? "已锁定"
-                          : "草稿、试算、税表、结转"
-                      }
-                    />
-                    <Info
-                      label="反结账"
-                      value={
-                        period.status === "closed" ? "需人工确认" : "不适用"
-                      }
-                    />
-                  </div>
-                  <div className="mt-3">{rowActions(period)}</div>
-                </article>
-              ))}
-            </div>
-            {filteredRecords.length === 0 && (
-              <Placeholder message="当前筛选没有账期。" />
-            )}
-            <OperationalPagination
-              page={periodPage}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-          </>
-        )}
-      </section>
-      <section className="mt-3 grid gap-3 lg:grid-cols-3">
-        <WorkflowLink
-          icon={CheckCheck}
-          title="执行结账前检查"
-          description="凭证、报表、税表和结转分别在各自模块复核；本页不伪造检查通过结果。"
-          onClick={() => navigate("/closing")}
-        />
-        <WorkflowLink
-          icon={FileText}
-          title="查看凭证草稿"
-          description="草稿凭证会阻断桌面端关账，需在凭证模块审核、删除或恢复后再试。"
-          onClick={() => navigate("/vouchers")}
-        />
-        <WorkflowLink
-          icon={BadgeCheck}
-          title="复核税务取数"
-          description="申报包和回执状态需要在税务工作台复核，不能以账期关闭代替申报确认。"
-          onClick={() => navigate("/tax/workspace")}
-        />
-      </section>
-      {showEditor && (
-        <PeriodEditor
-          draft={draft}
-          saving={saving}
-          onChange={setDraft}
-          onClose={() => setShowEditor(false)}
-          onSubmit={savePeriod}
-        />
-      )}
-    </main>
-  );
-}
-
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  icon: typeof FileText;
-  label: string;
-  value: string;
-  tone?: string;
-}) {
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-3 text-slate-500 dark:text-slate-400">
-        <p className="text-xs">{label}</p>
-        <Icon className="h-4 w-4" />
-      </div>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-function Status({ state }: { state: string }) {
-  return (
-    <span
-      className={`inline-flex border px-2 py-0.5 text-xs ${stateClass(state)}`}
-    >
-      {state}
-    </span>
-  );
-}
-function Placeholder({ message }: { message: string }) {
-  return (
-    <div className="px-4 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  );
-}
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-slate-500 dark:text-slate-400">{label}</p>
-      <p
-        className="mt-0.5 truncate text-slate-800 dark:text-slate-100"
-        title={value}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-function WorkflowLink({
-  icon: Icon,
-  title,
-  description,
-  onClick,
-}: {
-  icon: typeof FileText;
-  title: string;
-  description: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="min-w-0 border border-slate-200 bg-white p-4 text-left hover:border-sky-300 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-800 dark:hover:bg-sky-950/20"
-    >
-      <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-      <h2 className="mt-2 text-sm font-semibold">{title}</h2>
-      <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-        {description}
-      </p>
-    </button>
-  );
-}
-function PeriodEditor({
-  draft,
-  saving,
-  onChange,
-  onClose,
-  onSubmit,
-}: {
-  draft: PeriodDraft;
-  saving: boolean;
-  onChange: (
-    value: PeriodDraft | ((current: PeriodDraft) => PeriodDraft),
-  ) => void;
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-}) {
-  const inputClass =
-    "h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#1f65a7] dark:border-slate-700 dark:bg-[#0d1423] dark:text-slate-100 dark:focus:border-sky-500";
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end bg-slate-950/45 p-0 sm:items-center sm:justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="新增账期"
-    >
-      <form
-        onSubmit={onSubmit}
-        className="w-full border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#111827] sm:max-w-md"
-      >
-        <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <h2 className="text-base font-semibold">新增账期</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            创建后可登记当前账套的业务记录。账期创建不自动结账、导入数据或修改历史余额。
-          </p>
-        </header>
-        <div className="grid gap-3 p-4 sm:grid-cols-2">
-          <Field label="年份 *">
-            <input
-              required
-              type="number"
-              min="2000"
-              max="2100"
-              value={draft.year}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  year: event.target.value,
-                }))
-              }
-              className={inputClass}
-            />
-          </Field>
-          <Field label="月份 *">
-            <input
-              required
-              type="number"
-              min="1"
-              max="12"
-              value={draft.month}
-              onChange={(event) =>
-                onChange((current) => ({
-                  ...current,
-                  month: event.target.value,
-                }))
-              }
-              className={inputClass}
-            />
-          </Field>
-        </div>
-        <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex h-8 items-center gap-1 bg-[#1f65a7] px-3 text-xs font-medium text-white hover:bg-[#174f82] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <CalendarDays className="h-3.5 w-3.5" />
-            {saving ? "正在创建" : "创建账期"}
-          </button>
-        </footer>
-      </form>
-    </div>
-  );
-}
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="grid gap-1 text-xs text-slate-600 dark:text-slate-300">
-      <span>{label}</span>
-      {children}
-    </label>
-  );
+export function PeriodManagementWorkspace(){
+  const navigate=useNavigate()
+  const selectedCompanyId=useCompanyStore(state=>state.selectedCompanyId)
+  const companyId=selectedCompanyId||(isTauri?null:'browser-preview-company')
+  const company=useCompanyStore(state=>state.companies.find(row=>row.id===companyId))
+  const currentPeriodId=usePeriodStore(state=>state.currentPeriodId)
+  const collection=useScopedCollection<AccountingPeriod>(companyId||'',async()=>validatePeriodCollection(await invoke<AccountingPeriod[]>('get_accounting_periods',{companyId}),companyId),Boolean(companyId))
+  const {rows,ready}=collection
+  const [scope,setScope]=useState('all');const [keyword,setKeyword]=useState('');const [page,setPage]=useState(1);const [pageSize,setPageSize]=useState(20)
+  const [viewId,setViewId]=useState('');const [creating,setCreating]=useState(false);const [reopenId,setReopenId]=useState('')
+  const [year,setYear]=useState(2026);const [month,setMonth]=useState(1);const [selectAfterCreate,setSelectAfterCreate]=useState(false)
+  const [acknowledged,setAcknowledged]=useState(false);const [busy,setBusy]=useState(false);const [notice,setNotice]=useState('');const [failure,setFailure]=useState<string|null>(null)
+  useEffect(()=>{setScope('all');setKeyword('');setPage(1);setViewId('');setCreating(false);setReopenId('');setBusy(false);setNotice('');setFailure(null);setAcknowledged(false)},[companyId])
+  useEffect(()=>setPage(1),[keyword,scope])
+  const selected=rows.find(row=>row.id===viewId);const reopening=rows.find(row=>row.id===reopenId)
+  const filtered=rows.filter(row=>(scope==='all'||(scope==='current'?row.id===currentPeriodId:row.status===scope))&&[label(row),row.closed_by,row.status==='closed'?'已结账':'开放中'].join(' ').includes(keyword.trim()))
+  const pagination=paginateOperationalRows(filtered,page,pageSize)
+  const active=rows.find(row=>row.id===currentPeriodId)
+  const choose=(row:AccountingPeriod)=>{
+    if(!ready||busy)return
+    usePeriodStore.setState({periods:rows})
+    usePeriodStore.getState().setCurrentPeriod(row.id)
+  }
+  const refresh=()=>{setViewId('');setReopenId('');setNotice('');void collection.refresh()}
+  const openCreate=()=>{
+    const latest=rows[0];const nextYear=latest?latest.period_year+(latest.period_month===12?1:0):new Date().getFullYear();const nextMonth=latest?latest.period_month%12+1:new Date().getMonth()+1
+    setYear(nextYear);setMonth(nextMonth);setSelectAfterCreate(false);setFailure(null);setCreating(true)
+  }
+  const updateGlobal=(row:AccountingPeriod)=>{
+    usePeriodStore.setState(state=>({periods:[row,...state.periods.filter(item=>item.company_id===companyId&&item.id!==row.id)],dataVersion:state.dataVersion+1}))
+  }
+  const create=async(event:FormEvent)=>{
+    event.preventDefault();if(!companyId||!ready||busy)return
+    const stamp=collection.captureScope();const currentAtStart=usePeriodStore.getState().currentPeriodId
+    setBusy(true);setFailure(null)
+    try{
+      const input=validatePeriodCreation({year,month},rows,companyId)
+      const result=await invoke<AccountingPeriod>('create_accounting_period',{input})
+      validateEndPeriod(result,companyId)
+      if(result.period_year!==year||result.period_month!==month||result.status!=='open')throw new Error('新增账期响应的年月或状态无效')
+      if(collection.isCurrent(stamp)){
+        updateGlobal(result)
+        if(selectAfterCreate&&usePeriodStore.getState().currentPeriodId===currentAtStart)usePeriodStore.getState().setCurrentPeriod(result.id)
+        setCreating(false);setNotice(label(result)+' 已创建。');await collection.refresh()
+      }
+    }catch(error){if(collection.isCurrent(stamp))setFailure(documentErrorMessage(error))}
+    finally{if(collection.isCurrent(stamp))setBusy(false)}
+  }
+  const reopen=async(event:FormEvent)=>{
+    event.preventDefault();if(!companyId||!ready||busy||!acknowledged||!reopening||!canReopenPeriod(reopening,rows))return
+    const stamp=collection.captureScope();const id=reopening.id;setBusy(true);setFailure(null)
+    try{
+      const result=await invoke<AccountingPeriod>('reopen_period',{periodId:id})
+      validateEndPeriod(result,companyId)
+      if(result.id!==id||result.status!=='open')throw new Error('反结账响应状态或归属无效')
+      if(collection.isCurrent(stamp)){updateGlobal(result);setReopenId('');setNotice(label(result)+' 已恢复开放，须重新核验后才能再次结账。');await collection.refresh()}
+    }catch(error){if(collection.isCurrent(stamp))setFailure(documentErrorMessage(error))}
+    finally{if(collection.isCurrent(stamp))setBusy(false)}
+  }
+  const actions=(row:AccountingPeriod)=><div className="flex flex-wrap justify-end gap-2">
+    <button type="button" title="只读查看账期记录" aria-label={'查看账期 '+label(row)} className={button+' w-8 px-0'} disabled={busy} onClick={()=>setViewId(row.id)}><Eye className="h-3.5 w-3.5"/></button>
+    <button type="button" title={row.id===currentPeriodId?'当前已选账期':'切换至此账期；已结账月份仅供只读查询'} aria-label={'切换账期 '+label(row)} className={button+' w-8 px-0'} disabled={busy||row.id===currentPeriodId} onClick={()=>choose(row)}><Check className="h-3.5 w-3.5"/></button>
+    {row.status==='open'?<button type="button" title="进入完整结账预检" aria-label={'结账检查 '+label(row)} className={button+' w-8 px-0'} disabled={busy} onClick={()=>{choose(row);navigate('/period-closing')}}><ClipboardCheck className="h-3.5 w-3.5"/></button>:<button type="button" title={canReopenPeriod(row,rows)?'反结账须人工确认并写入高风险审计':'须先反结账后续已结账月份'} aria-label={'反结账 '+label(row)} className={button+' w-8 px-0'} disabled={busy||!canReopenPeriod(row,rows)} onClick={()=>{setReopenId(row.id);setAcknowledged(false);setFailure(null)}}><RotateCcw className="h-3.5 w-3.5"/></button>}
+  </div>
+  return <main data-operational-export-root className="@container min-h-full min-w-0 bg-white text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">结账管理</h1><p className={'mt-1 break-words text-xs '+muted}>{company?.name||'未选择账套'} · {active?label(active)+(active.status==='closed'?' · 已结账，只读':''):'未选择账期'}</p></div><div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新账期清单" title="重新读取当前账套账期" className={button+' w-8 px-0'} disabled={busy} onClick={refresh}><RefreshCw className="h-3.5 w-3.5"/></button><OperationalExportActions sourceResource="ledger" title="会计期间登记" companyName={company?.name} exportHeaders={['年度','月份','账期','起始日期','截止日期','状态','当前选取','关账人记录','关账时间记录']} exportRows={filtered.map(row=>[row.period_year,row.period_month,label(row),row.start_date,row.end_date,row.status==='closed'?'已结账':'开放中',row.id===currentPeriodId?'是':'否',row.closed_by||'未记录',row.closed_at||'未记录'])} exportColumnFormats={{'年度':'0','月份':'0'}} disabled={!ready||busy}/><button type="button" className={button+' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!ready||busy} onClick={openCreate}><Plus className="h-3.5 w-3.5"/>新增账期</button></div></header>
+    {notice&&<p role="status" className="border-b border-slate-200 p-3 text-sm dark:border-[#26303d]">{notice}</p>}
+    {collection.error&&<p role="alert" className="break-words p-3 text-sm text-red-700 dark:text-red-300">{documentErrorMessage(collection.error)}</p>}
+    <dl className="grid grid-cols-2 divide-x divide-slate-200 border-b border-slate-200 sm:grid-cols-4 dark:divide-[#26303d] dark:border-[#26303d]">{[['全部账期',ready?rows.length+' 期':'—'],['开放中',ready?rows.filter(row=>row.status==='open').length+' 期':'—'],['已结账',ready?rows.filter(row=>row.status==='closed').length+' 期':'—'],['当前选取',ready?(active?label(active):'未选择'):'—']].map(([name,value])=><div key={name} className="min-w-0 p-3"><dt className={'text-xs '+muted}>{name}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value}</dd></div>)}</dl>
+    <nav aria-label="会计期间状态" className="flex flex-wrap border-b border-slate-200 px-3 dark:border-[#26303d]">{[['all','全部账期'],['open','开放中'],['closed','已结账'],['current','当前选取']].map(([value,name])=><button key={value} type="button" aria-pressed={scope===value} onClick={()=>setScope(value)} className={'h-10 border-b-2 px-3 text-xs font-medium '+(scope===value?'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]':'border-transparent')}>{name}</button>)}</nav>
+    {!companyId?<p className="p-6 text-sm">请选择账套。</p>:collection.loading?<p className="p-6 text-sm">正在读取会计期间...</p>:null}
+    {ready&&<><div className="border-b border-slate-200 p-3 dark:border-[#26303d]"><input aria-label="搜索会计期间" placeholder="账期、状态或原关账人" className={inputClass+' max-w-xl'} value={keyword} onChange={event=>setKeyword(event.target.value)}/></div>
+      {filtered.length?<><table aria-label="会计期间清单" className="hidden w-full table-fixed text-left text-xs @[58rem]:table"><colgroup>{['16%','20%','14%','20%','14%','16%'].map((width,index)=><col key={index} style={{width}}/>)}</colgroup><thead className="bg-slate-50 dark:bg-[#18202a]"><tr>{['账期','起止日期','状态','关账时间记录','原关账人','操作'].map(name=><th key={name} scope="col" className={cell}>{name}</th>)}</tr></thead><tbody>{pagination.rows.map(row=><tr key={row.id}><td className={cell+' tabular-nums'}>{label(row)}{row.id===currentPeriodId&&<p className={'mt-1 '+muted}>当前选取</p>}</td><td className={cell+' tabular-nums'}><p>{row.start_date}</p><p className={'mt-1 '+muted}>至 {row.end_date}</p></td><td className={cell}>{row.status==='closed'?'已结账':'开放中'}</td><td className={cell+' tabular-nums'}>{row.closed_at||'未记录'}</td><td className={cell}>{row.closed_by||'未记录'}</td><td className={cell}>{actions(row)}</td></tr>)}</tbody></table>
+      <div className="divide-y divide-slate-200 @[58rem]:hidden dark:divide-[#26303d]">{pagination.rows.map(row=><article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex items-start justify-between gap-3"><h2 className="font-semibold tabular-nums">{label(row)}{row.id===currentPeriodId?' · 当前选取':''}</h2><span>{row.status==='closed'?'已结账':'开放中'}</span></div><p className={'mt-2 tabular-nums '+muted}>{row.start_date} 至 {row.end_date}</p><dl className="mt-3 grid grid-cols-2 gap-3">{[['原关账人',row.closed_by||'未记录'],['关账时间',row.closed_at||'未记录']].map(([name,value])=><div key={name} className="min-w-0"><dt className={muted}>{name}</dt><dd className="mt-1 break-words">{value}</dd></div>)}</dl><div className="mt-3">{actions(row)}</div></article>)}</div></>:<p className="p-6 text-sm">当前筛选没有会计期间。</p>}
+      <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={setPageSize}/>
+    </>}
+    <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className={'mt-2 max-w-[75ch] leading-6 '+muted}>结账统一进入期末预检，强制验证结转规则、草稿凭证、试算平衡和账表勾稽。本页不直接跳过检查锁定账期。反结账按已结账月份逆序执行；桌面端写入高风险审计记录，并非提交审批申请。已结账月份可以直接选择进行只读查询，无须为查账而反结账。浏览器只修改本机预览期间，不代表数据库或税局状态。</p><Link to="/period-closing" className="mt-2 inline-block text-[#145369] underline dark:text-[#67c6df]">期末结账检查</Link><Link to="/settings/audit-log" className="ml-4 inline-block text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></details>
+    {selected&&ready&&<DocumentDialog title={label(selected)+' · 账期记录'} label="会计期间详情" width="max-w-2xl" onClose={()=>setViewId('')}><dl className="grid grid-cols-2 gap-5 p-4 text-sm">{[['账期',label(selected)],['状态',selected.status==='closed'?'已结账':'开放中'],['起始日期',selected.start_date],['截止日期',selected.end_date],['关账人记录',selected.closed_by||'未记录'],['关账时间记录',selected.closed_at||'未记录'],['期初确认人',selected.initial_balances_finalized_by||'未记录'],['期初确认时间',selected.initial_balances_finalized_at||'未记录']].map(([name,value])=><div key={name} className="min-w-0"><dt className={'text-xs '+muted}>{name}</dt><dd className="mt-1 break-words tabular-nums">{value}</dd></div>)}</dl></DocumentDialog>}
+    {creating&&<DocumentDialog title="新增会计期间" label="新增账期" width="max-w-xl" busy={busy} onClose={()=>setCreating(false)}><form onSubmit={create}>{failure&&<p role="alert" className="break-words p-3 text-sm text-red-700 dark:text-red-300">{failure}</p>}<fieldset disabled={busy} className="grid min-w-0 grid-cols-2 gap-4 p-4"><label className="min-w-0 text-xs">账期年份<input aria-label="账期年份" required type="number" min="1" max="9999" step="1" value={year} onChange={event=>setYear(Number(event.target.value))} className={inputClass+' mt-1'}/></label><label className="min-w-0 text-xs">账期月份<select aria-label="账期月份" value={month} onChange={event=>setMonth(Number(event.target.value))} className={inputClass+' mt-1'}>{Array.from({length:12},(_,index)=><option key={index} value={index+1}>{index+1}月</option>)}</select></label><label className="col-span-2 flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 shrink-0" checked={selectAfterCreate} onChange={event=>setSelectAfterCreate(event.target.checked)}/>创建后切换到此账期</label></fieldset><footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4 dark:border-[#26303d]"><button type="button" className={button} disabled={busy} onClick={()=>setCreating(false)}>取消</button><button type="submit" className={button+' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!ready||busy}><Plus className="h-3.5 w-3.5"/>{busy?'保存中...':'创建账期'}</button></footer></form></DocumentDialog>}
+    {reopening&&ready&&<DocumentDialog title={label(reopening)+' · 反结账'} label="反结账确认" width="max-w-2xl" busy={busy} onClose={()=>setReopenId('')}><form onSubmit={reopen}>{failure&&<p role="alert" className="break-words p-3 text-sm text-red-700 dark:text-red-300">{failure}</p>}<fieldset disabled={busy} className="min-w-0 space-y-4 p-4 text-sm"><p>{company?.name} · {label(reopening)}</p><p>原关账人：{reopening.closed_by||'未记录'}。恢复开放后，凭证和报表可能再次变更，必须重新执行结账检查。此操作直接反结账，不是申请审批。</p><label className="flex items-start gap-2"><input type="checkbox" className="mt-1 shrink-0" checked={acknowledged} onChange={event=>setAcknowledged(event.target.checked)}/>确认恢复此账期，并重新核验凭证、结转和账表</label></fieldset><footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-4 dark:border-[#26303d]"><button type="button" className={button} disabled={busy} onClick={()=>setReopenId('')}>取消</button><button type="submit" className={button+' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!acknowledged||busy||!canReopenPeriod(reopening,rows)}><RotateCcw className="h-3.5 w-3.5"/>{busy?'恢复中...':'确认反结账'}</button></footer></form></DocumentDialog>}
+  </main>
 }

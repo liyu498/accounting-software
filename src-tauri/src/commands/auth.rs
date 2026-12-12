@@ -58,18 +58,9 @@ fn session_signing_key() -> &'static [u8] {
     SESSION_SIGNING_KEY.get_or_init(|| uuid::Uuid::new_v4().as_bytes().to_vec())
 }
 
-pub(crate) fn validate_admin_password(username: &str, password: &str) -> Result<(), String> {
-    let long_enough = password.chars().count() >= 12;
-    let has_upper = password.chars().any(char::is_uppercase);
-    let has_lower = password.chars().any(char::is_lowercase);
-    let has_digit = password.chars().any(|value| value.is_ascii_digit());
-    let has_symbol = password.chars().any(|value| !value.is_alphanumeric());
-
-    if !long_enough || !has_upper || !has_lower || !has_digit || !has_symbol {
-        return Err("管理员密码至少 12 位，并须包含大小写字母、数字和符号".to_string());
-    }
-    if password.to_lowercase().contains(&username.to_lowercase()) {
-        return Err("管理员密码不能包含用户名".to_string());
+pub(crate) fn validate_admin_password(_username: &str, password: &str) -> Result<(), String> {
+    if password.chars().count() < 6 {
+        return Err("密码至少需要 6 位".to_string());
     }
     Ok(())
 }
@@ -89,6 +80,82 @@ struct CommandPermission {
 }
 
 fn command_permission(command: &str) -> Option<CommandPermission> {
+    if matches!(
+        command,
+        "register_attachment_originals"
+            | "get_attachment_records"
+            | "get_attachment_targets"
+            | "associate_attachment_original"
+            | "read_attachment_original"
+            | "verify_attachment_original"
+            | "download_attachment_original"
+            | "delete_attachment_original"
+            | "copy_attachment_associations"
+    ) {
+        // Each handler checks both the immutable source classification and actual entity resource.
+        return Some(CommandPermission {
+            resource: "settings",
+            action: "view",
+            admin_only: false,
+        });
+    }
+    if matches!(
+        command,
+        "get_export_jobs"
+            | "get_export_activity"
+            | "create_export_job"
+            | "verify_export_artifact"
+            | "download_export_artifact"
+            | "delete_export_artifact"
+    ) {
+        return Some(CommandPermission {
+            resource: "settings",
+            action: match command {
+                "delete_export_artifact" => "delete",
+                _ => "view",
+            },
+            admin_only: false,
+        });
+    }
+    if matches!(
+        command,
+        "get_currency_valuation_sources"
+            | "preview_currency_revaluation"
+            | "get_currency_revaluation_context"
+            | "get_currency_revaluation_batch"
+            | "create_currency_revaluation_draft"
+            | "get_currency_account_policies"
+            | "save_currency_account_policy"
+            | "delete_currency_account_policy"
+            | "save_currency_entry_attribution"
+            | "delete_currency_entry_attribution"
+            | "calculate_exchange_adjustment"
+    ) {
+        return Some(CommandPermission {
+            resource: "vouchers",
+            action: if command.starts_with("create_") {
+                "create"
+            } else if command.starts_with("delete_") {
+                "delete"
+            } else if command.starts_with("save_") {
+                "edit"
+            } else {
+                "view"
+            },
+            admin_only: false,
+        });
+    }
+    if command.contains("auxiliary_opening") {
+        return Some(CommandPermission {
+            resource: "vouchers",
+            action: if command.starts_with("get_") {
+                "view"
+            } else {
+                "edit"
+            },
+            admin_only: false,
+        });
+    }
     if matches!(
         command,
         "sync_external_invoice_pool" | "reject_external_invoice_sync_item"
@@ -175,12 +242,17 @@ fn command_permission(command: &str) -> Option<CommandPermission> {
             | "verify_local_backup"
             | "export_local_backup"
             | "schedule_local_backup_restore"
+            | "get_local_backup_status"
+            | "cancel_local_backup_restore"
     ) {
         return Some(CommandPermission {
             resource: "settings",
-            action: if command.starts_with("list_") || command.starts_with("verify_") {
+            action: if command.starts_with("list_")
+                || command.starts_with("verify_")
+                || command.starts_with("get_")
+            {
                 "view"
-            } else if command.starts_with("schedule_") {
+            } else if command.starts_with("schedule_") || command == "cancel_local_backup_restore" {
                 "edit"
             } else {
                 "create"
@@ -227,6 +299,8 @@ fn command_permission(command: &str) -> Option<CommandPermission> {
     } else if command.starts_with("approve_")
         || command.starts_with("batch_approve_")
         || command.starts_with("batch_reverse_approve_")
+        || command == "reverse_voucher"
+        || command == "reverse_approve_voucher"
         || command.starts_with("confirm_")
         || command.starts_with("review_")
         || command.starts_with("finalize_")
@@ -296,13 +370,14 @@ fn command_permission(command: &str) -> Option<CommandPermission> {
         || command.contains("equity_change_statement")
     {
         "reports"
-    } else if command.contains("ledger")
+    } else if command == "get_auxiliary_balance"
+        || command.contains("ledger")
         || command.contains("account_balance")
         || command.contains("trial_balance")
         || command.contains("accounting_reconciliation")
     {
         "ledger"
-    } else if command.contains("initial_balance") {
+    } else if command.contains("initial_balance") || command.contains("currency_opening") {
         "vouchers"
     } else if command.contains("period") {
         if action == "view" {
@@ -499,7 +574,98 @@ async fn load_user_permissions(
     .map_err(|error| format!("读取用户权限失败: {error}"))
 }
 
-async fn authorize_user_command(
+async fn has_resource_permission(
+    pool: &DbPool,
+    role: &str,
+    role_id: Option<&str>,
+    resource: &str,
+    action: &str,
+) -> Result<bool, String> {
+    if role == "admin" {
+        return Ok(true);
+    }
+    if matches!(role, "manager" | "accountant" | "viewer") {
+        return Ok(legacy_role_has_permission(role, resource, action));
+    }
+    let Some(role_id) = role_id else {
+        return Ok(false);
+    };
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM role_permissions WHERE role_id=? AND resource=? AND action=?",
+    )
+    .bind(role_id)
+    .bind(resource)
+    .bind(action)
+    .fetch_one(pool)
+    .await
+    .map(|n| n > 0)
+    .map_err(|e| format!("读取角色权限失败: {e}"))
+}
+
+pub(crate) async fn connection_permission(
+    connection: &mut sqlx::SqliteConnection,
+    role: &str,
+    role_id: Option<&str>,
+    resource: &str,
+    action: &str,
+) -> Result<bool, String> {
+    if matches!(role, "admin" | "manager" | "accountant" | "viewer") {
+        return Ok(legacy_role_has_permission(role, resource, action));
+    }
+    let Some(role_id) = role_id else {
+        return Ok(false);
+    };
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM role_permissions WHERE role_id=? AND resource=? AND action=?",
+    )
+    .bind(role_id)
+    .bind(resource)
+    .bind(action)
+    .fetch_one(connection)
+    .await
+    .map(|n| n > 0)
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn valid_export_resource(resource: &str) -> bool {
+    matches!(
+        resource,
+        "vouchers"
+            | "invoices"
+            | "tax"
+            | "reports"
+            | "ledger"
+            | "payroll"
+            | "bank"
+            | "inventory"
+            | "settings"
+    )
+}
+
+pub(crate) async fn export_source_allowed(
+    pool: &DbPool,
+    token: &str,
+    resource: Option<&str>,
+    action: &str,
+) -> Result<bool, String> {
+    if resource.is_some_and(|r| !valid_export_resource(r)) {
+        return Err("导出来源权限类型无效".into());
+    }
+    let user_id = validate_session_token(token)?;
+    let (role, role_id): (String, Option<String>) =
+        sqlx::query_as("SELECT role,role_id FROM users WHERE id=?")
+            .bind(&user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("当前登录用户不存在")?;
+    let Some(resource) = resource else {
+        return Ok(role == "admin");
+    };
+    has_resource_permission(pool, &role, role_id.as_deref(), resource, action).await
+}
+
+pub(crate) async fn authorize_user_command(
     pool: &sqlx::SqlitePool,
     user_id: &str,
     command: &str,
@@ -534,22 +700,14 @@ async fn authorize_user_command(
         return Ok(());
     }
 
-    let has_permission = if matches!(role.as_str(), "manager" | "accountant" | "viewer") {
-        legacy_role_has_permission(&role, requirement.resource, requirement.action)
-    } else if let Some(role_id) = role_id {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM role_permissions WHERE role_id = ? AND resource = ? AND action = ?",
-        )
-        .bind(role_id)
-        .bind(requirement.resource)
-        .bind(requirement.action)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| format!("读取角色权限失败: {error}"))?
-            > 0
-    } else {
-        false
-    };
+    let has_permission = has_resource_permission(
+        pool,
+        &role,
+        role_id.as_deref(),
+        requirement.resource,
+        requirement.action,
+    )
+    .await?;
     if !has_permission {
         return Err(format!(
             "当前账户无权执行 {}:{}",
@@ -563,6 +721,7 @@ async fn authorize_user_command(
     if matches!(
         command,
         "get_company"
+            | "get_company_profile_context"
             | "update_company"
             | "delete_company"
             | "deactivate_company"
@@ -655,7 +814,8 @@ pub(crate) async fn authorize_invoke<R: tauri::Runtime>(
         command,
         &serde_json::Value::Object(payload.clone()),
     )
-    .await
+    .await?;
+    super::backups::authorize_restore_operation(&db, command)
 }
 
 #[tauri::command]
@@ -676,8 +836,8 @@ pub async fn initialize_admin(
 ) -> Result<(), String> {
     let username = input.username.trim();
     let real_name = input.real_name.trim();
-    if username.chars().count() < 3 || username.chars().count() > 64 {
-        return Err("管理员用户名须为 3 至 64 个字符".to_string());
+    if username.chars().count() < 2 || username.chars().count() > 64 {
+        return Err("管理员用户名须为 2 至 64 个字符".to_string());
     }
     if username.chars().any(char::is_control) || real_name.is_empty() {
         return Err("管理员用户名或姓名不合法".to_string());
@@ -841,20 +1001,24 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn accepts_a_strong_initial_admin_password() {
-        assert!(validate_admin_password("finance_admin", "Strong#Ledger2026").is_ok());
+    fn accepts_six_character_passwords_without_composition_requirements() {
+        for password in [
+            "abcdef",
+            "123456",
+            "!@#$%^",
+            "密码密码密码",
+            "finance_admin",
+        ] {
+            assert!(
+                validate_admin_password("finance_admin", password).is_ok(),
+                "password should be accepted: {password}"
+            );
+        }
     }
 
     #[test]
-    fn rejects_weak_or_username_based_initial_admin_passwords() {
-        for password in [
-            "short#A1",
-            "alllowercase#2026",
-            "ALLUPPERCASE#2026",
-            "NoDigitsInHere#",
-            "NoSymbolsHere2026",
-            "finance_admin#A2026",
-        ] {
+    fn rejects_passwords_shorter_than_six_characters() {
+        for password in ["", "12345", "密码"] {
             assert!(
                 validate_admin_password("finance_admin", password).is_err(),
                 "password should be rejected: {password}"
@@ -905,7 +1069,49 @@ mod tests {
 
     #[test]
     fn maps_sensitive_commands_to_server_side_permissions() {
+        for (command, action) in [
+            ("get_currency_opening_context", "view"),
+            ("save_currency_opening", "edit"),
+            ("delete_currency_opening", "delete"),
+            ("get_currency_opening_dimensions", "view"),
+            ("save_currency_opening_dimensions", "edit"),
+            ("delete_currency_opening_dimensions", "delete"),
+        ] {
+            let policy = command_permission(command).unwrap();
+            assert_eq!(policy.resource, "vouchers");
+            assert_eq!(policy.action, action);
+        }
+        for (command, action) in [
+            ("get_currency_account_policies", "view"),
+            ("get_currency_valuation_sources", "view"),
+            ("preview_currency_revaluation", "view"),
+            ("get_currency_revaluation_context", "view"),
+            ("get_currency_revaluation_batch", "view"),
+            ("create_currency_revaluation_draft", "create"),
+            ("save_currency_account_policy", "edit"),
+            ("delete_currency_account_policy", "delete"),
+            ("save_currency_entry_attribution", "edit"),
+            ("delete_currency_entry_attribution", "delete"),
+            ("calculate_exchange_adjustment", "view"),
+        ] {
+            let policy = command_permission(command).unwrap();
+            assert_eq!(policy.resource, "vouchers");
+            assert_eq!(policy.action, action);
+            assert!(!policy.admin_only);
+        }
         let role_write = command_permission("create_role").expect("role command must be mapped");
+        for command in [
+            "reverse_voucher",
+            "reverse_approve_voucher",
+            "batch_reverse_approve_vouchers",
+        ] {
+            let policy = command_permission(command).unwrap();
+            assert_eq!(
+                (policy.resource, policy.action),
+                ("vouchers", "approve"),
+                "posted red reversals and unapproval need accounting approval permissions"
+            );
+        }
         assert_eq!(role_write.resource, "users");
         assert_eq!(role_write.action, "edit");
         assert!(role_write.admin_only);
@@ -975,6 +1181,40 @@ mod tests {
     }
 
     #[test]
+    fn auxiliary_read_and_opening_commands_use_accounting_permissions() {
+        assert_eq!(
+            command_permission("get_counterparty_book_report")
+                .unwrap()
+                .resource,
+            "reports"
+        );
+        assert_eq!(
+            command_permission("get_counterparty_book_report")
+                .unwrap()
+                .action,
+            "view"
+        );
+        assert_eq!(
+            command_permission("get_auxiliary_balance")
+                .unwrap()
+                .resource,
+            "ledger"
+        );
+        assert_eq!(
+            command_permission("get_auxiliary_opening_balances")
+                .unwrap()
+                .resource,
+            "vouchers"
+        );
+        assert_eq!(
+            command_permission("save_auxiliary_opening_balances")
+                .unwrap()
+                .action,
+            "edit"
+        );
+    }
+
+    #[test]
     fn every_registered_tauri_command_has_an_authorization_policy() {
         let source = include_str!("../lib.rs");
         let handler = source
@@ -993,7 +1233,17 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(commands.len(), 310, "registered command count changed");
+        assert_eq!(commands.len(), 354, "registered command count changed");
+        for (command, action) in [
+            ("get_local_backup_status", "view"),
+            ("cancel_local_backup_restore", "edit"),
+        ] {
+            assert!(commands.contains(&command), "backup command must be registered");
+            let policy = command_permission(command).expect("backup command must be mapped");
+            assert_eq!(policy.resource, "settings");
+            assert_eq!(policy.action, action);
+            assert!(policy.admin_only);
+        }
         for command in commands {
             assert!(
                 is_public_command(command) || command_permission(command).is_some(),
@@ -1153,6 +1403,86 @@ mod tests {
             "viewer-1",
             "get_trial_balance",
             &serde_json::json!({ "periodId": "period-a" })
+        )
+        .await
+        .is_ok());
+        for sql in [
+            "INSERT INTO users(id,role,role_id) VALUES('bank-only','custom_bank','bank-role')",
+            "INSERT INTO user_companies(id,user_id,company_id) VALUES('bank-link','bank-only','company-a')",
+            "INSERT INTO role_permissions(id,role_id,resource,action) VALUES('bview','bank-role','bank','view'),('bedit','bank-role','bank','edit'),('bdelete','bank-role','bank','delete')",
+        ]{sqlx::query(sql).execute(&pool).await.unwrap();}
+        let read = serde_json::json!({"companyId":"company-a","periodId":"period-a"});
+        let write = serde_json::json!({"input":{"company_id":"company-a","period_id":"period-a","entry_id":"entry-a"}});
+        for (command, payload) in [
+            ("get_currency_valuation_sources", &read),
+            ("preview_currency_revaluation", &write),
+            ("get_currency_revaluation_context", &read),
+            ("get_currency_revaluation_batch", &read),
+            ("create_currency_revaluation_draft", &write),
+            ("get_currency_account_policies", &read),
+            ("calculate_exchange_adjustment", &read),
+            ("save_currency_entry_attribution", &write),
+            ("delete_currency_entry_attribution", &write),
+        ] {
+            assert!(authorize_user_command(&pool,"bank-only",command,payload).await.is_err(),"bank-only permissions must not expose or reinterpret the full general ledger: {command}");
+        }
+        assert!(authorize_user_command(
+            &pool,
+            "bank-only",
+            "get_currency_settings",
+            &serde_json::json!({"companyId":"company-a"})
+        )
+        .await
+        .is_ok());
+        sqlx::query("INSERT INTO role_permissions(id,role_id,resource,action) VALUES('vview','bank-role','vouchers','view'),('vedit','bank-role','vouchers','edit'),('vdelete','bank-role','vouchers','delete')").execute(&pool).await.unwrap();
+        for (command, payload) in [
+            ("get_currency_valuation_sources", &read),
+            ("preview_currency_revaluation", &write),
+            ("get_currency_revaluation_context", &read),
+            ("get_currency_revaluation_batch", &read),
+            ("save_currency_entry_attribution", &write),
+            ("delete_currency_entry_attribution", &write),
+        ] {
+            assert!(authorize_user_command(&pool, "bank-only", command, payload)
+                .await
+                .is_ok());
+        }
+        assert!(authorize_user_command(
+            &pool,
+            "bank-only",
+            "create_currency_revaluation_draft",
+            &write
+        )
+        .await
+        .is_err());
+        sqlx::query("INSERT INTO role_permissions(id,role_id,resource,action) VALUES('vcreate','bank-role','vouchers','create')").execute(&pool).await.unwrap();
+        assert!(authorize_user_command(
+            &pool,
+            "bank-only",
+            "create_currency_revaluation_draft",
+            &write
+        )
+        .await
+        .is_ok());
+        for command in ["reverse_voucher", "reverse_approve_voucher"] {
+            assert!(
+                authorize_user_command(
+                    &pool,
+                    "bank-only",
+                    command,
+                    &serde_json::json!({"companyId":"company-a"})
+                )
+                .await
+                .is_err(),
+                "edit-only role must not automatically post or unapprove vouchers"
+            );
+        }
+        sqlx::query("INSERT INTO role_permissions(id,role_id,resource,action) VALUES('vapprove','bank-role','vouchers','approve')").execute(&pool).await.unwrap();
+        assert!(authorize_user_command(
+            &pool,
+            "bank-only",
+            "reverse_voucher",
+            &serde_json::json!({"companyId":"company-a"})
         )
         .await
         .is_ok());

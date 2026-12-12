@@ -119,5 +119,5 @@ test("company reference selections are comprehensive and shared by both editors"
   }
   assert.doesNotMatch(welcome, /options=\{\['江苏省', '上海市', '浙江省', '广东省'\]\}/);
   assert.match(companyInfo, /Object\.entries\(accountingSystemLabels\)/);
-  assert.match(companyInfo, /isValidEnableYear\(enableYear/);
+  assert.match(read('src/lib/companyProfileWorkflow.js'), /isValidEnableYear\(input.enable_year/);
 });

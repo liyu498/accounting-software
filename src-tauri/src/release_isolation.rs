@@ -34,7 +34,7 @@ fn account_input(company_id: &str, name: &str, number: &str) -> CompanyAccountIn
         account_type: "银行账户".to_string(),
         bank_name: Some("脱敏银行".to_string()),
         account_number: number.to_string(),
-        subject_code: "1002 银行存款".to_string(),
+        subject_code: "1002".to_string(),
         opening_balance: 1_000.0,
         attachment_note: Some("隔离验收资料".to_string()),
         status: "启用".to_string(),
@@ -86,6 +86,7 @@ fn voucher_entry(code: &str, name: &str, direction: &str) -> CreateVoucherEntryI
         unit: None,
         currency_id: None,
         exchange_rate: None,
+        original_amount: None,
         auxiliary_items: None,
     }
 }

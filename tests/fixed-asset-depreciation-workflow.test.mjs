@@ -10,7 +10,7 @@ test("depreciation batches persist reviewable per-asset lines", () => {
   const commands = read("src-tauri/src/commands/fixed_assets.rs");
   const vouchers = read("src-tauri/src/commands/vouchers.rs");
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /name:\s*"fixed_asset_depreciation_lines"/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS fixed_asset_depreciation_lines/);
   assert.match(database, /opening_accumulated_depreciation/);

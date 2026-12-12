@@ -1,23 +1,16 @@
 const businessTagStorageKey = "accounting-preview-business-tags-v1";
 const voucherTagLinkStorageKey = "accounting-preview-voucher-tag-links-v1";
 
-function readArray(key) {
-  if (typeof window === "undefined") return [];
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(key) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+function readArray(key, storage = globalThis.window?.localStorage) {
+  if (!storage) throw new Error('浏览器标签存储不可用');
+  const parsed = JSON.parse(storage.getItem(key) || "[]");
+  if (!Array.isArray(parsed)) throw new Error('浏览器标签存储无效');
+  return parsed;
 }
 
-function writeArray(key, value) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Browser preview remains usable when local storage is unavailable.
-  }
+function writeArray(key, value, storage = globalThis.window?.localStorage) {
+  if (!storage) throw new Error('浏览器标签存储不可用');
+  storage.setItem(key, JSON.stringify(value));
 }
 
 function isBusinessTag(value) {
@@ -43,22 +36,31 @@ function isVoucherTagLink(value) {
   );
 }
 
-export function loadBrowserPreviewBusinessTags(companyId) {
-  return readArray(businessTagStorageKey)
-    .filter(isBusinessTag)
-    .filter((tag) => tag.company_id === companyId);
+export function loadBrowserPreviewBusinessTags(companyId, storage) {
+  const rows = readArray(businessTagStorageKey, storage);
+  if (rows.some(row => !isBusinessTag(row))) throw new Error('浏览器标签字段无效');
+  return rows.filter((tag) => tag.company_id === companyId);
 }
 
-export function saveBrowserPreviewBusinessTags(companyId, tags) {
-  const existing = readArray(businessTagStorageKey).filter(isBusinessTag);
+export function saveBrowserPreviewBusinessTags(companyId, tags, storage) {
+  const existing = readArray(businessTagStorageKey, storage);
+  if (existing.some(row => !isBusinessTag(row)) || tags.some(row => !isBusinessTag(row) || row.company_id !== companyId)) throw new Error('浏览器标签字段或归属无效');
   writeArray(businessTagStorageKey, [
     ...existing.filter((tag) => tag.company_id !== companyId),
     ...tags,
-  ]);
+  ], storage);
+}
+
+// Voucher associations keep their existing preview contract; definition saves above are strict.
+function readVoucherLinks() {
+  try { return readArray(voucherTagLinkStorageKey); } catch { return []; }
+}
+function writeVoucherLinks(rows) {
+  try { writeArray(voucherTagLinkStorageKey, rows); } catch { /* Reviewed with voucher persistence separately. */ }
 }
 
 export function loadBrowserPreviewVoucherTagIds(voucherId, companyId) {
-  const link = readArray(voucherTagLinkStorageKey)
+  const link = readVoucherLinks()
     .filter(isVoucherTagLink)
     .find(
       (item) =>
@@ -72,9 +74,9 @@ export function replaceBrowserPreviewVoucherTags(
   companyId,
   tagIds,
 ) {
-  const links = readArray(voucherTagLinkStorageKey).filter(isVoucherTagLink);
+  const links = readVoucherLinks().filter(isVoucherTagLink);
   const distinctTagIds = [...new Set(tagIds.filter(Boolean))];
-  writeArray(voucherTagLinkStorageKey, [
+  writeVoucherLinks([
     ...links.filter(
       (item) =>
         item.company_id !== companyId || item.voucher_id !== voucherId,

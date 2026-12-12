@@ -16,8 +16,11 @@ test('cash-flow mappings use structured account, direction, and report-item fiel
   ]) {
     assert.match(store, new RegExp(field))
   }
-  assert.match(workspace, /useAccountStore/)
-  assert.match(workspace, /useReportTemplateStore/)
+  const workflow = read('src/lib/matchingRuleWorkflow.js')
+  assert.match(workspace, /readMatchingRuleData/)
+  assert.match(workspace, /VoucherAccountCombobox/)
+  assert.match(workflow, /get_account_codes/)
+  assert.match(workflow, /get_report_items/)
   assert.match(workspace, /来源科目/)
   assert.match(workspace, /现金方向/)
   assert.match(workspace, /现金流量项目/)

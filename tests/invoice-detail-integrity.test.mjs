@@ -46,7 +46,7 @@ test('invoice workspaces expose line reconciliation and immutable tax history', 
   assert.match(api, /reviewOutput:/)
   assert.match(input, /<InvoiceLineEditor/)
   assert.match(output, /<InvoiceLineEditor/)
-  assert.match(input, /aria-label="进项税务记录"/)
+  assert.match(input, /<DocumentDialog[^>]*label="进项税务记录"/)
   assert.match(input, /追加式本地记录不可修改或删除/)
   assert.match(output, /invoiceApi\.reviewOutput/)
   assert.match(lineEditor, /明细金额/)

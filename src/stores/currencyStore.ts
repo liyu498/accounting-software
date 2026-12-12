@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { invoke } from '../lib/tauri'
+import { validateCurrencyCollection } from '../lib/browserPreviewCurrencies.js'
 
 export interface Currency {
   id: string
@@ -24,6 +25,7 @@ export interface ExchangeAdjustmentItem {
 
 interface CurrencyState {
   currencies: Currency[]
+  ownerCompanyId: string | null
   isLoading: boolean
   error: string | null
 
@@ -42,44 +44,52 @@ interface CurrencyState {
     name?: string
     exchange_rate?: number
     is_base?: number
+    expected_currency: Currency
   }) => Promise<Currency>
-  deleteCurrency: (id: string, companyId: string) => Promise<void>
+  deleteCurrency: (id: string, companyId: string, expectedCurrency: Currency) => Promise<void>
   calculateExchangeAdjustment: (companyId: string, periodId: string) => Promise<ExchangeAdjustmentItem[]>
   getBaseCurrency: () => Currency | undefined
 }
 
+let readSequence = 0
 export const useCurrencyStore = create<CurrencyState>((set, get) => ({
   currencies: [],
+  ownerCompanyId: null,
   isLoading: false,
   error: null,
 
   fetchCurrencies: async (companyId) => {
-    set({ isLoading: true, error: null })
+    const sequence = ++readSequence
+    set({ currencies: [], ownerCompanyId: companyId, isLoading: true, error: null })
     try {
       const data = await invoke<Currency[]>('get_currencies', { companyId })
-      set({ currencies: data, isLoading: false })
+      validateCurrencyCollection(data, companyId)
+      if (sequence === readSequence) set({ currencies: data, isLoading: false })
     } catch (e) {
-      set({ error: String(e), isLoading: false })
+      if (sequence === readSequence) set({ currencies: [], error: String(e), isLoading: false })
     }
   },
 
   createCurrency: async (input) => {
+    const sequence = readSequence
     const result = await invoke<Currency>('create_currency', { input })
-    set((state) => ({ currencies: [...state.currencies, result] }))
+    if (sequence === readSequence && get().ownerCompanyId === input.company_id) set((state) => ({ currencies: [...state.currencies, result] }))
     return result
   },
 
   updateCurrency: async (input) => {
+    const sequence = readSequence
     const result = await invoke<Currency>('update_currency', { input })
-    set((state) => ({
+    if (sequence === readSequence && get().ownerCompanyId === input.company_id) set((state) => ({
       currencies: state.currencies.map((c) => (c.id === result.id ? result : c)),
     }))
     return result
   },
 
-  deleteCurrency: async (id, companyId) => {
-    await invoke('delete_currency', { id, companyId })
-    set((state) => ({ currencies: state.currencies.filter((c) => c.id !== id) }))
+  deleteCurrency: async (id, companyId, expectedCurrency) => {
+    const sequence = readSequence
+    await invoke('delete_currency', { id, companyId, expectedCurrency })
+    if (sequence === readSequence && get().ownerCompanyId === companyId) set((state) => ({ currencies: state.currencies.filter((c) => c.id !== id) }))
   },
 
   calculateExchangeAdjustment: async (companyId, periodId) => {

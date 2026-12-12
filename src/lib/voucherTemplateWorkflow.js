@@ -40,6 +40,7 @@ export function createVoucherTemplateEntries(entries, voucherSummary = "") {
       unit: optionalText(entry.unit),
       currency_id: optionalText(entry.currencyId),
       exchange_rate: optionalNumber(entry.exchangeRate),
+      original_amount: optionalNumber(entry.originalAmount),
       };
     });
 }
@@ -64,6 +65,7 @@ function templateEntryToDraft(entry) {
     unit: entry.unit || "",
     currencyId: entry.currency_id || "",
     exchangeRate: entry.exchange_rate == null ? "" : String(entry.exchange_rate),
+    originalAmount: entry.original_amount == null ? "" : String(entry.original_amount),
   };
 }
 

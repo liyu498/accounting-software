@@ -33,6 +33,7 @@ pub async fn get_special_deduction_records(
     period: String,
     db: State<'_, Database>,
 ) -> Result<Vec<SpecialDeductionRecord>, String> {
+    super::personnel_validation::month(&period)?;
     list_special_deduction_records(db.pool(), &company_id, &period)
         .await
         .map_err(|error| format!("查询专项附加扣除失败: {error}"))
@@ -43,6 +44,11 @@ pub async fn create_special_deduction_record(
     input: CreateSpecialDeductionRecordInput,
     db: State<'_, Database>,
 ) -> Result<SpecialDeductionRecord, String> {
+    super::personnel_validation::deduction_window(
+        &input.start_month,
+        input.end_month.as_deref(),
+        input.monthly_amount,
+    )?;
     if input.deduction_type.trim().is_empty()
         || input.start_month.trim().is_empty()
         || input.monthly_amount < 0.0
@@ -55,11 +61,12 @@ pub async fn create_special_deduction_record(
         }
     }
 
+    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
     let employee_exists: Option<(String,)> =
         sqlx::query_as("SELECT id FROM employees WHERE id = ? AND company_id = ?")
             .bind(&input.employee_id)
             .bind(&input.company_id)
-            .fetch_optional(db.pool())
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|error| format!("查询人员档案失败: {error}"))?;
     if employee_exists.is_none() {
@@ -88,11 +95,11 @@ pub async fn create_special_deduction_record(
     .bind(end_month)
     .bind(input.monthly_amount)
     .bind(source)
-    .execute(db.pool())
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("新增专项附加扣除失败: {error}"))?;
 
-    sqlx::query_as(
+    let row = sqlx::query_as(
         r#"
         SELECT d.*, e.name AS employee_name
         FROM special_deduction_records d
@@ -102,15 +109,22 @@ pub async fn create_special_deduction_record(
     )
     .bind(id)
     .bind(&input.company_id)
-    .fetch_one(db.pool())
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|error| format!("查询新增专项附加扣除失败: {error}"))
+    .map_err(|error| format!("查询新增专项附加扣除失败: {error}"))?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(row)
 }
 #[tauri::command]
 pub async fn update_special_deduction_record(
     input: UpdateSpecialDeductionRecordInput,
     db: State<'_, Database>,
 ) -> Result<SpecialDeductionRecord, String> {
+    super::personnel_validation::deduction_window(
+        &input.start_month,
+        input.end_month.as_deref(),
+        input.monthly_amount,
+    )?;
     if input.id.trim().is_empty()
         || input.deduction_type.trim().is_empty()
         || input.start_month.trim().is_empty()
@@ -125,11 +139,14 @@ pub async fn update_special_deduction_record(
     {
         return Err("结束月份不能早于起始月份".into());
     }
-    let affected=sqlx::query("UPDATE special_deduction_records SET deduction_type=?,start_month=?,end_month=?,monthly_amount=?,source=?,updated_at=datetime('now') WHERE id=? AND company_id=?").bind(input.deduction_type.trim()).bind(input.start_month.trim()).bind(input.end_month.as_deref().map(str::trim).filter(|v|!v.is_empty())).bind(input.monthly_amount).bind(input.source.as_deref().unwrap_or("手工")).bind(&input.id).bind(&input.company_id).execute(db.pool()).await.map_err(|e|format!("更新专项附加扣除失败: {e}"))?;
+    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
+    let affected=sqlx::query("UPDATE special_deduction_records SET deduction_type=?,start_month=?,end_month=?,monthly_amount=?,source=?,updated_at=datetime('now') WHERE id=? AND company_id=?").bind(input.deduction_type.trim()).bind(input.start_month.trim()).bind(input.end_month.as_deref().map(str::trim).filter(|v|!v.is_empty())).bind(input.monthly_amount).bind(input.source.as_deref().unwrap_or("手工")).bind(&input.id).bind(&input.company_id).execute(&mut *tx).await.map_err(|e|format!("更新专项附加扣除失败: {e}"))?;
     if affected.rows_affected() == 0 {
         return Err("未找到当前账套专项扣除资料".into());
     }
-    sqlx::query_as("SELECT d.*,e.name AS employee_name FROM special_deduction_records d INNER JOIN employees e ON e.id=d.employee_id WHERE d.id=? AND d.company_id=?").bind(&input.id).bind(&input.company_id).fetch_one(db.pool()).await.map_err(|e|format!("查询更新专项扣除失败: {e}"))
+    let row=sqlx::query_as("SELECT d.*,e.name AS employee_name FROM special_deduction_records d INNER JOIN employees e ON e.id=d.employee_id AND e.company_id=d.company_id WHERE d.id=? AND d.company_id=?").bind(&input.id).bind(&input.company_id).fetch_one(&mut *tx).await.map_err(|e|format!("查询更新专项扣除失败: {e}"))?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(row)
 }
 
 #[cfg(test)]

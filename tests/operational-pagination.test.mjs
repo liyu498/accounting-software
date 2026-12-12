@@ -30,7 +30,6 @@ test("routed operational list families use the shared pagination control", async
     "src/pages/operations/BankStatementWorkspace.tsx",
     "src/pages/operations/VoucherWorkspace.tsx",
     "src/pages/operations/LedgerReportWorkspace.tsx",
-    "src/pages/operations/FinancialStatementWorkspace.tsx",
     "src/pages/operations/EmployeeWorkspace.tsx",
     "src/pages/operations/PayrollWorkspace.tsx",
     "src/pages/operations/SocialSecurityWorkspace.tsx",
@@ -59,7 +58,7 @@ test("routed operational list families use the shared pagination control", async
     "src/pages/operations/AssetCategoryWorkspace.tsx",
     "src/pages/operations/BusinessTagWorkspace.tsx",
     "src/pages/operations/CompanyAccountWorkspace.tsx",
-    "src/pages/operations/AiOperationsWorkspace.tsx",
+    "src/pages/operations/AiRecordWorkspace.tsx",
     "src/pages/operations/ArchiveProfileWorkspace.tsx",
     "src/pages/operations/HistoryMigrationWorkspace.tsx",
     "src/pages/operations/AdapterAuthorizationWorkspace.tsx",
@@ -79,7 +78,7 @@ test("routed operational list families use the shared pagination control", async
 
   for (const file of files) {
     const source = await readFile(
-      new URL(`../${file}`, import.meta.url),
+      new URL(`../${file.endsWith('BillListWorkspace.tsx') ? 'src/pages/operations/BankStatementWorkspace.tsx' : file}`, import.meta.url),
       "utf8",
     );
     assert.match(source, /OperationalPagination/);
@@ -87,12 +86,25 @@ test("routed operational list families use the shared pagination control", async
   }
 });
 
+test("financial statements keep statutory rows continuous rather than paginating report lines", async () => {
+  const source = await readFile(new URL("../src/pages/operations/FinancialStatementWorkspace.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /OperationalPagination|paginateOperationalRows/);
+  assert.match(source, /AccountingStatementTable/);
+});
+
 test("file center sub-workspaces each own a pagination control", async () => {
   const source = await readFile(
     new URL("../src/pages/operations/FileCenterWorkspace.tsx", import.meta.url),
     "utf8",
   );
-  assert.equal((source.match(/<OperationalPagination/g) || []).length, 3);
+  assert.equal((source.match(/<OperationalPagination/g) || []).length, 1);
+  const attachments=await readFile(new URL('../src/pages/operations/AttachmentWorkspace.tsx',import.meta.url),'utf8');
+  assert.equal((attachments.match(/<OperationalPagination/g)||[]).length,2);
+  assert.match(attachments,/paginateOperationalRows\(filtered,page,size\)/);
+  assert.match(source,/DownloadWorkspace scopeKind="account"/);
+  const downloads=await readFile(new URL('../src/pages/operations/DownloadWorkspace.tsx',import.meta.url),'utf8');
+  assert.equal((downloads.match(/<OperationalPagination/g)||[]).length,1);
+  assert.match(downloads,/paginateOperationalRows\(filtered,page,pageSize\)/);
 });
 
 test("auxiliary master-data routes share the parameterized pagination control", async () => {
@@ -106,12 +118,15 @@ test("auxiliary master-data routes share the parameterized pagination control", 
 test("AI operations paginate both jobs and training rules", async () => {
   const source = await readFile(
     new URL(
-      "../src/pages/operations/AiOperationsWorkspace.tsx",
+      "../src/pages/operations/AiRecordWorkspace.tsx",
       import.meta.url,
     ),
     "utf8",
   );
-  assert.equal((source.match(/<OperationalPagination/g) || []).length, 2);
+  const training = await readFile(new URL('../src/pages/operations/MatchingRuleWorkspace.tsx', import.meta.url), 'utf8');
+  assert.match(training, /training:.*scope: 'ai_training'/);
+  assert.equal((source.match(/<OperationalPagination/g) || []).length, 1);
+  assert.equal((training.match(/<OperationalPagination/g) || []).length, 1);
 });
 
 test("parameterized archive and history routes each share one pagination control", async () => {
@@ -174,9 +189,9 @@ test("tax declaration workbench paginates the filtered declaration result", asyn
     "utf8",
   );
 
-  assert.match(source, /paginateOperationalRows\(filteredDeclarationRows,/);
+  assert.match(source, /paginateOperationalRows\(filtered,/);
   assert.match(source, /<OperationalPagination/);
-  assert.match(source, /declarationPage\.rows\.map/);
+  assert.match(source, /pagination\.rows\.map/);
   assert.doesNotMatch(source, /第 1 \/ 1 页，每页 50 条/);
 });
 

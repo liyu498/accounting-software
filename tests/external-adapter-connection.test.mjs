@@ -6,7 +6,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 
 test('external adapter connections are versioned, secretless, and auditable', () => {
   const db = read('src-tauri/src/db.rs')
-  assert.match(db, /const LATEST_SCHEMA_VERSION: i64 = 15/)
+  assert.match(db, /const LATEST_SCHEMA_VERSION: i64 = 28/)
   assert.match(db, /name: "verified_external_adapter_connections"/)
   assert.match(db, /CREATE TABLE IF NOT EXISTS adapter_provider_configs/)
   assert.match(db, /credential_env TEXT NOT NULL/)

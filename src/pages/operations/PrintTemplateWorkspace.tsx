@@ -85,15 +85,15 @@ export function PrintTemplateWorkspace() {
   );
 
   return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
+    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
       <section
-        className="min-w-0 border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]"
+        className="min-w-0 border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#141b23]"
         data-operational-export-root
       >
         <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <LayoutTemplate className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+              <LayoutTemplate className="h-4 w-4 text-[#145369] dark:text-sky-400" />
               <h1 className="text-base font-semibold">打印模板</h1>
             </div>
             <p className="mt-1 max-w-3xl text-xs text-slate-500 dark:text-slate-400">
@@ -101,7 +101,7 @@ export function PrintTemplateWorkspace() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <OperationalExportActions
+            <OperationalExportActions sourceResource="settings"
               title="打印模板清单"
               exportHeaders={exportHeaders}
               exportRows={exportRows}
@@ -143,7 +143,7 @@ export function PrintTemplateWorkspace() {
             icon={Printer}
             label="适用模块"
             value={`${metrics.modules} 类`}
-            tone="text-sky-700 dark:text-sky-300"
+            tone="text-sky-700 dark:text-[#67c6df]"
           />
           <Metric
             icon={FileText}
@@ -297,7 +297,7 @@ export function PrintTemplateWorkspace() {
             <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_20rem]">
               <div className="border border-slate-200 p-3 dark:border-slate-800">
                 <div className="flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+                  <FileText className="h-4 w-4 text-[#145369] dark:text-sky-400" />
                   <h2 className="text-sm font-semibold">
                     {selectedTemplate.name}
                   </h2>
@@ -391,9 +391,9 @@ function QuickLink({
     <button
       type="button"
       onClick={onClick}
-      className="border border-slate-200 bg-white p-4 text-left hover:border-sky-300 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-800 dark:hover:bg-sky-950/20"
+      className="border border-slate-200 bg-white p-4 text-left hover:border-sky-300 hover:bg-sky-50 dark:border-slate-800 dark:bg-[#141b23] dark:hover:border-sky-800 dark:hover:bg-sky-950/20"
     >
-      <Icon className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
+      <Icon className="h-4 w-4 text-[#145369] dark:text-sky-400" />
       <h2 className="mt-3 text-sm font-semibold">{title}</h2>
       <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
         {description}

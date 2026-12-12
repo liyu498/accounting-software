@@ -12,6 +12,7 @@ import {
 } from "./browserPreviewInvoices.js";
 import {
   createBrowserPreviewVoucher,
+  copyBrowserPreviewVoucher,
   getDeletedBrowserPreviewVouchers,
   queryBrowserPreviewVouchers,
   reverseBrowserPreviewVoucher,
@@ -22,12 +23,22 @@ import {
 } from "./browserPreviewVouchers.js";
 import { copyBrowserPreviewVoucherTags } from "./browserPreviewBusinessTags.js";
 import { buildAgencyCompanyProgressRows } from "./agencyCompanyProgress.js";
+import { selectableAccountSubjects, validateAccountSubjects } from "./companyAccountMapping.js";
+import { persistPreviewCostVoucher } from "./costCarryoverWorkflow.js";
+import { assetPeriodIndex, readAssetStorage, validateAssetFields, validateAssetSnapshot, writeAssetStorageTransaction } from "./fixedAssetWorkflow.js";
 import {
   buildBrowserPreviewBalanceSheet,
   buildBrowserPreviewTrialBalance,
 } from "./browserPreviewReports.js";
 import { readBrowserPreviewSettlementRules } from "./browserPreviewSettlementRules.js";
+import { persistSettlementRule, removeSettlementRule } from './settlementRuleWorkflow.js';
+import { validatePeriodCollection } from './periodSettingsWorkflow.js';
+import { readTaxPreviewDocument, saveTaxPreviewDocument, taxMoney } from './taxWorkflow.js';
+import { exactAiAmount, readAiPreviewDocument, saveAiPreviewRecord } from './aiOperationsWorkflow.js';
+import { readCompanyProfilePreview, saveCompanyProfilePreview } from './companyProfileWorkflow.js';
+import { readAuthorizationPreview, saveAuthorizationPreview } from './agencyAuthorizationWorkflow.js';
 import { buildSettlementRulePreview } from "./settlementExecutionWorkflow.js";
+import { readAccountStorage } from './browserPreviewAccounts.js';
 import {
   linkBrowserDepreciationVoucher,
   linkBrowserBusinessVoucherSource,
@@ -37,11 +48,13 @@ import {
 } from "./businessVoucherSourceWorkflow.js";
 import {
   browserPreviewAccountAuxiliaryLinks,
+  browserPreviewAccountAuxiliaryFlags,
   browserPreviewAccountAuxiliarySetup,
   browserPreviewAccountHasAuxiliary,
   browserPreviewAuxiliaryCategories,
   browserPreviewAuxiliaryItems,
 } from "./browserPreviewAuxiliary.js";
+import {appendPreviewAudit} from './auditLogWorkflow.js';
 
 const isTauriEnv =
   typeof window !== "undefined" &&
@@ -148,8 +161,8 @@ const EMPTY_RESULTS: Record<string, unknown> = {
   get_document_records: [],
   get_account_auxiliary_links: [],
   get_voucher_entry_auxiliaries: [],
-  get_auxiliary_ledger: [],
-  get_auxiliary_balance: [],
+  get_auxiliary_ledger: { rows: [], opening_issues: [], opening_period_id: "" },
+  get_auxiliary_balance: { rows: [], opening_issues: [], opening_period_id: "" },
   get_account_auxiliary_setup: [],
   get_settlement_rules: [],
   get_currencies: [],
@@ -182,7 +195,6 @@ const EMPTY_RESULTS: Record<string, unknown> = {
   check_permission: { allowed: true },
   get_initial_balance: null,
   suggest_summary: [],
-  get_next_voucher_number: "001",
   get_auth_setup_status: { initialized: true },
   initialize_admin: null,
   login: {
@@ -910,35 +922,24 @@ function readBrowserPreviewCompanies(): BrowserPreviewCompany[] {
 
 function readBrowserPreviewPeriods(): BrowserPreviewPeriod[] {
   const storage = browserStorage();
-  if (!storage) return [];
+  if (!storage) throw new Error('无法读取本机会计期间存储');
+  let stored: unknown;
   try {
-    const stored = JSON.parse(
+    stored = JSON.parse(
       storage.getItem(PREVIEW_PERIOD_STORAGE_KEY) || "[]",
-    ) as unknown;
-    if (!Array.isArray(stored)) return [];
-    return stored.filter((item): item is BrowserPreviewPeriod =>
-      Boolean(
-        item &&
-        typeof item === "object" &&
-        typeof (item as BrowserPreviewPeriod).id === "string" &&
-        typeof (item as BrowserPreviewPeriod).company_id === "string" &&
-        Number.isInteger((item as BrowserPreviewPeriod).period_year) &&
-        Number.isInteger((item as BrowserPreviewPeriod).period_month),
-      ),
     );
   } catch {
-    return [];
+    throw new Error('会计期间存储损坏，请先恢复资料');
   }
+  if (!Array.isArray(stored) || new Set(stored.map(row => row?.id)).size !== stored.length) throw new Error('会计期间列表无效或标识重复');
+  for (const companyId of new Set(stored.map(row => row?.company_id))) validatePeriodCollection(stored.filter(row => row?.company_id === companyId), companyId);
+  return stored as BrowserPreviewPeriod[];
 }
 
 function saveBrowserPreviewPeriods(periods: BrowserPreviewPeriod[]) {
   const storage = browserStorage();
-  if (!storage) return;
-  try {
-    storage.setItem(PREVIEW_PERIOD_STORAGE_KEY, JSON.stringify(periods));
-  } catch {
-    // Browser preview remains read-only when local storage is unavailable.
-  }
+  if (!storage) throw new Error('无法保存本机会计期间存储');
+  storage.setItem(PREVIEW_PERIOD_STORAGE_KEY, JSON.stringify(periods));
 }
 
 function readBrowserPreviewInvoices(): BrowserPreviewInvoice[] {
@@ -1104,39 +1105,13 @@ function saveBrowserPreviewVoucherLogs(logs: BrowserPreviewVoucherLog[]) {
 }
 
 function readBrowserPreviewFixedAssets(): Array<Record<string, unknown>> {
-  const storage = browserStorage();
-  if (!storage) return [];
-  try {
-    const parsed = JSON.parse(
-      storage.getItem(PREVIEW_FIXED_ASSET_STORAGE_KEY) || "[]",
-    ) as unknown;
-    return Array.isArray(parsed)
-      ? parsed.filter((item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === "object"),
-        )
-      : [];
-  } catch {
-    return [];
-  }
+  return readAssetStorage(PREVIEW_FIXED_ASSET_STORAGE_KEY);
 }
 
 function readBrowserPreviewDepreciationBatches(): Array<
   Record<string, unknown>
 > {
-  const storage = browserStorage();
-  if (!storage) return [];
-  try {
-    const parsed = JSON.parse(
-      storage.getItem(PREVIEW_DEPRECIATION_BATCH_STORAGE_KEY) || "[]",
-    ) as unknown;
-    return Array.isArray(parsed)
-      ? parsed.filter((item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === "object"),
-        )
-      : [];
-  } catch {
-    return [];
-  }
+  return readAssetStorage(PREVIEW_DEPRECIATION_BATCH_STORAGE_KEY);
 }
 
 function saveBrowserPreviewDepreciationBatches(
@@ -1157,20 +1132,7 @@ function saveBrowserPreviewDepreciationBatches(
 function readBrowserPreviewDepreciationLines(): Array<
   Record<string, unknown>
 > {
-  const storage = browserStorage();
-  if (!storage) return [];
-  try {
-    const parsed = JSON.parse(
-      storage.getItem(PREVIEW_DEPRECIATION_LINE_STORAGE_KEY) || "[]",
-    ) as unknown;
-    return Array.isArray(parsed)
-      ? parsed.filter((item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === "object"),
-        )
-      : [];
-  } catch {
-    return [];
-  }
+  return readAssetStorage(PREVIEW_DEPRECIATION_LINE_STORAGE_KEY);
 }
 
 function saveBrowserPreviewDepreciationLines(
@@ -1182,7 +1144,7 @@ function saveBrowserPreviewDepreciationLines(
 }
 
 function browserPreviewAccountCodes(companyId: string) {
-  return [
+  const defaults = [
     ["1001", "库存现金", "asset", "debit"],
     ["1002", "银行存款", "asset", "debit"],
     ["1122", "应收账款", "asset", "debit"],
@@ -1208,6 +1170,12 @@ function browserPreviewAccountCodes(companyId: string) {
     default_unit: null,
     has_auxiliary: browserPreviewAccountHasAuxiliary(code) ? 1 : 0,
   }));
+  const stored = readAccountStorage(browserStorage());
+  const custom = validateAccountSubjects(stored.filter(row => row.company_id === companyId), companyId);
+  const accounts = new Map(defaults.map(row => [row.code, row]));
+  for (const row of custom) { if (row.is_deleted) accounts.delete(row.code); else accounts.set(row.code, { ...defaults[0], ...row }); }
+  const flags=browserPreviewAccountAuxiliaryFlags(companyId,browserStorage());
+  return [...accounts.values()].map(row=>flags.has(row.code)?{...row,has_auxiliary:flags.get(row.code)?1:0}:row);
 }
 
 function sortBrowserPreviewPeriods(
@@ -1320,6 +1288,10 @@ async function browserInvoke<T>(
     throw new Error("报表快照必须在桌面数据库中重新取数并发布");
   }
 
+  if (cmd === "get_currencies") {
+    const { readPreviewCurrencies } = await import('./browserPreviewCurrencies.js');
+    return readPreviewCurrencies(browserStorage(), asPreviewText(filters.companyId)) as T;
+  }
   if (cmd === "get_companies")
     return readBrowserPreviewCompanies().filter(
       (company) => company.is_deleted !== 1,
@@ -1328,6 +1300,7 @@ async function browserInvoke<T>(
     return readBrowserPreviewCompanies().filter(
       (company) => company.is_deleted === 1,
     ) as T;
+  if (cmd === "get_company_profile_context") return readCompanyProfilePreview(browserStorage(), asPreviewText(filters.id)) as T;
   if (cmd === "get_company")
     return (readBrowserPreviewCompanies().find(
       (company) => company.id === asPreviewText(filters.id),
@@ -1348,21 +1321,7 @@ async function browserInvoke<T>(
     syncBrowserPreviewCompanyInfo(company);
     return company as T;
   }
-  if (cmd === "update_company") {
-    const companyId = asPreviewText(filters.id);
-    const companies = readBrowserPreviewCompanies();
-    const existing = companies.find((company) => company.id === companyId);
-    if (!existing) throw new Error("未找到需要更新的企业档案");
-    const company = browserPreviewCompanyFromInput(
-      { ...input, id: companyId },
-      existing,
-    );
-    saveBrowserPreviewCompanies(
-      companies.map((item) => (item.id === companyId ? company : item)),
-    );
-    syncBrowserPreviewCompanyInfo(company);
-    return company as T;
-  }
+  if (cmd === "update_company") return saveCompanyProfilePreview(browserStorage(), asPreviewText(filters.id), input) as T;
   if (
     cmd === "deactivate_company" ||
     cmd === "activate_company" ||
@@ -1485,6 +1444,13 @@ async function browserInvoke<T>(
     }) as { period: BrowserPreviewPeriod; periods: BrowserPreviewPeriod[] };
     saveBrowserPreviewPeriods(result.periods);
     return result.period as T;
+  }
+
+  if (cmd === "get_next_voucher_number") {
+    const sequence = Math.max(0, ...readBrowserPreviewVouchers()
+      .filter(voucher => voucher.company_id === asPreviewText(filters.companyId) && voucher.period_id === asPreviewText(filters.periodId))
+      .map(voucher => Number(voucher.sequence_num) || 0)) + 1;
+    return `记字第${String(sequence).padStart(3, '0')}号` as T;
   }
 
   if (cmd === "get_voucher_words") {
@@ -1611,13 +1577,11 @@ async function browserInvoke<T>(
   if (cmd === "prepare_fixed_asset_depreciation_batch") {
     const companyId = asPreviewText(filters.companyId);
     const period = asPreviewText(filters.period);
-    const periodIndex = (value: string) => {
-      const match = value.match(/^(\d{4})-(\d{2})$/);
-      if (!match) throw new Error("账期格式应为 YYYY-MM");
-      const month = Number(match[2]);
-      if (month < 1 || month > 12) throw new Error("账期格式应为 YYYY-MM");
-      return Number(match[1]) * 12 + month - 1;
-    };
+    const accountingPeriod = readBrowserPreviewPeriods().find(row =>
+      row.company_id === companyId && `${row.period_year}-${String(row.period_month).padStart(2, '0')}` === period,
+    );
+    if (!accountingPeriod || accountingPeriod.status !== 'open') throw new Error('折旧只能在已开放账期计算，已结账期间只读');
+    const periodIndex = assetPeriodIndex;
     const targetIndex = periodIndex(period);
     const existingBatch = readBrowserPreviewDepreciationBatches().find(
       (batch) =>
@@ -1645,6 +1609,7 @@ async function browserInvoke<T>(
         asPreviewText(item.period) <= period &&
         asPreviewText(item.status) !== "已处置",
     )) {
+      validateAssetFields(asset);
       const startPeriod = asPreviewText(asset.startDate).slice(0, 7);
       const startIndex = periodIndex(startPeriod) + 1;
       const elapsedMonths = targetIndex - startIndex;
@@ -1654,6 +1619,11 @@ async function browserInvoke<T>(
         throw new Error(
           `资产 ${asPreviewText(asset.assetCode)} 使用的折旧方法暂不支持自动计算`,
         );
+      }
+      const subjects = selectableAccountSubjects(browserPreviewAccountCodes(companyId), companyId);
+      for (const subject of [asset.expenseAccount, asset.accumulatedDepreciationAccount]) {
+        const code = asPreviewText(subject).trim().split(/\s+/)[0];
+        if (!code || !subjects.some(row => row.code === code)) throw new Error(`资产 ${asPreviewText(asset.assetCode)} 的折旧科目不是当前账套已启用末级科目`);
       }
       const priorLines = allLines.filter(
         (line) =>
@@ -1693,6 +1663,7 @@ async function browserInvoke<T>(
         elapsedMonths + 1 === life
           ? remaining
           : Math.min(regularAmount, remaining);
+      if (depreciationAmount <= 0) continue;
       const closingAccumulatedDepreciation = roundMoney(
         openingAccumulatedDepreciation + depreciationAmount,
       );
@@ -1747,8 +1718,10 @@ async function browserInvoke<T>(
       createdAt: asPreviewText(existingBatch?.createdAt, now),
       updatedAt: now,
     };
-    saveBrowserPreviewDepreciationLines([...retainedLines, ...newLines]);
-    saveBrowserPreviewDepreciationBatches([
+    validateAssetSnapshot([], [], batch, newLines, { companyId, period });
+    writeAssetStorageTransaction([
+      [PREVIEW_DEPRECIATION_LINE_STORAGE_KEY, [...retainedLines, ...newLines]],
+      [PREVIEW_DEPRECIATION_BATCH_STORAGE_KEY, [
       ...readBrowserPreviewDepreciationBatches().filter(
         (item) =>
           !(
@@ -1756,7 +1729,8 @@ async function browserInvoke<T>(
             asPreviewText(item.period) === period
           ),
       ),
-      batch,
+        batch,
+      ]],
     ]);
     return {
       id: batch.id,
@@ -2152,6 +2126,7 @@ async function browserInvoke<T>(
       name,
       source,
       target,
+      available: false,
       source_amount: 0,
       target_amount: 0,
       difference: 1,
@@ -2241,6 +2216,8 @@ async function browserInvoke<T>(
     const keyword = asPreviewText(filters.keyword).toLowerCase();
     return browserPreviewAccountCodes(companyId).filter(
       (account) =>
+        (cmd !== 'get_detail_account_codes' || account.is_detail === 1 && account.is_enabled === 1) &&
+        (cmd !== 'get_account_codes_by_type' || account.is_enabled === 1) &&
         (!accountType || account.account_type === accountType) &&
         (!parentCode || account.parent_code === parentCode) &&
         (!keyword ||
@@ -2295,6 +2272,7 @@ async function browserInvoke<T>(
     const companyId = asPreviewText(filters.companyId);
     return readBrowserPreviewSettlementRules(browserStorage())
       .filter((rule) => rule.company_id === companyId)
+      .map(rule => ({...rule,has_history:readBrowserPreviewVouchers().some(voucher => voucher.settlement_rule_id === rule.id)?1:0}))
       .sort(
         (left, right) =>
           left.priority - right.priority || left.name.localeCompare(right.name),
@@ -2323,17 +2301,23 @@ async function browserInvoke<T>(
       rule,
       periodLabel,
       accounts: browserPreviewAccountCodes(companyId),
+      auxiliary:{links:browserPreviewAccountCodes(companyId).flatMap(account=>browserPreviewAccountAuxiliaryLinks(companyId,account.code)),categories:browserPreviewAuxiliaryCategories(companyId),items:browserPreviewAuxiliaryItems(companyId)},
       vouchers: vouchers.filter(
         (voucher) =>
           voucher.company_id === companyId && voucher.period_id === periodId,
       ),
     });
+    const words = await browserInvoke<Array<{id:string;word_code:string;word_name:string;is_enabled:number}>>('get_voucher_words',{companyId});
+    const preferred = String(rule.voucher_word_id || '').trim();
+    const wordMatches = words.filter(word => word.is_enabled === 1 && (!preferred || [word.id,word.word_code,word.word_name].includes(preferred)));
+    if (!wordMatches.length || (preferred && wordMatches.length !== 1)) throw new Error('未找到明确可用的凭证字，请检查结转规则');
+    const word = wordMatches[0];
     const response = {
       ...preview,
       periodId,
       voucherDate: period.end_date,
-      voucherWordId: `browser-voucher-word-${companyId}-ji`,
-      voucherWordName: "记",
+      voucherWordId: word.id,
+      voucherWordName: word.word_name,
     };
     if (cmd === "preview_settlement_rule") return response as T;
 
@@ -2345,7 +2329,7 @@ async function browserInvoke<T>(
         voucher_date: response.voucherDate,
         summary: response.summary,
         reference_number: `JZ-${periodLabel}-${ruleId}`,
-        created_by: asPreviewText(filters.createdBy, "admin"),
+        created_by: (await import('../stores/authStore')).currentActorName(),
         is_settlement: 1,
         settlement_rule_id: ruleId,
         entries: response.entries.map((entry) => ({
@@ -2354,11 +2338,13 @@ async function browserInvoke<T>(
           direction: entry.direction,
           amount: entry.amount,
           summary: entry.summary,
+          auxiliary_items:entry.auxiliaryItems,
         })),
       },
       vouchers,
       now: new Date(now),
     }) as BrowserPreviewVoucher;
+    voucher.voucher_number = response.voucherWordName + '字第' + String(voucher.sequence_num).padStart(3,'0') + '号';
     saveBrowserPreviewVouchers([voucher, ...vouchers]);
     return {
       id: voucher.id,
@@ -2383,6 +2369,23 @@ async function browserInvoke<T>(
       readBrowserPreviewVouchers(),
       input,
     ) as T;
+  }
+  if (cmd === 'create_settlement_rule' || cmd === 'update_settlement_rule' || cmd === 'delete_settlement_rule') {
+    const companyId = asPreviewText(cmd === 'delete_settlement_rule' ? filters.companyId : input.company_id);
+    if (!readBrowserPreviewCompanies().some(company => company.id === companyId)) throw new Error('结转规则账套不存在');
+    const vouchers = readBrowserPreviewVouchers();
+    if (cmd === 'delete_settlement_rule') {
+      removeSettlementRule(browserStorage(),asPreviewText(filters.id),companyId,vouchers);
+      return undefined as T;
+    }
+    const all = readBrowserPreviewSettlementRules(browserStorage());
+    const existing = cmd === 'update_settlement_rule' ? all.find(rule => rule.id === input.id && rule.company_id === companyId) : null;
+    if (cmd === 'update_settlement_rule' && !existing) throw new Error('结转规则不存在或不属于当前账套');
+    const normalized = {...existing,...input,company_id:companyId,is_enabled:input.is_enabled ?? existing?.is_enabled ?? 1,source_formula:input.source_formula ?? existing?.source_formula ?? null,target_account_code:input.target_account_code ?? existing?.target_account_code ?? null,voucher_word_id:input.voucher_word_id ?? existing?.voucher_word_id ?? null,summary_template:input.summary_template ?? existing?.summary_template ?? null};
+    if (cmd === 'create_settlement_rule') delete normalized.id;
+    const words = await browserInvoke<Array<{id:string;company_id:string;word_name:string;is_enabled:number}>>('get_voucher_words',{companyId});
+    const saved = persistSettlementRule(browserStorage(), normalized, companyId, {accounts:browserPreviewAccountCodes(companyId),words,rules:all.filter(rule=>rule.company_id===companyId),vouchers});
+    return {...saved,has_history:vouchers.some(voucher=>voucher.settlement_rule_id===saved.id)?1:0} as T;
   }
   if (cmd === "get_voucher") {
     const id = asPreviewText(filters.id);
@@ -2598,7 +2601,9 @@ async function browserInvoke<T>(
       now: new Date(now),
     }) as BrowserPreviewVoucher;
     if (businessSource) {
-      if (businessSourceKind === "payroll_batch") {
+      if (businessSourceKind === "cost_carryover") {
+        persistPreviewCostVoucher(businessSourceId, input, voucher, browserPreviewAccountCodes(voucher.company_id), {companyId:voucher.company_id,period:voucherPeriod,status:"open"});
+      } else if (businessSourceKind === "payroll_batch") {
         data.payrollRecords = data.payrollRecords.map((record) =>
           record.company_id === voucher.company_id &&
           record.period === businessSourceId
@@ -2672,7 +2677,7 @@ async function browserInvoke<T>(
         });
       }
     }
-    saveBrowserPreviewVouchers([voucher, ...vouchers]);
+    if (businessSourceKind !== "cost_carryover") saveBrowserPreviewVouchers([voucher, ...vouchers]);
     if (aiSuggestion) {
       data.automationJobs = data.automationJobs.map((job) =>
         job.id === aiSuggestion.id
@@ -2780,24 +2785,7 @@ async function browserInvoke<T>(
         voucher.company_id === companyId,
     );
     if (!source) throw new Error("凭证不存在或不属于当前账套");
-    const voucher = createBrowserPreviewVoucher({
-      input: {
-        company_id: source.company_id,
-        period_id: source.period_id,
-        voucher_word_id: source.voucher_word_id,
-        voucher_date: source.voucher_date,
-        summary: `复制：${source.summary || source.voucher_number}`,
-        reference_number: source.reference_number,
-        attachment_count: source.attachment_count,
-        created_by: asPreviewText(filters.reversedBy, "admin"),
-        entries: source.entries.map((entry) => ({
-          ...entry,
-          direction: entry.direction,
-        })),
-      },
-      vouchers,
-      now: new Date(now),
-    }) as BrowserPreviewVoucher;
+    const voucher = copyBrowserPreviewVoucher({ id: source.id, companyId, createdBy: asPreviewText(filters.reversedBy, "admin"), vouchers, now: new Date(now) }) as BrowserPreviewVoucher;
     saveBrowserPreviewVouchers([voucher, ...vouchers]);
     copyBrowserPreviewVoucherTags(source.id, voucher.id, companyId);
     return voucher as T;
@@ -3694,12 +3682,16 @@ async function browserInvoke<T>(
     saveBrowserAgencyPreviewData(data);
     return { created, skipped } as T;
   }
+  if (cmd === "get_agency_closing_precheck") {
+    throw new Error('浏览器预览缺少完整原生账簿，不能提供逐企业财务预检，请在桌面端核对。');
+  }
   if (cmd === "run_agency_batch_task_precheck") {
     const task = data.batchTasks.find(
       (item) => item.id === asPreviewText(input.id),
     );
     if (!task || task.status !== "queued")
       throw new Error("当前任务状态不允许重复执行预检");
+    if(task.task_type==='closing_precheck')throw new Error('浏览器预览不能保存正式结账财务预检。');
     task.status = task.requires_approval ? "awaiting_approval" : "prechecked";
     task.progress_current = 1;
     task.progress_total = task.progress_total || 1;
@@ -3717,6 +3709,7 @@ async function browserInvoke<T>(
     );
     if (!task || !task.requires_approval || task.status !== "awaiting_approval")
       throw new Error("当前任务不在待审批状态");
+    if(task.task_type==='closing_precheck')throw new Error('浏览器预览不能审批正式结账财务预检。');
     const approved = input.decision === "approved";
     task.status = approved ? "prechecked" : "blocked";
     task.operator = asPreviewText(input.operator, task.operator || "admin");
@@ -3742,6 +3735,9 @@ async function browserInvoke<T>(
     const task = data.batchTasks.find(
       (item) => item.id === asPreviewText(input.id),
     );
+    if (input.resume || task?.task_type === "closing_precheck") {
+      throw new Error("浏览器预览缺少完整原生账簿，不能执行或续办正式结账");
+    }
     if (!task || task.status !== "prechecked") {
       throw new Error("只有已完成预检并通过审批的任务可以执行");
     }
@@ -3930,71 +3926,14 @@ async function browserInvoke<T>(
   ) {
     const companyId = asPreviewText(filters.companyId);
     const adapterType = asPreviewText(filters.adapterType);
-    return data.authorizations.filter(
+    return readAuthorizationPreview(browserStorage(),readBrowserPreviewCompanies()).filter(
       (item) =>
         (!companyId || item.company_id === companyId) &&
         (!adapterType || item.adapter_type === adapterType),
     ) as T;
   }
   if (cmd === "upsert_adapter_authorization") {
-    const existing = data.authorizations.find(
-      (item) =>
-        item.company_id === asPreviewText(input.company_id, firstCompanyId) &&
-        item.adapter_type === asPreviewText(input.adapter_type, "tax") &&
-        item.adapter_code === asPreviewText(input.adapter_code, ""),
-    );
-    const companyId = asPreviewText(
-      input.company_id,
-      existing?.company_id || firstCompanyId,
-    );
-    const record: BrowserAdapterAuthorization = {
-      id: existing?.id || browserAgencyId("agency-authorization"),
-      company_id: companyId,
-      company_name: browserAgencyCompanyName(
-        companyId,
-        existing?.company_name || null,
-      ),
-      adapter_type: asPreviewText(
-        input.adapter_type,
-        existing?.adapter_type || "tax",
-      ),
-      adapter_code: asPreviewText(
-        input.adapter_code,
-        existing?.adapter_code || "",
-      ),
-      region: asPreviewText(input.region, existing?.region || "") || null,
-      auth_status: asPreviewText(
-        input.auth_status,
-        existing?.auth_status || "pending",
-      ),
-      account_mask:
-        asPreviewText(input.account_mask, existing?.account_mask || "") || null,
-      login_identity:
-        asPreviewText(input.login_identity, existing?.login_identity || "") ||
-        null,
-      capability_scope:
-        asPreviewText(
-          input.capability_scope,
-          existing?.capability_scope || "",
-        ) || null,
-      last_checked_at:
-        asPreviewText(
-          input.last_checked_at,
-          existing?.last_checked_at || now,
-        ) || null,
-      expires_at:
-        asPreviewText(input.expires_at, existing?.expires_at || "") || null,
-      risk_message:
-        asPreviewText(input.risk_message, existing?.risk_message || "") || null,
-      created_at: existing?.created_at || now,
-      updated_at: now,
-    };
-    data.authorizations = upsertBrowserAgencyRecord(
-      data.authorizations,
-      record,
-    );
-    saveBrowserAgencyPreviewData(data);
-    return record as T;
+    return saveAuthorizationPreview(input,browserStorage(),readBrowserPreviewCompanies(),new Date().toISOString(),(await import('../stores/authStore')).currentActorName()) as T;
   }
   if (cmd === "get_adapter_provider_config") {
     return null as T;
@@ -4029,6 +3968,8 @@ async function browserInvoke<T>(
   }
 
   if (cmd === "get_tax_declaration_tasks") {
+    const document = readTaxPreviewDocument(browserStorage(), AGENCY_PREVIEW_STORAGE_KEY);
+    data.taxDeclarationTasks = document.taxDeclarationTasks;
     const companyId = asPreviewText(filters.companyId);
     const period = asPreviewText(filters.period);
     const declarationStatus = asPreviewText(filters.declarationStatus);
@@ -4039,7 +3980,15 @@ async function browserInvoke<T>(
         (!declarationStatus || item.declaration_status === declarationStatus),
     ) as T;
   }
+  if (cmd === "get_tax_declaration_schedules") {
+    const document = readTaxPreviewDocument(browserStorage(), AGENCY_PREVIEW_STORAGE_KEY);
+    const companyId = asPreviewText(filters.companyId);
+    const period = asPreviewText(filters.period);
+    return document.taxDeclarationTasks.filter((row: BrowserTaxDeclarationTask) => row.company_id === companyId && row.period === period).map((row: BrowserTaxDeclarationTask) => ({ task_id: row.id, tax_type: row.tax_type, form_name: row.form_name, period: row.period, due_date: null, rule_id: null, filing_frequency: null, calculation_basis: null, source_name: null, source_url: null, configuration_status: 'unconfigured' })) as T;
+  }
   if (cmd === "upsert_tax_declaration_task") {
+    const document = readTaxPreviewDocument(browserStorage(), AGENCY_PREVIEW_STORAGE_KEY);
+    data.taxDeclarationTasks = document.taxDeclarationTasks;
     const companyId = asPreviewText(input.company_id, firstCompanyId);
     const period = asPreviewText(
       input.period,
@@ -4072,6 +4021,8 @@ async function browserInvoke<T>(
       }
       throw new Error("已完成本地确认的申报事项不能回退或改写状态");
     }
+    for (const key of ['taxable_amount', 'deduction_amount', 'payable_amount']) if (input[key] !== undefined) taxMoney(input[key]);
+    if (input.risk_count !== undefined && (!Number.isSafeInteger(input.risk_count) || Number(input.risk_count) < 0)) throw new Error('申报风险项必须为非负整数');
     const snapshotVersion = (existing?.snapshot_version || 0) + 1;
     const snapshotFingerprint = browserTaxSnapshotFingerprint(
       JSON.stringify([
@@ -4089,6 +4040,7 @@ async function browserInvoke<T>(
       ]),
     );
     const record: BrowserTaxDeclarationTask = {
+      ...existing,
       id: existing?.id || browserAgencyId("tax-declaration"),
       company_id: companyId,
       company_name: browserAgencyCompanyName(
@@ -4107,9 +4059,7 @@ async function browserInvoke<T>(
         existing?.validation_status || "pending",
       ),
       declaration_status: declarationStatus,
-      source_snapshot:
-        asPreviewText(input.source_snapshot, existing?.source_snapshot || "") ||
-        null,
+      source_snapshot: typeof input.source_snapshot === 'string' ? input.source_snapshot.trim() : existing?.source_snapshot || null,
       taxable_amount: asPreviewNumber(
         input.taxable_amount,
         existing?.taxable_amount || 0,
@@ -4149,10 +4099,12 @@ async function browserInvoke<T>(
       data.taxDeclarationTasks,
       record,
     );
-    saveBrowserAgencyPreviewData(data);
+    saveTaxPreviewDocument(browserStorage(), AGENCY_PREVIEW_STORAGE_KEY, document, data.taxDeclarationTasks);
     return record as T;
   }
   if (cmd === "confirm_tax_declaration_task") {
+    const document = readTaxPreviewDocument(browserStorage(), AGENCY_PREVIEW_STORAGE_KEY);
+    data.taxDeclarationTasks = document.taxDeclarationTasks;
     const task = data.taxDeclarationTasks.find(
       (item) =>
         item.id === asPreviewText(input.id) &&
@@ -4173,7 +4125,7 @@ async function browserInvoke<T>(
       throw new Error("申报事项已完成本地确认，不能重复确认");
     }
     task.declaration_status = "confirmed";
-    task.confirmed_by = "本地预览用户";
+    task.confirmed_by = (await import('../stores/authStore')).currentActorName();
     task.confirmed_at = now;
     task.snapshot_version += 1;
     task.snapshot_fingerprint = browserTaxSnapshotFingerprint(
@@ -4191,7 +4143,7 @@ async function browserInvoke<T>(
       ]),
     );
     task.updated_at = now;
-    saveBrowserAgencyPreviewData(data);
+    saveTaxPreviewDocument(browserStorage(), AGENCY_PREVIEW_STORAGE_KEY, document, data.taxDeclarationTasks);
     return task as T;
   }
 
@@ -4206,6 +4158,8 @@ async function browserInvoke<T>(
   }
   if (cmd === "write_operation_audit_log") {
     const companyId = asPreviewText(input.company_id) || null;
+    if(companyId&&!readBrowserPreviewCompanies().some(c=>c.id===companyId))throw Error('审计账套不存在');
+    if(!asPreviewText(input.module_name)||!asPreviewText(input.action))throw Error('审计模块和动作不能为空');
     const record: BrowserOperationAuditLog = {
       id: browserAgencyId("operation-audit"),
       company_id: companyId,
@@ -4216,139 +4170,68 @@ async function browserInvoke<T>(
       risk_level: asPreviewText(input.risk_level, "normal"),
       result: asPreviewText(input.result, "success"),
       detail: asPreviewText(input.detail) || null,
-      operator: "本地预览用户",
+      operator: (await import('../stores/authStore')).currentActorName(),
       created_at: now,
     };
-    data.operationAuditLogs.unshift(record);
-    saveBrowserAgencyPreviewData(data);
+    appendPreviewAudit(browserStorage(),record);
     return record as T;
   }
 
+  if (cmd === "get_ai_recognition_runs") {
+    const document = readAiPreviewDocument(browserStorage());
+    if (!document.automationJobs.some((row: any) => row.id === filters.jobId && row.company_id === filters.companyId)) throw new Error("任务不存在或不属于当前账套");
+    return [] as T;
+  }
   if (cmd === "get_ai_provider_configs") {
-    const companyId = asPreviewText(filters.companyId);
-    return data.aiProviderConfigs.filter(
-      (item) => !companyId || item.company_id === companyId,
-    ) as T;
+    return readAiPreviewDocument(browserStorage()).aiProviderConfigs.filter((row: any) => row.company_id === filters.companyId) as T;
   }
   if (cmd === "upsert_ai_provider_config") {
-    const companyId = asPreviewText(input.company_id, firstCompanyId);
-    const providerName = asPreviewText(input.provider_name);
-    const existing = data.aiProviderConfigs.find(
-      (item) =>
-        item.company_id === companyId && item.provider_name === providerName,
-    );
-    const record: BrowserAiProviderConfig = {
-      id:
-        asPreviewText(input.id, existing?.id || "") ||
-        browserAgencyId("ai-provider"),
-      company_id: companyId,
-      provider_name: providerName,
-      provider_type: asPreviewText(input.provider_type, "generic_json"),
-      endpoint: asPreviewText(input.endpoint),
-      model: asPreviewText(input.model),
-      credential_env: asPreviewText(input.credential_env),
-      timeout_seconds: asPreviewNumber(input.timeout_seconds, 30),
-      max_file_bytes: asPreviewNumber(input.max_file_bytes, 8 * 1024 * 1024),
-      is_enabled: asPreviewNumber(input.is_enabled, 1),
-      created_by: existing?.created_by || "本地预览用户",
-      updated_by: "本地预览用户",
-      created_at: existing?.created_at || now,
-      updated_at: now,
-    };
-    data.aiProviderConfigs = upsertBrowserAgencyRecord(
-      data.aiProviderConfigs,
-      record,
-    );
-    saveBrowserAgencyPreviewData(data);
-    return record as T;
+    const document = readAiPreviewDocument(browserStorage()), companyId = asPreviewText(input.company_id);
+    const original = input.id ? document.aiProviderConfigs.find((row: any) => row.id === input.id && row.company_id === companyId) : null;
+    if (input.id && !original) throw new Error("服务不存在或归属改变");
+    const name = asPreviewText(input.provider_name).trim();
+    if (!companyId || !name || document.aiProviderConfigs.some((row: any) => row.company_id === companyId && row.provider_name === name && row.id !== input.id)) throw new Error("识别服务名称无效或重复");
+    const endpoint = new URL(String(input.endpoint));
+    if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.hostname === "localhost") throw new Error("识别服务须为有效HTTPS地址");
+    const timeout = Number(input.timeout_seconds), maximum = Number(input.max_file_bytes);
+    if (!Number.isInteger(timeout) || timeout < 5 || timeout > 120 || !Number.isInteger(maximum) || maximum < 1024 || maximum > 20 * 1024 * 1024 || !/^[A-Z_][A-Z0-9_]*$/.test(String(input.credential_env)) || !asPreviewText(input.model).trim() || input.provider_type !== "generic_json" || ![0, 1].includes(Number(input.is_enabled))) throw new Error("识别服务字段无效");
+    const record = { ...original, id: original?.id || browserAgencyId("ai-provider"), company_id: companyId, provider_name: name, provider_type: "generic_json", endpoint: String(input.endpoint).trim(), model: String(input.model).trim(), credential_env: String(input.credential_env).trim(), timeout_seconds: timeout, max_file_bytes: maximum, is_enabled: Number(input.is_enabled), created_by: original ? original.created_by : "本地预览用户", updated_by: "本地预览用户", created_at: original ? original.created_at : now, updated_at: now };
+    if (original && !input.expected_config) throw new Error("缺少服务原始快照");
+    return saveAiPreviewRecord(browserStorage(), "aiProviderConfigs", record, original ? input.expected_config : null) as T;
   }
-  if (cmd === "run_ai_recognition_job") {
-    throw new Error("外部资料识别仅可在桌面端执行，浏览器预览不会发送文件");
-  }
-
+  if (cmd === "run_ai_recognition_job") throw new Error("外部资料识别仅可在桌面端执行，浏览器预览不会发送文件");
   if (cmd === "get_agency_automation_jobs" || cmd === "get_automation_jobs") {
-    const companyId = asPreviewText(filters.companyId);
-    const period = asPreviewText(filters.period);
-    const status = asPreviewText(filters.status);
-    return data.automationJobs.filter(
-      (item) =>
-        (!companyId || item.company_id === companyId) &&
-        (!period || item.period === period) &&
-        (!status || item.status === status),
-    ) as T;
+    const companyId = asPreviewText(filters.companyId), period = asPreviewText(filters.period), status = asPreviewText(filters.status);
+    return readAiPreviewDocument(browserStorage()).automationJobs.filter((row: any) => (!companyId || row.company_id === companyId) && (!period || row.period === period) && (!status || row.status === status)) as T;
   }
-  if (
-    cmd === "create_automation_job" ||
-    cmd === "update_automation_job_status"
-  ) {
-    const existing = data.automationJobs.find(
-      (item) => item.id === asPreviewText(input.id),
-    );
-    const companyId = asPreviewText(
-      input.company_id,
-      existing?.company_id || firstCompanyId,
-    );
-    const record: BrowserAutomationJob = {
-      id: existing?.id || browserAgencyId("automation-job"),
-      company_id: companyId,
-      company_name: browserAgencyCompanyName(
-        companyId,
-        existing?.company_name || null,
-      ),
-      period: asPreviewText(input.period, existing?.period || "") || null,
-      job_type: asPreviewText(
-        input.job_type,
-        existing?.job_type || "voucher_suggestion",
-      ),
-      source_module: asPreviewText(
-        input.source_module,
-        existing?.source_module || "manual",
-      ),
-      source_id:
-        asPreviewText(input.source_id, existing?.source_id || "") || null,
-      source_file:
-        asPreviewText(input.source_file, existing?.source_file || "") || null,
-      suggestion_no:
-        asPreviewText(input.suggestion_no, existing?.suggestion_no || "") ||
-        null,
-      debit_subject:
-        asPreviewText(input.debit_subject, existing?.debit_subject || "") ||
-        null,
-      credit_subject:
-        asPreviewText(input.credit_subject, existing?.credit_subject || "") ||
-        null,
-      suggestion_amount:
-        input.suggestion_amount === undefined
-          ? existing?.suggestion_amount || null
-          : asPreviewNumber(input.suggestion_amount),
-      generated_voucher_id: existing?.generated_voucher_id || null,
-      generated_voucher_number: existing?.generated_voucher_number || null,
-      status: asPreviewText(input.status, existing?.status || "queued"),
-      confidence:
-        input.confidence === undefined
-          ? existing?.confidence || null
-          : asPreviewNumber(input.confidence),
-      result_summary:
-        asPreviewText(input.result_summary, existing?.result_summary || "") ||
-        null,
-      risk_level: asPreviewText(
-        input.risk_level,
-        existing?.risk_level || "normal",
-      ),
-      reviewer:
-        cmd === "update_automation_job_status"
-          ? "本地预览用户"
-          : asPreviewText(input.reviewer, existing?.reviewer || "") || null,
-      created_by: existing?.created_by || "本地预览用户",
-      created_at: existing?.created_at || now,
-      updated_at: now,
-    };
-    data.automationJobs = upsertBrowserAgencyRecord(
-      data.automationJobs,
-      record,
-    );
-    saveBrowserAgencyPreviewData(data);
-    return record as T;
+  if (cmd === "create_automation_job" || cmd === "update_automation_job_status") {
+    const document = readAiPreviewDocument(browserStorage()), updating = cmd === "update_automation_job_status";
+    const original = updating ? document.automationJobs.find((row: any) => row.id === input.id && row.company_id === input.company_id) : null;
+    if (updating && !original) throw new Error("AI任务不存在或归属改变");
+    const companyId = asPreviewText(input.company_id), period = asPreviewText(input.period, original?.period || "");
+    const current = readBrowserPreviewPeriods().find(row => row.company_id === companyId && String(row.period_year).padStart(4, "0") + "-" + String(row.period_month).padStart(2, "0") === period);
+    if (!current || current.status !== "open") throw new Error("AI任务账期不存在或已结账");
+    const jobType = updating ? original.job_type : asPreviewText(input.job_type), proposal = jobType === "voucher_suggestion";
+    const status = asPreviewText(input.status, proposal ? "waiting_confirmation" : "queued");
+    const risk = original?.risk_level || asPreviewText(input.risk_level, "normal");
+    if (!["normal", "low", "medium", "high", "blocked"].includes(risk)) throw new Error("风险状态无效");
+    if (!updating && (status !== (proposal ? "waiting_confirmation" : "queued") || input.confidence != null || input.reviewer != null)) throw new Error("新任务不能伪造识别或复核结果");
+    if (updating) {
+      if (!input.expected_job) throw new Error("缺少AI任务原始快照");
+      if (original.generated_voucher_id || original.generated_voucher_number) throw new Error("任务已关联凭证，不能重置");
+      if (input.confidence != null && input.confidence !== original.confidence || input.risk_level != null && input.risk_level !== original.risk_level) throw new Error("不能改写原置信度或降低风险");
+      if (["high", "blocked"].includes(risk) && status !== "failed") throw new Error("高风险任务不能确认");
+      if (proposal ? original.status !== "waiting_confirmation" || status !== "confirmed" : !["queued", "pending_review", "review", "waiting_confirmation"].includes(original.status) || !["completed", "failed"].includes(status)) throw new Error("AI任务状态流转无效");
+      if (jobType !== "tax_profile_collection" && !proposal) throw new Error("浏览器预览没有可供复核的原生识别结果");
+    }
+    const record = updating ? { ...original, status, result_summary: input.result_summary === undefined ? original.result_summary : asPreviewText(input.result_summary) || null, reviewer: "本地预览用户", updated_at: now } : { ...original, id: original?.id || browserAgencyId("automation-job"), company_id: companyId, company_name: original?.company_name || browserAgencyCompanyName(companyId, null), period, job_type: jobType, source_module: original?.source_module || asPreviewText(input.source_module).trim(), source_id: original?.source_id || asPreviewText(input.source_id) || null, source_file: original?.source_file || asPreviewText(input.source_file) || null, suggestion_no: original?.suggestion_no || asPreviewText(input.suggestion_no) || null, debit_subject: original?.debit_subject || asPreviewText(input.debit_subject) || null, credit_subject: original?.credit_subject || asPreviewText(input.credit_subject) || null, suggestion_amount: original?.suggestion_amount ?? (input.suggestion_amount == null ? null : exactAiAmount(input.suggestion_amount)), generated_voucher_id: original?.generated_voucher_id || null, generated_voucher_number: original?.generated_voucher_number || null, status, confidence: original?.confidence ?? null, result_summary: asPreviewText(input.result_summary, original?.result_summary || "") || null, risk_level: risk, reviewer: updating ? "本地预览用户" : null, created_by: original?.created_by || "本地预览用户", created_at: original?.created_at || now, updated_at: now };
+    if (!companyId || !record.job_type || !record.source_module) throw new Error("AI任务账套、类型和来源不能为空");
+    if (proposal) {
+      exactAiAmount(record.suggestion_amount);
+      const subjects = selectableAccountSubjects(browserPreviewAccountCodes(companyId), companyId);
+      if (record.debit_subject === record.credit_subject || ![record.debit_subject, record.credit_subject].every(code => subjects.some(row => row.code === code))) throw new Error("建议须选择当前启用的真实末级科目编码");
+    }
+    return saveAiPreviewRecord(browserStorage(), "automationJobs", record, updating ? input.expected_job : null) as T;
   }
 
   if (cmd === "get_agency_health_checks") {

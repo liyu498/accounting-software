@@ -84,6 +84,7 @@ fn voucher_entry(code: &str, name: String, direction: &str) -> CreateVoucherEntr
         unit: None,
         currency_id: None,
         exchange_rate: None,
+        original_amount: None,
         auxiliary_items: None,
     }
 }
@@ -415,7 +416,9 @@ async fn four_accounting_systems_complete_the_release_acceptance_matrix() {
                 voucher_word_id: Some(voucher_word_id),
                 summary_template: Some("{账期} 损益结转".to_string()),
                 priority: Some(10),
+                is_enabled: Some(1),
             },
+            auth_token.clone(),
             state.clone(),
         )
         .await
@@ -459,6 +462,7 @@ async fn four_accounting_systems_complete_the_release_acceptance_matrix() {
                 company_id: company.id.clone(),
                 period: "2026-01".to_string(),
                 account_name: "基本户".to_string(),
+                company_account_id: None,
                 serial_no: format!("BANK-{}-LOCKED", scenario.code),
                 transaction_date: "2026-01-20".to_string(),
                 counterparty: None,

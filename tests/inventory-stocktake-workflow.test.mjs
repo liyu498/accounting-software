@@ -11,7 +11,7 @@ test("inventory stocktakes snapshot book stock and create audited adjustments", 
   const commandModules = read("src-tauri/src/commands.rs");
   const registration = read("src-tauri/src/lib.rs");
 
-  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*15/);
+  assert.match(database, /LATEST_SCHEMA_VERSION:\s*i64\s*=\s*28/);
   assert.match(database, /name:\s*"audited_inventory_stocktakes"/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_stocktakes/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS inventory_stocktake_lines/);

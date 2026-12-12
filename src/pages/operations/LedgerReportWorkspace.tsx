@@ -1,717 +1,171 @@
-import {
-  ArrowRight,
-  BarChart3,
-  BookOpenCheck,
-  CircleAlert,
-  FileSpreadsheet,
-  Landmark,
-  RefreshCw,
-  type LucideIcon,
-} from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { BookOpenCheck, Filter, RefreshCw, Search } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AccountingReportExportActions } from '../../components/operations/AccountingReportExportActions'
+import { GeneralLedgerTable } from '../../components/operations/GeneralLedgerTable'
+import { AccountSummaryTable, MultiColumnTable, TrialBalanceTable } from '../../components/operations/LedgerAnalysisTables'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { VoucherAccountCombobox } from '../../components/operations/VoucherAccountCombobox'
 import { accountingStandardLabels } from '../../lib/constants'
+import type { AccountingHeaderGroup } from '../../lib/accountingReportExport'
+import {
+  accountSummaryRows, aggregateGeneralLedgers, aggregateLedgerBalances, balanceExportTable,
+  defaultLedgerFilters, filterLedgerBalances, generalLedgerExportRows, generalLedgerGroups,
+  generalLedgerHeaders, ledgerDetailTotals, ledgerPeriodRange, ledgerSum, multiColumnAnalysis,
+  type LedgerFilters,
+} from '../../lib/ledgerPresentation'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
-import { ledgerClosingDirection } from '../../lib/reportLogic'
 import { isTauri } from '../../lib/tauri'
 import { useCompanyStore } from '../../stores/companyStore'
-import {
-  usePeriodStore,
-  type GeneralLedgerItem,
-  type TrialBalanceResult,
-} from '../../stores/periodStore'
+import { usePeriodStore, type AccountingPeriod, type GeneralLedgerItem, type TrialBalanceResult } from '../../stores/periodStore'
 
-type LedgerView =
-  | 'overview'
-  | 'trialBalance'
-  | 'accountSummary'
-  | 'generalLedger'
-  | 'multiColumn'
-
-type ReportColumn = {
-  key: string
-  label: string
-  align?: 'left' | 'right' | 'center'
-}
-
-type ReportRow = {
-  id: string
-  primary: string
-  secondary: string
-  values: Record<string, string>
-  voucherId?: string
-}
-
-type ViewDefinition = {
-  title: string
-  description: string
-  source: string
-  columns: ReportColumn[]
-}
-
-const views: Record<LedgerView, ViewDefinition> = {
-  overview: {
-    title: '账簿总览',
-    description:
-      '集中复核科目余额、发生额与期末方向，作为总账、明细账和辅助账的共同取数入口。',
-    source: '科目余额试算数据',
-    columns: [
-      { key: 'code', label: '科目编码' },
-      { key: 'name', label: '科目名称' },
-      { key: 'opening', label: '期初余额', align: 'right' },
-      { key: 'debit', label: '本期借方', align: 'right' },
-      { key: 'credit', label: '本期贷方', align: 'right' },
-      { key: 'direction', label: '方向', align: 'center' },
-      { key: 'ending', label: '期末余额', align: 'right' },
-    ],
-  },
-  trialBalance: {
-    title: '科目余额表',
-    description:
-      '展示科目期初、本期发生与期末余额，并明确标示本期借贷试算是否平衡。',
-    source: '科目余额试算数据',
-    columns: [
-      { key: 'code', label: '科目编码' },
-      { key: 'name', label: '科目名称' },
-      { key: 'openingDebit', label: '期初借方', align: 'right' },
-      { key: 'openingCredit', label: '期初贷方', align: 'right' },
-      { key: 'periodDebit', label: '本期借方', align: 'right' },
-      { key: 'periodCredit', label: '本期贷方', align: 'right' },
-      { key: 'ending', label: '期末余额', align: 'right' },
-    ],
-  },
-  accountSummary: {
-    title: '科目汇总表',
-    description:
-      '按科目汇总已记账凭证的借贷发生额和凭证笔数，便于月末复核与装订。',
-    source: '总账凭证发生额',
-    columns: [
-      { key: 'code', label: '科目编码' },
-      { key: 'name', label: '科目名称' },
-      { key: 'voucherCount', label: '凭证笔数', align: 'right' },
-      { key: 'debit', label: '借方发生额', align: 'right' },
-      { key: 'credit', label: '贷方发生额', align: 'right' },
-      { key: 'direction', label: '期末方向', align: 'center' },
-    ],
-  },
-  generalLedger: {
-    title: '总账',
-    description: '按科目展示期初、本期发生和期末余额，可进入关联凭证继续核对。',
-    source: '总账科目汇总',
-    columns: [
-      { key: 'code', label: '科目编码' },
-      { key: 'name', label: '科目名称' },
-      { key: 'opening', label: '期初余额', align: 'right' },
-      { key: 'debit', label: '本期借方', align: 'right' },
-      { key: 'credit', label: '本期贷方', align: 'right' },
-      { key: 'direction', label: '方向', align: 'center' },
-      { key: 'ending', label: '期末余额', align: 'right' },
-    ],
-  },
-  multiColumn: {
-    title: '多栏账',
-    description:
-      '按凭证摘要归集办公、差旅和薪酬等栏目；未匹配栏目会保留在待配置金额中。',
-    source: '总账凭证分录',
-    columns: [
-      { key: 'subject', label: '科目' },
-      { key: 'date', label: '日期' },
-      { key: 'voucher', label: '凭证字号' },
-      { key: 'summary', label: '摘要' },
-      { key: 'office', label: '办公费', align: 'right' },
-      { key: 'travel', label: '差旅费', align: 'right' },
-      { key: 'payroll', label: '工资薪酬', align: 'right' },
-      { key: 'pending', label: '待配置', align: 'right' },
-      { key: 'total', label: '合计', align: 'right' },
-    ],
-  },
-}
-
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat('zh-CN', {
-    style: 'currency',
-    currency: 'CNY',
-    minimumFractionDigits: 2,
-  }).format(value)
-}
-
-function balanceLabel(debit: number, credit: number) {
-  if (debit > 0) return `借 ${formatCurrency(debit)}`
-  if (credit > 0) return `贷 ${formatCurrency(credit)}`
-  return formatCurrency(0)
-}
-
-function columnBucket(accountName: string, summary: string) {
-  const text = `${accountName} ${summary}`
-  if (/办公|文具|打印|快递/.test(text)) return 'office'
-  if (/差旅|住宿|交通|出差/.test(text)) return 'travel'
-  if (/工资|薪酬|社保|公积金/.test(text)) return 'payroll'
-  return 'pending'
-}
-
-function trialRows(
-  view: 'overview' | 'trialBalance',
-  result: TrialBalanceResult | null,
-): ReportRow[] {
-  if (!result) return []
-  return result.items.map((item) => ({
-    id: `${view}-${item.account_code}`,
-    primary: `${item.account_code} ${item.account_name}`,
-    secondary: item.is_detail ? '明细科目' : '汇总科目',
-    values:
-      view === 'overview'
-        ? {
-            code: item.account_code,
-            name: item.account_name,
-            opening: balanceLabel(item.opening_debit, item.opening_credit),
-            debit: formatCurrency(item.period_debit),
-            credit: formatCurrency(item.period_credit),
-            direction:
-              item.closing_debit > 0
-                ? '借'
-                : item.closing_credit > 0
-                  ? '贷'
-                  : '-',
-            ending: balanceLabel(item.closing_debit, item.closing_credit),
-          }
-        : {
-            code: item.account_code,
-            name: item.account_name,
-            openingDebit: formatCurrency(item.opening_debit),
-            openingCredit: formatCurrency(item.opening_credit),
-            periodDebit: formatCurrency(item.period_debit),
-            periodCredit: formatCurrency(item.period_credit),
-            ending: balanceLabel(item.closing_debit, item.closing_credit),
-          },
-  }))
-}
-
-function generalRows(
-  view: 'accountSummary' | 'generalLedger',
-  items: GeneralLedgerItem[],
-): ReportRow[] {
-  return items.map((item) => ({
-    id: `${view}-${item.account_code}`,
-    primary: `${item.account_code} ${item.account_name}`,
-    secondary: `${item.entries.length} 笔凭证发生`,
-    voucherId: item.entries[0]?.voucher_id,
-    values:
-      view === 'accountSummary'
-        ? {
-            code: item.account_code,
-            name: item.account_name,
-            voucherCount: `${item.entries.length} 笔`,
-            debit: formatCurrency(item.period_debit),
-            credit: formatCurrency(item.period_credit),
-            direction: ledgerClosingDirection(item),
-          }
-        : {
-            code: item.account_code,
-            name: item.account_name,
-            opening: balanceLabel(item.opening_debit, item.opening_credit),
-            debit: formatCurrency(item.period_debit),
-            credit: formatCurrency(item.period_credit),
-            direction:
-              item.closing_debit > 0
-                ? '借'
-                : item.closing_credit > 0
-                  ? '贷'
-                  : '-',
-            ending: balanceLabel(item.closing_debit, item.closing_credit),
-          },
-  }))
-}
-
-function multiColumnRows(items: GeneralLedgerItem[]): ReportRow[] {
-  return items.flatMap((item) =>
-    item.entries.map((entry, index) => {
-      const sourceCode = entry.source_account_code || item.account_code
-      const sourceName = entry.source_account_name || item.account_name
-      const bucket = columnBucket(sourceName, entry.summary || '')
-      const values = { office: '-', travel: '-', payroll: '-', pending: '-' }
-      values[bucket] = formatCurrency(entry.amount)
-      return {
-        id: `multi-${sourceCode}-${entry.voucher_id}-${index}`,
-        primary: `${sourceCode} ${sourceName}`,
-        secondary: entry.summary || '未填写摘要',
-        voucherId: entry.voucher_id,
-        values: {
-          subject: `${sourceCode} ${sourceName}`,
-          date: entry.voucher_date || '-',
-          voucher: entry.voucher_number || '未记录',
-          summary: entry.summary || '未填写摘要',
-          ...values,
-          total: formatCurrency(entry.amount),
-        },
-      }
-    }),
-  )
-}
-
-function panelClassName() {
-  return 'border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111827]'
-}
+type LedgerView = 'overview' | 'trialBalance' | 'accountSummary' | 'generalLedger' | 'multiColumn'
+type LedgerQuery = { from: string; to: string; filters: LedgerFilters }
+type PeriodFrame = { period: AccountingPeriod; trial: TrialBalanceResult; general: GeneralLedgerItem[] }
+const pages = [
+  ['trialBalance', 'trial-balance', '科目余额表'], ['accountSummary', 'account-summary', '科目汇总表'],
+  ['generalLedger', 'general-ledger', '总账'], ['subsidiary', 'subsidiary-ledger', '明细账'],
+  ['auxiliaryLedger', 'auxiliary-ledger', '辅助核算账'], ['auxiliaryBalance', 'auxiliary-balance', '辅助余额表'],
+  ['multiColumn', 'multi-column-ledger', '多栏账'],
+] as const
+const periodName = (period?: Pick<AccountingPeriod, 'period_year' | 'period_month'>) => period ? `${period.period_year}-${String(period.period_month).padStart(2, '0')}` : ''
+const inputClass = 'h-8 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100'
+const buttonClass = 'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]'
 
 function LedgerReportWorkspace({ view }: { view: LedgerView }) {
-  const navigate = useNavigate()
-  const selectedCompanyId = useCompanyStore((state) => state.selectedCompanyId)
-  const selectedCompany = useCompanyStore((state) =>
-    state.companies.find((company) => company.id === state.selectedCompanyId),
-  )
-  const periods = usePeriodStore((state) => state.periods)
-  const currentPeriodId = usePeriodStore((state) => state.currentPeriodId)
-  const fetchTrialBalance = usePeriodStore((state) => state.fetchTrialBalance)
-  const getGeneralLedger = usePeriodStore((state) => state.getGeneralLedger)
-  const period = periods.find((item) => item.id === currentPeriodId)
-  const periodId = currentPeriodId
-  const definition = views[view]
-  const needsTrialBalance = view === 'overview' || view === 'trialBalance'
-  const needsGeneralLedger =
-    view === 'accountSummary' ||
-    view === 'generalLedger' ||
-    view === 'multiColumn'
-  const [trialBalance, setTrialBalance] = useState<TrialBalanceResult | null>(
-    null,
-  )
-  const [generalLedger, setGeneralLedger] = useState<GeneralLedgerItem[]>([])
-  const [keyword, setKeyword] = useState('')
-  const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
+  const [searchParams] = useSearchParams()
+  const companyId = useCompanyStore(state => state.selectedCompanyId)
+  const company = useCompanyStore(state => state.companies.find(item => item.id === state.selectedCompanyId))
+  const periods = usePeriodStore(state => state.periods)
+  const currentPeriodId = usePeriodStore(state => state.currentPeriodId)
+  const fetchTrialBalance = usePeriodStore(state => state.fetchTrialBalance)
+  const getGeneralLedger = usePeriodStore(state => state.getGeneralLedger)
+  const initialQuery = (): LedgerQuery => ({ from: currentPeriodId || '', to: currentPeriodId || '', filters: { ...defaultLedgerFilters, fromCode: searchParams.get('account') || '', toCode: searchParams.get('account') || '' } })
+  const [draft, setDraft] = useState(initialQuery)
+  const [query, setQuery] = useState(initialQuery)
+  const [frames, setFrames] = useState<PeriodFrame[]>([])
   const [loading, setLoading] = useState(true)
   const [notice, setNotice] = useState<string | null>(null)
+  const [queryOpen, setQueryOpen] = useState(false)
+  const [keyword, setKeyword] = useState('')
+  const [showCumulative, setShowCumulative] = useState(true)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [rootCode, setRootCode] = useState('')
+  const [direction, setDirection] = useState<'debit' | 'credit'>('debit')
+  const [multiColumns, setMultiColumns] = useState<Record<string, string[]>>({})
+  const requestVersion = useRef(0)
+  const isBalance = view === 'overview' || view === 'trialBalance'
+  const title = pages.find(item => item[0] === view)?.[2] || '账簿总览'
+  const companyPeriods = useMemo(() => periods.filter(period => period.company_id === companyId).sort((a, b) => a.period_year - b.period_year || a.period_month - b.period_month), [companyId, periods])
 
   const refresh = useCallback(async () => {
-    if (!selectedCompanyId || !periodId) {
-      setTrialBalance(null)
-      setGeneralLedger([])
-      setLoading(false)
-      return
-    }
-    setLoading(true)
+    const request = ++requestVersion.current
+    setLoading(true); setNotice(null); setFrames([])
     try {
-      if (!isTauri) {
-        setTrialBalance(null)
-        setGeneralLedger([])
-        setNotice(
-          '浏览器预览不生成伪造账簿数据。选择实际账套和账期后在桌面应用中读取账簿。',
-        )
-        return
+      if (!companyId || !query.from || !query.to) return
+      const scope = ledgerPeriodRange(periods, companyId, query.from, query.to)
+      filterLedgerBalances([], query.filters)
+      if (!isTauri) throw new Error('浏览器预览不生成伪造账簿数据。请在桌面应用中读取实际账套。')
+      const loadPeriod = async (periodId: string) => {
+        const [trial, general] = await Promise.all([fetchTrialBalance(periodId), isBalance ? Promise.resolve([] as GeneralLedgerItem[]) : getGeneralLedger(periodId)])
+        return { period: scope.find(period => period.id === periodId)!, trial, general }
       }
-      const [nextTrialBalance, nextGeneralLedger] = await Promise.all([
-        needsTrialBalance ? fetchTrialBalance(periodId) : Promise.resolve(null),
-        needsGeneralLedger
-          ? getGeneralLedger(periodId)
-          : Promise.resolve([] as GeneralLedgerItem[]),
-      ])
-      setTrialBalance(nextTrialBalance)
-      setGeneralLedger(nextGeneralLedger)
-      setNotice(null)
+      const next: PeriodFrame[] = []
+      // Bound concurrent native queries when reviewing long historical ranges.
+      for (let index = 0; index < scope.length; index += 4) {
+        next.push(...await Promise.all(scope.slice(index, index + 4).map(period => loadPeriod(period.id))))
+        if (request !== requestVersion.current) return
+      }
+      setFrames(next)
     } catch (error) {
-      setNotice(`读取账簿失败：${String(error)}`)
+      if (request === requestVersion.current) setNotice(`读取账簿失败：${String(error)}`)
     } finally {
-      setLoading(false)
+      if (request === requestVersion.current) setLoading(false)
     }
-  }, [
-    fetchTrialBalance,
-    getGeneralLedger,
-    needsGeneralLedger,
-    needsTrialBalance,
-    periodId,
-    selectedCompanyId,
-  ])
+  }, [companyId, fetchTrialBalance, getGeneralLedger, isBalance, periods, query])
+  useEffect(() => { void refresh(); return () => { requestVersion.current += 1 } }, [refresh])
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const balances = useMemo(() => frames.length ? aggregateLedgerBalances(frames.map(frame => frame.trial)) : null, [frames])
+  const filteredBalances = useMemo(() => filterLedgerBalances(balances?.items || [], { ...query.filters, keyword: isBalance ? keyword : '' }), [balances, isBalance, keyword, query.filters])
+  const eligibleCodes = useMemo(() => new Set(filteredBalances.map(item => item.account_code)), [filteredBalances])
+  const general = useMemo(() => aggregateGeneralLedgers(frames.map(frame => frame.general)).filter(item => eligibleCodes.has(item.account_code)), [eligibleCodes, frames])
+  const matches = (item: GeneralLedgerItem) => `${item.account_code} ${item.account_name} ${item.entries.map(entry => `${entry.voucher_number} ${entry.summary}`).join(' ')}`.toLocaleLowerCase().includes(keyword.trim().toLocaleLowerCase())
+  const summary = accountSummaryRows(general.filter(matches))
+  const summaryTotals: [number, number] = [ledgerSum(summary.map(row => Number(row.values[2]))), ledgerSum(summary.map(row => Number(row.values[3])))]
+  const groups = useMemo(() => frames.flatMap(frame => generalLedgerGroups(frame.general.filter(item => eligibleCodes.has(item.account_code) && matches(item)), frame.trial, periodName(frame.period))), [eligibleCodes, frames, keyword])
+  const accountOptions = isBalance
+    ? (balances?.items || []).map(item => ({ code: item.account_code, name: item.account_name }))
+    : aggregateGeneralLedgers(frames.map(frame => frame.general)).map(item => ({ code: item.account_code, name: item.account_name }))
+  const root = general.find(item => item.account_code === rootCode)
+  useEffect(() => { if (!general.some(item => item.account_code === rootCode)) setRootCode(general[0]?.account_code || '') }, [general, rootCode])
+  const availableColumns = multiColumnAnalysis(root, direction, []).subjects
+  const selectedColumns = multiColumns[rootCode] || availableColumns.slice(0, 3).map(item => item.code)
+  const analysis = multiColumnAnalysis(root ? { ...root, entries: root.entries.filter(entry => `${entry.voucher_number} ${entry.summary} ${entry.source_account_code} ${entry.source_account_name}`.toLocaleLowerCase().includes(keyword.trim().toLocaleLowerCase())) } : undefined, direction, selectedColumns)
+  const rowCount = isBalance ? filteredBalances.length : view === 'generalLedger' ? groups.length : view === 'multiColumn' ? analysis.rows.length : summary.length
+  const pagination = paginateOperationalRows(Array.from({ length: rowCount }, (_, index) => index), page, pageSize)
+  const paged = <T,>(items: T[]) => items.slice((pagination.page - 1) * pagination.pageSize, pagination.page * pagination.pageSize)
+  const rangeLabel = frames.length ? [periodName(frames[0].period), ...(frames.length > 1 ? [periodName(frames[frames.length - 1].period)] : [])].join(' 至 ') : '未取数'
+  const exportTable = useMemo<{ headers: string[]; rows: Array<Array<string | number>>; headerGroups?: AccountingHeaderGroup[] }>(() => {
+    if (isBalance) return balanceExportTable(filteredBalances, showCumulative)
+    if (view === 'generalLedger') return { headers: generalLedgerHeaders, rows: generalLedgerExportRows(groups) }
+    if (view === 'multiColumn') return { headers: ['日期', '凭证字号', '摘要', ...analysis.columns.map(item => `${item.code === '__other' ? '' : `${item.code} `}${item.name}`), '借方合计', '贷方合计'], rows: [...analysis.rows.map(row => [row.date, row.voucher, row.summary, ...row.amounts, row.debit, row.credit]), ['', '', '合计', ...analysis.totals]] }
+    return { headers: ['科目编码', '科目名称', '借方金额', '贷方金额'], rows: [...summary.map(row => row.values), ['', '合计', ...summaryTotals]] }
+  }, [analysis, filteredBalances, groups, isBalance, showCumulative, summary, summaryTotals, view])
+  const changeFilter = <K extends keyof LedgerFilters,>(key: K, value: LedgerFilters[K]) => setDraft(current => ({ ...current, filters: { ...current.filters, [key]: value } }))
 
-  const rows = useMemo(() => {
-    if (view === 'overview' || view === 'trialBalance')
-      return trialRows(view, trialBalance)
-    if (view === 'accountSummary' || view === 'generalLedger')
-      return generalRows(view, generalLedger)
-    return multiColumnRows(generalLedger)
-  }, [generalLedger, trialBalance, view])
-  const visibleRows = useMemo(() => {
-    const query = keyword.trim().toLowerCase()
-    if (!query) return rows
-    return rows.filter((row) =>
-      [row.primary, row.secondary, ...Object.values(row.values)]
-        .join(' ')
-        .toLowerCase()
-        .includes(query),
-    )
-  }, [keyword, rows])
-  const pagination = useMemo(
-    () => paginateOperationalRows(visibleRows, page, pageSize),
-    [page, pageSize, visibleRows],
-  )
-  const metrics = useMemo(() => {
-    if (needsTrialBalance) {
-      const debit = trialBalance?.total_period_debit || 0
-      const credit = trialBalance?.total_period_credit || 0
-      return [
-        {
-          label: '科目行数',
-          value: `${trialBalance?.items.length || 0} 行`,
-          tone: 'sky' as const,
-          icon: BookOpenCheck,
-        },
-        {
-          label: '本期借方',
-          value: formatCurrency(debit),
-          tone: 'emerald' as const,
-          icon: Landmark,
-        },
-        {
-          label: '本期贷方',
-          value: formatCurrency(credit),
-          tone: 'emerald' as const,
-          icon: Landmark,
-        },
-        {
-          label: '试算差异',
-          value: formatCurrency(Math.abs(debit - credit)),
-          tone: trialBalance?.is_balanced
-            ? ('slate' as const)
-            : ('rose' as const),
-          icon: CircleAlert,
-        },
-      ]
-    }
-    const debit = generalLedger.reduce(
-      (sum, item) => sum + item.period_debit,
-      0,
-    )
-    const credit = generalLedger.reduce(
-      (sum, item) => sum + item.period_credit,
-      0,
-    )
-    const entries = generalLedger.reduce(
-      (sum, item) => sum + item.entries.length,
-      0,
-    )
-    return [
-      {
-        label: view === 'multiColumn' ? '栏目明细' : '总账科目',
-        value:
-          view === 'multiColumn'
-            ? `${rows.length} 笔`
-            : `${generalLedger.length} 个`,
-        tone: 'sky' as const,
-        icon: FileSpreadsheet,
-      },
-      {
-        label: '凭证发生',
-        value: `${entries} 笔`,
-        tone: 'emerald' as const,
-        icon: BookOpenCheck,
-      },
-      {
-        label: '本期借方',
-        value: formatCurrency(debit),
-        tone: 'amber' as const,
-        icon: Landmark,
-      },
-      {
-        label: '本期贷方',
-        value: formatCurrency(credit),
-        tone: 'slate' as const,
-        icon: BarChart3,
-      },
-    ]
-  }, [generalLedger, needsTrialBalance, rows.length, trialBalance, view])
-
-  return (
-    <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#0d0d0d] dark:text-slate-100">
-      <section className={panelClassName()} data-operational-export-root>
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <BookOpenCheck className="h-4 w-4 text-[#1f65a7] dark:text-sky-400" />
-              <h1 className="text-base font-semibold">{definition.title}</h1>
-            </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {definition.description}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <AccountingReportExportActions
-              title={definition.title}
-              companyName={selectedCompany?.name}
-              periodLabel={
-                period
-                  ? `${period.period_year}-${String(period.period_month).padStart(2, '0')}`
-                  : undefined
-              }
-              accountingStandard={accountingStandardLabels[selectedCompany?.accounting_system || '']}
-              reportKind="ledger"
-              exportHeaders={definition.columns.map((column) => column.label)}
-              exportRows={visibleRows.map((row) =>
-                definition.columns.map((column) => row.values[column.key] || '-'),
-              )}
-              onNotice={setNotice}
-            />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              disabled={loading}
-              className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
-              />
-              重新取数
-            </button>
-          </div>
-        </header>
-        <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
-          账簿页仅查询当前账套与账期；取数、导出和凭证穿透均不修改原始凭证或账期状态。
+  return <main className="min-w-0 text-slate-900 dark:text-slate-100">
+    <section className="min-w-0 rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]" data-operational-export-root>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
+        <h1 className="flex items-center gap-2 text-base font-semibold"><BookOpenCheck className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />{title}</h1>
+        <div className="flex flex-wrap gap-2">
+          <AccountingReportExportActions sourceResource="ledger" title={title} companyName={company?.name} periodLabel={rangeLabel} accountingStandard={accountingStandardLabels[company?.accounting_system || '']} reportKind="ledger" exportHeaders={exportTable.headers} exportRows={exportTable.rows} headerGroups={exportTable.headerGroups} disabled={loading || frames.length === 0} onNotice={setNotice} />
+          <button type="button" onClick={() => void refresh()} disabled={loading} className={buttonClass}><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />重新取数</button>
         </div>
-        {notice && (
-          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">
-            {notice}
-          </div>
-        )}
-        <div className="flex flex-col gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              取数范围
-            </p>
-            <p className="mt-1 text-sm font-medium">
-              {selectedCompany?.name || '未选择账套'} ·{' '}
-              {period
-                ? `${period.period_year}-${String(period.period_month).padStart(2, '0')}`
-                : '未选择账期'}
-            </p>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            数据来源：{definition.source}
-          </p>
-        </div>
-        <div className="grid divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
-          {metrics.map((metric) => (
-            <Metric key={metric.label} {...metric} />
-          ))}
-        </div>
-        <div className="flex flex-col gap-3 border-b border-slate-200 p-3 dark:border-slate-800 lg:flex-row lg:items-center lg:justify-between">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {visibleRows.length} 条取数结果
-          </p>
-          <label className="flex h-8 w-full items-center gap-2 border border-slate-300 px-2 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400 lg:w-80">
-            <BarChart3 className="h-3.5 w-3.5 shrink-0" />
-            <input
-              value={keyword}
-              onChange={(event) => {
-                setKeyword(event.target.value)
-                setPage(1)
-              }}
-              placeholder="搜索科目、凭证字号或摘要"
-              className="min-w-0 flex-1 bg-transparent text-slate-900 outline-none placeholder:text-slate-400 dark:text-slate-100"
-            />
-          </label>
-        </div>
-        {!selectedCompanyId || !periodId ? (
-          <EmptyState message="请选择账套和账期后读取账簿。" />
-        ) : loading ? (
-          <EmptyState message="正在读取当前账期账簿..." />
-        ) : (
-          <section>
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800">
-              <h2 className="text-sm font-semibold">{definition.title}清单</h2>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                仅展示当前范围
-              </span>
-            </div>
-            <div className="hidden lg:block">
-              <table className="w-full table-fixed text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500 dark:bg-[#0d1423] dark:text-slate-400">
-                  <tr>
-                    {definition.columns.map((column) => (
-                      <th
-                        key={column.key}
-                        className={`px-3 py-3 font-medium ${column.align === 'right' ? 'text-right' : column.align === 'center' ? 'text-center' : ''}`}
-                      >
-                        {column.label}
-                      </th>
-                    ))}
-                    <th className="w-20 px-3 py-3 text-right font-medium">
-                      操作
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {pagination.rows.map((row) => (
-                    <tr
-                      key={row.id}
-                      className="align-top hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
-                      {definition.columns.map((column) => (
-                        <td
-                          key={column.key}
-                          className={`truncate px-3 py-3 ${column.align === 'right' ? 'text-right tabular-nums' : column.align === 'center' ? 'text-center' : ''}`}
-                          title={row.values[column.key]}
-                        >
-                          {row.values[column.key] || '-'}
-                        </td>
-                      ))}
-                      <td className="px-3 py-3 text-right">
-                        {row.voucherId ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigate(`/vouchers/detail/${row.voucherId}`)
-                            }
-                            className="inline-flex items-center gap-1 text-[#1f65a7] hover:underline dark:text-sky-400"
-                          >
-                            凭证
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
-                        ) : (
-                          <span className="text-slate-400 dark:text-slate-500">
-                            -
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {visibleRows.length === 0 && (
-                <EmptyState message="当前范围没有可展示的账簿记录。" />
-              )}
-            </div>
-            <div className="space-y-2 p-3 lg:hidden">
-              {pagination.rows.map((row) => (
-                <article
-                  key={row.id}
-                  className="border border-slate-200 p-3 dark:border-slate-800"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p
-                        className="truncate text-sm font-semibold"
-                        title={row.primary}
-                      >
-                        {row.primary}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        {row.secondary}
-                      </p>
-                    </div>
-                    {row.voucherId && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigate(`/vouchers/detail/${row.voucherId}`)
-                        }
-                        className="shrink-0 text-xs text-[#1f65a7] dark:text-sky-400"
-                      >
-                        凭证
-                      </button>
-                    )}
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-3">
-                    {definition.columns.map((column) => (
-                      <Info
-                        key={column.key}
-                        label={column.label}
-                        value={row.values[column.key] || '-'}
-                      />
-                    ))}
-                  </div>
-                </article>
-              ))}
-              {visibleRows.length === 0 && (
-                <EmptyState message="当前范围没有可展示的账簿记录。" />
-              )}
-            </div>
-            <OperationalPagination
-              page={pagination}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size)
-                setPage(1)
-              }}
-            />
-          </section>
-        )}
-        <footer className="border-t border-slate-200 px-4 py-3 text-xs leading-5 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          <div className="flex items-start gap-2">
-            <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <p>
-              账簿结果用于核对与复核。发现试算不平、科目映射或栏目归集异常时，应回到凭证、科目或报表公式模块处理并保留修订记录。
-            </p>
-          </div>
-        </footer>
-      </section>
-    </main>
-  )
-}
-
-function Metric({
-  icon: Icon,
-  label,
-  value,
-  tone,
-}: {
-  icon: LucideIcon
-  label: string
-  value: string
-  tone: 'sky' | 'emerald' | 'amber' | 'rose' | 'slate'
-}) {
-  const color = {
-    sky: 'text-sky-700 dark:text-sky-300',
-    emerald: 'text-emerald-700 dark:text-emerald-300',
-    amber: 'text-amber-600 dark:text-amber-400',
-    rose: 'text-rose-600 dark:text-rose-400',
-    slate: 'text-slate-700 dark:text-slate-200',
-  }[tone]
-  return (
-    <div className="px-4 py-3">
-      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-        <span>{label}</span>
-        <Icon className="h-4 w-4" />
+      </header>
+      <nav aria-label="账簿" className="flex flex-wrap border-b border-slate-200 px-3 text-xs dark:border-[#26303d]">{pages.map(([key, path, label]) => <Link key={key} to={`/reports/${path}`} aria-current={view === key ? 'page' : undefined} className={`border-b-2 px-3 py-2.5 transition-colors ${view === key ? 'border-[#145369] font-medium text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'}`}>{label}</Link>)}</nav>
+      <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]">
+        <button type="button" aria-expanded={queryOpen} aria-controls="ledger-query" onClick={() => setQueryOpen(open => !open)} className={buttonClass}><Filter className="h-3.5 w-3.5" />{queryOpen ? '隐藏查询条件' : '显示查询条件'}</button>
+        <span>{rangeLabel}</span>
+        {isBalance && <label className="flex items-center gap-1.5"><input type="checkbox" checked={showCumulative} onChange={event => setShowCumulative(event.target.checked)} />显示本年累计</label>}
+        <label className="ml-auto flex h-8 w-64 max-w-full items-center gap-2 rounded-md border border-slate-300 bg-white px-2.5 dark:border-[#344254] dark:bg-[#0e131a]"><Search className="h-3.5 w-3.5 shrink-0 text-slate-400" /><input aria-label="搜索账簿科目或摘要" type="search" value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1) }} placeholder={isBalance ? '科目编码 / 名称' : '科目 / 凭证 / 摘要'} className="min-w-0 flex-1 bg-transparent outline-none" /></label>
       </div>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${color}`}>
-        {value}
-      </p>
-    </div>
-  )
+      {queryOpen && <form id="ledger-query" aria-label="账簿查询条件" onSubmit={event => {
+        event.preventDefault()
+        try { ledgerPeriodRange(periods, companyId, draft.from, draft.to); filterLedgerBalances([], draft.filters); setLoading(true); setQuery({ ...draft, filters: { ...draft.filters } }); setPage(1) }
+        catch (error) { setNotice(String(error)) }
+      }} className="border-b border-slate-200 bg-slate-50/70 p-4 dark:border-[#26303d] dark:bg-[#19212b]">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
+          {(['from', 'to'] as const).map(key => <label key={key} className="min-w-0 text-xs"><span>{key === 'from' ? '起始账期' : '截止账期'}</span><select aria-label={key === 'from' ? '起始账期' : '截止账期'} value={draft[key]} onChange={event => setDraft(current => ({ ...current, [key]: event.target.value }))} className={`${inputClass} mt-1`}><option value="">请选择</option>{companyPeriods.map(period => <option key={period.id} value={period.id}>{periodName(period)}</option>)}</select></label>)}
+          {(['fromCode', 'toCode'] as const).map(key => <label key={key} className="min-w-0 text-xs"><span>{key === 'fromCode' ? '起始科目' : '截止科目'}</span><VoucherAccountCombobox value={draft.filters[key]} options={accountOptions} label={key === 'fromCode' ? '起始科目' : '截止科目'} compact onChange={value => changeFilter(key, value)} /></label>)}
+          {isBalance && (['minLevel', 'maxLevel'] as const).map(key => <label key={key} className="min-w-0 text-xs"><span>{key === 'minLevel' ? '起始级次' : '截止级次'}</span><select value={draft.filters[key]} onChange={event => changeFilter(key, Number(event.target.value))} className={`${inputClass} mt-1`}>{[...Array.from({ length: 10 }, (_, i) => i + 1), 99].map(level => <option key={level} value={level}>{level === 99 ? '不限' : level}</option>)}</select></label>)}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+          {([['hideZero', '余额为0不显示'], ['hideInactive', '无发生额不显示'], ['detailOnly', '仅末级科目']] as const).filter(([key]) => isBalance || key !== 'detailOnly').map(([key, label]) => <label key={key} className="flex items-center gap-1.5"><input type="checkbox" checked={draft.filters[key]} onChange={event => changeFilter(key, event.target.checked)} />{label}</label>)}
+          <button type="submit" className="ml-auto inline-flex h-8 items-center justify-center rounded-md bg-[#145369] px-3.5 text-xs font-medium text-white hover:bg-[#0f4052]">查询</button>
+          <button type="button" onClick={() => { const next = initialQuery(); setDraft(next); setQuery(next); setPage(1); setKeyword('') }} className={buttonClass}>重置</button>
+        </div>
+      </form>}
+      <details className="border-b border-slate-200 px-4 py-2 text-xs text-slate-500 dark:border-[#26303d] dark:text-slate-400"><summary className="cursor-pointer">规则与日志</summary><div className="space-y-1 py-2 leading-5"><p>账簿页仅查询当前账套与账期；取数和筛选不会修改凭证或账期状态。</p><p>区间发生额按月累计，期初取首月、期末及本年累计取末月。合计仅汇总末级科目，不重复累加父级。</p><p>多栏账按实际来源科目分析，未选列的来源并入其他科目。借方分析与贷方分析分别保留原方向和红字金额。</p></div></details>
+      {notice && <p role="status" className="border-b border-amber-200 px-4 py-2 text-xs text-amber-800 dark:border-[#26303d] dark:text-amber-300">{notice}</p>}
+      {view === 'multiColumn' && <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-3 text-xs dark:border-[#26303d]">
+        <label className="w-72 max-w-full"><span>分析科目</span><VoucherAccountCombobox value={rootCode} options={general.map(item => ({ code: item.account_code, name: item.account_name }))} label="多栏账分析科目" compact onChange={code => { setRootCode(code); setPage(1) }} /></label>
+        <div role="group" aria-label="分析方向" className="flex rounded-md border border-slate-300 p-0.5 dark:border-[#2d3a4b]">{(['debit', 'credit'] as const).map(value => <button key={value} type="button" aria-pressed={direction === value} onClick={() => setDirection(value)} className={`h-7 rounded px-3 ${direction === value ? 'bg-[#145369] text-white' : ''}`}>{value === 'debit' ? '借方分析' : '贷方分析'}</button>)}</div>
+        <details className="max-w-full"><summary className="cursor-pointer">分析列 {selectedColumns.length}</summary><div className="mt-2 flex max-h-48 flex-wrap gap-3 overflow-y-auto">{availableColumns.map(item => <label key={item.code} className="flex items-start gap-1.5"><input type="checkbox" checked={selectedColumns.includes(item.code)} disabled={!selectedColumns.includes(item.code) && selectedColumns.length >= 4} onChange={event => { setMultiColumns(current => ({ ...current, [rootCode]: event.target.checked ? [...selectedColumns, item.code] : selectedColumns.filter(code => code !== item.code) })); setPage(1) }} />{item.code} {item.name}</label>)}</div></details>
+      </div>}
+      {loading ? <p role="status" className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">正在读取账簿...</p> : <section className="min-w-0 p-3">
+        <h2 className="mb-1 text-center text-lg font-semibold">{title}{view === 'multiColumn' && root ? ` · ${root.account_name}` : ''}</h2>
+        <div className="mb-3 flex flex-wrap justify-between gap-2 text-xs"><span className="break-words">{company?.name || '未选择账套'} · {rangeLabel}</span><span>单位：元</span></div>
+        {frames.length > 0 && (isBalance ? <TrialBalanceTable rows={paged(filteredBalances)} totals={filteredBalances.some(item => item.is_detail) ? ledgerDetailTotals(filteredBalances) : null} showCumulative={showCumulative} /> : view === 'generalLedger' ? <GeneralLedgerTable groups={paged(groups)} /> : view === 'multiColumn' ? <MultiColumnTable analysis={{ ...analysis, rows: paged(analysis.rows) }} /> : <AccountSummaryTable rows={paged(summary)} totals={summaryTotals} />)}
+        {!rowCount && <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">{frames.length ? '当前筛选范围没有账簿记录' : '请选择账套与有效账期后读取账簿'}</p>}
+        <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1) }} />
+      </section>}
+    </section>
+  </main>
 }
 
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-      <p className="mt-1 break-words text-xs leading-5 text-slate-800 dark:text-slate-100">
-        {value}
-      </p>
-    </div>
-  )
-}
-
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-      {message}
-    </div>
-  )
-}
-
-export function LedgerOverviewWorkspace() {
-  return <LedgerReportWorkspace view="overview" />
-}
-export function TrialBalanceWorkspace() {
-  return <LedgerReportWorkspace view="trialBalance" />
-}
-export function AccountSummaryWorkspace() {
-  return <LedgerReportWorkspace view="accountSummary" />
-}
-export function GeneralLedgerWorkspace() {
-  return <LedgerReportWorkspace view="generalLedger" />
-}
-export function MultiColumnLedgerWorkspace() {
-  return <LedgerReportWorkspace view="multiColumn" />
-}
+export function LedgerOverviewWorkspace() { return <LedgerReportWorkspace view="overview" /> }
+export function TrialBalanceWorkspace() { return <LedgerReportWorkspace view="trialBalance" /> }
+export function AccountSummaryWorkspace() { return <LedgerReportWorkspace view="accountSummary" /> }
+export function GeneralLedgerWorkspace() { return <LedgerReportWorkspace view="generalLedger" /> }
+export function MultiColumnLedgerWorkspace() { return <LedgerReportWorkspace view="multiColumn" /> }

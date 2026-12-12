@@ -32,11 +32,12 @@ const requiredOperationalExportSnippets = [
 ]
 
 const requiredTaxSnippets = [
-  ['tax print window feedback', '浏览器阻止了打印窗口，请允许本应用打开打印预览后重试。'],
-  ['tax PDF failure feedback', 'PDF 导出或下载中心登记失败：'],
-  ['tax PDF failure audit', "action: '导出申报包 PDF'"],
-  ['tax PDF failure result', "result: '失败'"],
-  ['tax PDF failure attachment', 'attachment: String(error)'],
+  ['tax export delegation', '<OperationalExportActions'],
+  ['complete filtered snapshots', 'const exportRows=filtered.map'],
+  ['tax structured export failure binding', 'onFailure={recordExportFailure}'],
+  ['tax export failure audit', 'automationApi.writeOperationAuditLog'],
+  ['tax export failure result', "result:'failed'"],
+  ['tax export failure detail', 'detail:String(error)'],
 ]
 
 const requiredAgencySnippets = [
@@ -106,7 +107,7 @@ if (errors.length > 0) {
 console.log('Export template verification passed:')
 console.log(JSON.stringify({
   routedOperationalWorkspaces: routedOperationalSources.map(([file]) => file),
-  fixedTemplates: ['operational-list', 'tax-package', 'agency-list'],
+  fixedTemplates: ['operational-list', 'tax-snapshot-register', 'agency-list'],
   xlsxFeatures: ['merged title/note rows', 'numeric accounting cells', 'zero-value preservation', 'header styling', 'table-only borders', 'print orientation', 'frozen headers', 'gridline control', 'Chinese font'],
   pdfFeatures: ['Chinese font readiness', 'A4 pagination', 'page numbers'],
 }, null, 2))

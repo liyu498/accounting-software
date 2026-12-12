@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const backupsSource = readFileSync(
-  new URL("../src-tauri/src/commands/backups.rs", import.meta.url),
+  new URL("../src-tauri/src/commands/backup_activation.rs", import.meta.url),
   "utf8",
 );
 

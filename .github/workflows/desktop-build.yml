@@ -33,6 +33,8 @@ jobs:
       - run: npm run verify:desktop
       - run: npm run verify:pdf-sanitization
       - run: npm run verify:source-reachability
+      - run: npm run verify:voucher-entry
+      - run: npm run verify:accounting-layouts
       - run: npm run verify:route-content
       - run: npm run verify:routes
       - run: npm run verify:accessibility

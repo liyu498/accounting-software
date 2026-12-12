@@ -6,7 +6,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 
 test('system report templates are immutable and can be cloned per company', () => {
   const database = read('src-tauri/src/db.rs')
-  const commands = read('src-tauri/src/commands/periods.rs')
+  const commands = read('src-tauri/src/commands/periods.rs') + read('src-tauri/src/commands/report_formula_settings.rs')
   const rustEntry = read('src-tauri/src/lib.rs')
   const store = read('src/stores/reportTemplateStore.ts')
   const workspace = read('src/pages/operations/ReportFormulaWorkspace.tsx')
