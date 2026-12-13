@@ -37,6 +37,8 @@ test('no legacy hex or neutral dark surface classes remain in src/pages or src/c
     'dark:bg-[#111827]',
     'dark:bg-neutral-900',
     'dark:border-neutral-800',
+    'dark:hover:bg-neutral-900/60',
+    'dark:divide-neutral-700',
     'bg-blue-600',
     'dark:bg-blue-600',
     'bg-sky-600',
@@ -60,28 +62,6 @@ test('no legacy hex or neutral dark surface classes remain in src/pages or src/c
   }
 
   assert.deepEqual(violations, [])
-})
-
-test('legacy hover and divider tokens cannot return to P2-B or grow outside its scope', () => {
-  const tokens = ['dark:hover:bg-neutral-900/60', 'dark:divide-neutral-700']
-  // Frozen, out-of-ticket debt. No exceptions apply to the five P2-B workspaces.
-  const existingDebt = {
-    'src/pages/operations/InitializationWorkspace.tsx': [0, 1],
-    'src/pages/operations/OperatingAnalysisWorkspace.tsx': [0, 2],
-    'src/components/operations/AccountingStatementTable.tsx': [1, 0],
-    'src/components/operations/AuxiliaryBalanceTable.tsx': [1, 1],
-    'src/components/operations/CounterpartyBalanceTable.tsx': [1, 1],
-    'src/components/operations/GeneralLedgerTable.tsx': [0, 1],
-    'src/components/operations/LedgerAnalysisTables.tsx': [3, 3],
-    'src/components/operations/LedgerEntryTable.tsx': [1, 1],
-  }
-  const actualDebt = {}
-  for (const file of [...walkTsxFiles('src/pages'), ...walkTsxFiles('src/components')]) {
-    const source = read(file)
-    const counts = tokens.map(token => source.split(token).length - 1)
-    if (counts.some(Boolean)) actualDebt[file.replaceAll('\\', '/')] = counts
-  }
-  assert.deepEqual(actualDebt, existingDebt)
 })
 
 test('sidebar core navigation stays concise and keeps extended business collapsible', () => {

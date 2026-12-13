@@ -19,7 +19,7 @@ export function GeneralLedgerTable({ groups }: { groups: GeneralLedgerGroup[] })
         <td className={border}>{line.summary}</td><td className={`${border} ${amountClass(line.debit)}`}>{number(line.debit)}</td><td className={`${border} ${amountClass(line.credit)}`}>{number(line.credit)}</td><td className={`${border} text-center`}>{line.direction}</td><td className={`${border} ${amountClass(line.balance)}`}>{number(line.balance)}</td>
       </tr>))}</tbody>
     </table>
-    <div className="divide-y divide-slate-200 lg:hidden dark:divide-neutral-700">{groups.map(group => <section key={`${group.period}-${group.code}`} className="min-w-0 py-3">
+    <div className="divide-y divide-slate-200 lg:hidden dark:divide-[#26303d]">{groups.map(group => <section key={`${group.period}-${group.code}`} className="min-w-0 py-3">
       <div className="flex items-start justify-between gap-2"><div className="min-w-0 break-words text-sm font-semibold">{accountLink(group, true)}</div><span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">{group.period}</span></div>
       {group.lines.map(line => <div key={line.summary} className="mt-3 text-xs"><div className="flex justify-between gap-2 font-medium"><span>{line.summary}</span><span>{line.direction} {number(line.balance)}</span></div>{line.debit !== null && <dl className="mt-1 grid grid-cols-2 gap-2"><div className="flex min-w-0 justify-between gap-2"><dt className="text-slate-500 dark:text-slate-400">借方</dt><dd className={amountClass(line.debit)}>{number(line.debit)}</dd></div><div className="flex min-w-0 justify-between gap-2"><dt className="text-slate-500 dark:text-slate-400">贷方</dt><dd className={amountClass(line.credit)}>{number(line.credit)}</dd></div></dl>}</div>)}
     </section>)}</div>

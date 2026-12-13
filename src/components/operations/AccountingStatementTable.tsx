@@ -40,7 +40,7 @@ export function AccountingStatementTable({ title, headers, rows, layout, headerG
         })}</tr>
         {groups.length > 0 && <tr>{indexes.filter(index => groupedIndexes.has(index)).map(index => <th key={index} scope="col" className="break-words border border-slate-200 px-2 py-2 text-center font-medium dark:border-[#2e3a4a]">{headers[index]}</th>)}</tr>}
       </thead>
-      <tbody>{filtered.map((row, rowIndex) => <tr key={rowIndex} className="hover:bg-slate-50 dark:hover:bg-neutral-900/60">
+      <tbody>{filtered.map((row, rowIndex) => <tr key={rowIndex} className="hover:bg-slate-50 dark:hover:bg-[#1d2633]">
         {indexes.map(index => {
           const value = row[index] ?? ''
           const name = index === 0 || (dual && index === 4)
