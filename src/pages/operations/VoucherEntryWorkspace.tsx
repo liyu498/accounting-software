@@ -383,7 +383,7 @@ function tagColorClassName(colorName: string, selected: boolean) {
     return "border-slate-300 bg-white text-slate-600 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-300";
   const classes: Record<string, string> = {
     蓝色:
-      "border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-600 dark:bg-sky-950/40 dark:text-sky-200",
+      "border-sky-400 bg-[#e9f3f6] text-sky-800 dark:border-sky-600 dark:bg-[#132b36]/40 dark:text-sky-200",
     绿色:
       "border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200",
     橙色:
@@ -1403,7 +1403,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
       (currencyItem) => currencyItem.is_base !== 1,
     );
     const inputClass =
-      "mt-1 h-8 w-full min-w-0 border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-[#2e3a4a] dark:bg-neutral-950 dark:text-slate-100 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500";
+      "mt-1 h-8 w-full min-w-0 border border-slate-300 bg-white px-2 text-xs text-slate-900 outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-[#2e3a4a] dark:bg-[#0e131a] dark:text-slate-100 dark:disabled:bg-[#18202a] dark:disabled:text-neutral-500";
 
     return (
       <div className="grid min-w-0 gap-3 bg-slate-50/80 p-3 sm:grid-cols-2 xl:grid-cols-6 dark:bg-[#18202a]">
@@ -1922,7 +1922,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         )}
 
         {mode === "create" && sourceInvoice && (
-          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-2">
               <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
               <span className="font-semibold">来源：{sourceInvoice.invoiceType === "output" ? "销项" : "进项"}发票 {sourceInvoice.invoiceNo}</span>
@@ -1934,7 +1934,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           </div>
         )}
         {mode === "create" && sourceAutomationJob && (
-          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-2">
               <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
               <span className="font-semibold">来源：AI 凭证建议 {sourceAutomationJob.suggestionNo || sourceAutomationJob.id}</span>
@@ -1944,7 +1944,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           </div>
         )}
         {mode === "create" && sourceBankTransaction && (
-          <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-2">
               <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
               <span className="font-semibold">来源：银行流水 {sourceBankTransaction.serialNo}</span>
@@ -1956,7 +1956,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         {mode === "create" && sourceBusinessRecord && (() => {
           const presentation = businessSourcePresentation(sourceBusinessRecord);
           return (
-            <div className="flex flex-col gap-2 border-b border-sky-200 bg-sky-50/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-center gap-2">
                 <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
                 <span className="font-semibold">来源：{presentation.title}</span>

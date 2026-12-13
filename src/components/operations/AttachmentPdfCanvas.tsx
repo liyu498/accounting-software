@@ -43,6 +43,6 @@ export default function AttachmentPdfCanvas({bytes}:{bytes:Uint8Array}){
       <button className={button} type="button" title="缩小原件" aria-label="缩小原件" disabled={!pdf||zoom<=1||loading} onClick={()=>setZoom(z=>Math.max(1,z-.25))}><ZoomOut className="h-4 w-4"/></button><span>{Math.round(zoom*100)}%</span><button className={button} type="button" title="放大原件" aria-label="放大原件" disabled={!pdf||zoom>=2||loading} onClick={()=>setZoom(z=>Math.min(2,z+.25))}><ZoomIn className="h-4 w-4"/></button><button className={button} type="button" title="适合宽度" aria-label="原件适合宽度" disabled={!pdf||loading} onClick={()=>setZoom(1)}><RotateCcw className="h-4 w-4"/></button>
     </div>
     {loading&&<p role="status" className="py-4 text-xs">正在渲染原件…</p>}{error&&<p role="alert" className="py-4 text-xs text-red-700 [overflow-wrap:anywhere] dark:text-red-300">{error}</p>}
-    <div ref={frame} tabIndex={0} role="region" aria-label="PDF原件滚动区域" className="max-h-[65dvh] min-w-0 overflow-auto bg-neutral-200 dark:bg-neutral-950"><div ref={host} className="min-w-0"/></div>
+    <div ref={frame} tabIndex={0} role="region" aria-label="PDF原件滚动区域" className="max-h-[65dvh] min-w-0 overflow-auto bg-neutral-200 dark:bg-[#18202a]"><div ref={host} className="min-w-0"/></div>
   </div>
 }

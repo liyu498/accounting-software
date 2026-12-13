@@ -1,6 +1,6 @@
 import { Search } from 'lucide-react'
 import { useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, NavLink } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import type { Employee } from '../../lib/api'
 import { DocumentDialog } from './DocumentDialog'
 
@@ -16,7 +16,6 @@ export function PersonnelHeader({ title, context, actions }: { title: string; co
       <div className="min-w-0"><h1 className="text-base font-semibold">{title}</h1>{context && <p className="mt-1 break-words text-xs text-slate-600 dark:text-slate-400">{context}</p>}</div>
       <div className="flex min-w-0 flex-wrap justify-end gap-2">{actions}</div>
     </header>
-    <nav aria-label="人事业务" className="flex flex-wrap gap-x-4 border-b border-slate-200 px-3 text-xs dark:border-[#26303d]">{[['/employees', '人员登记'], ['/payroll', '薪酬表'], ['/social-security', '社保公积金'], ['/special-deductions', '专项附加扣除']].map(([path, label]) => <NavLink key={path} to={path} className={({ isActive }) => 'border-b-2 py-2.5 ' + (isActive ? 'border-[#145369] font-medium text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-600 dark:text-slate-400')}>{label}</NavLink>)}</nav>
   </>
 }
 export function PersonnelSummary({ items, ready }: { items: Array<[string, string | number]>; ready: boolean }) {

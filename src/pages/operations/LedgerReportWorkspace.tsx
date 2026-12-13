@@ -1,6 +1,6 @@
 import { BookOpenCheck, Filter, RefreshCw, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { AccountingReportExportActions } from '../../components/operations/AccountingReportExportActions'
 import { GeneralLedgerTable } from '../../components/operations/GeneralLedgerTable'
 import { AccountSummaryTable, MultiColumnTable, TrialBalanceTable } from '../../components/operations/LedgerAnalysisTables'
@@ -123,7 +123,6 @@ function LedgerReportWorkspace({ view }: { view: LedgerView }) {
           <button type="button" onClick={() => void refresh()} disabled={loading} className={buttonClass}><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />重新取数</button>
         </div>
       </header>
-      <nav aria-label="账簿" className="flex flex-wrap border-b border-slate-200 px-3 text-xs dark:border-[#26303d]">{pages.map(([key, path, label]) => <Link key={key} to={`/reports/${path}`} aria-current={view === key ? 'page' : undefined} className={`border-b-2 px-3 py-2.5 transition-colors ${view === key ? 'border-[#145369] font-medium text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'}`}>{label}</Link>)}</nav>
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]">
         <button type="button" aria-expanded={queryOpen} aria-controls="ledger-query" onClick={() => setQueryOpen(open => !open)} className={buttonClass}><Filter className="h-3.5 w-3.5" />{queryOpen ? '隐藏查询条件' : '显示查询条件'}</button>
         <span>{rangeLabel}</span>

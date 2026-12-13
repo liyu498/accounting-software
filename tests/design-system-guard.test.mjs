@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -36,6 +37,16 @@ test('no legacy hex or neutral dark surface classes remain in src/pages or src/c
     'dark:bg-[#111827]',
     'dark:bg-neutral-900',
     'dark:border-neutral-800',
+    'bg-blue-600',
+    'dark:bg-blue-600',
+    'bg-sky-600',
+    '#19568e',
+    'dark:bg-neutral-950',
+    'dark:border-neutral-600',
+    'border-blue-600',
+    'text-blue-700',
+    'text-blue-800',
+    'dark:text-blue-300',
   ]
 
   const violations = []
@@ -78,6 +89,7 @@ test('Welcome page preserves unified DesktopShell and excludes unsupported fake 
 })
 
 test('theme-switching tab and export buttons avoid transition-colors contrast lag', () => {
+  assert.equal(read('src/components/ui/Button.tsx').includes('transition-colors'), false, 'Shared buttons must switch theme colors immediately')
   const exportActions = read('src/components/operations/OperationalExportActions.tsx')
   const buttonClassMatch = exportActions.match(/const buttonClass\s*=\s*(['"`])([\s\S]*?)\1/)
   assert.ok(buttonClassMatch, 'OperationalExportActions.tsx must define buttonClass')
@@ -105,6 +117,52 @@ test('theme-switching tab and export buttons avoid transition-colors contrast la
 test('account menu remains named when its username is hidden on narrow screens', () => {
   const desktopShell = read('src/components/layout/DesktopShell.tsx')
   assert.match(desktopShell, /<button\b[^>]*aria-label=\{`\$\{user\?\.username \|\| 'admin'\} 账户菜单`\}[^>]*aria-expanded=\{showUserMenu\}/)
+})
+
+test('deduplicated page navigation stays registered and searchable with stable ARIA names', async () => {
+  const source = ts.transpileModule(read('src/lib/navigationConfig.ts'), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const config = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+  const groups = {
+    ledgers: ['ledgers', 'trial-balance', 'account-summary', 'general-ledger', 'subsidiary-ledger', 'multi-column-ledger', 'auxiliary-balance', 'auxiliary-ledger'].map((name) => '/reports/' + name),
+    statements: ['/reports', ...['balance-sheet', 'income-statement', 'income-quarter', 'cash-flow', 'cash-flow-quarter', 'equity-change'].map((name) => '/reports/' + name)],
+    'operating-reports': ['receivable-summary', 'receivable-detail', 'payable-summary', 'payable-detail', 'operating-status', 'operating-performance'].map((name) => '/reports/' + name),
+    payroll: ['/employees', '/payroll', '/social-security', '/special-deductions'],
+    documents: ['/documents', '/receipts', '/expenses/reimbursements'],
+    settlement: ['/settlement/receivable', '/settlement/payable', '/aging'],
+    tax: ['/tax/reports', '/tax/calendar', '/tax/receipts'],
+  }
+  for (const [id, paths] of Object.entries(groups)) {
+    const group = config.MODULE_SUB_NAV_GROUPS.find((item) => item.id === id)
+    assert.ok(group, `Missing subnav group: ${id}`)
+    for (const path of paths) {
+      assert.ok(group.tabs.some((tab) => tab.path === path), `${id} missing ${path}`)
+      assert.equal(config.getModuleSubNav(path)?.id, id, `Wrong group for ${path}`)
+      assert.ok(config.ALL_SEARCHABLE_NAV_ITEMS.some((item) => item.path === path), `Unsearchable route: ${path}`)
+    }
+  }
+  for (const [id, label] of Object.entries({ ledgers: '账簿', statements: '财务报表', documents: '原始资料', payroll: '人事业务' })) {
+    assert.equal(config.MODULE_SUB_NAV_GROUPS.find((group) => group.id === id)?.ariaLabel, label)
+  }
+  const subnav = read('src/components/layout/ModuleSubNav.tsx')
+  assert.match(subnav, /aria-label=\{group\.ariaLabel \?\? `\$\{group\.title\}子模块`\}/)
+  assert.equal(subnav.includes('transition-colors'), false)
+})
+
+test('duplicate route navigation is removed without removing record directories or local views', () => {
+  for (const [file, label] of [
+    ['src/pages/operations/LedgerReportWorkspace.tsx', '账簿'],
+    ['src/pages/operations/FinancialStatementWorkspace.tsx', '财务报表'],
+    ['src/pages/operations/CounterpartyBookWorkspace.tsx', '往来报表'],
+    ['src/pages/operations/OperatingAnalysisWorkspace.tsx', '经营分析'],
+    ['src/components/operations/PersonnelWorkspaceParts.tsx', '人事业务'],
+  ]) {
+    assert.equal(read(file).includes(`aria-label="${label}"`), false, `${file} must use ModuleSubNav`)
+  }
+  assert.match(read('src/pages/operations/CounterpartyBookWorkspace.tsx'), /aria-label="往来单位目录"/)
+  assert.match(read('src/pages/operations/LedgerDetailWorkspace.tsx'), /aria-label="科目目录"/)
+  assert.match(read('src/pages/operations/CurrencyWorkspace.tsx'), /aria-label="币种汇率视图"/)
 })
 
 test('collaboration contract docs and DesktopShell main landmark exist', () => {

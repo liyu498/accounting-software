@@ -6,6 +6,7 @@ export interface SubNavTab {
 export interface SubNavGroup {
   id: string
   title: string
+  ariaLabel?: string
   tabs: SubNavTab[]
 }
 
@@ -98,6 +99,7 @@ export const MODULE_SUB_NAV_GROUPS: SubNavGroup[] = [
   {
     id: 'documents',
     title: '单据与报销',
+    ariaLabel: '原始资料',
     tabs: [
       { label: '单据登记', path: '/documents' },
       { label: '票据', path: '/receipts' },
@@ -107,6 +109,7 @@ export const MODULE_SUB_NAV_GROUPS: SubNavGroup[] = [
   {
     id: 'payroll',
     title: '薪资与人员',
+    ariaLabel: '人事业务',
     tabs: [
       { label: '薪酬表', path: '/payroll' },
       { label: '人员登记', path: '/employees' },
@@ -143,6 +146,7 @@ export const MODULE_SUB_NAV_GROUPS: SubNavGroup[] = [
   {
     id: 'ledgers',
     title: '账簿查询',
+    ariaLabel: '账簿',
     tabs: [
       { label: '账簿总览', path: '/reports/ledgers' },
       { label: '科目余额表', path: '/reports/trial-balance' },
@@ -175,6 +179,7 @@ export const MODULE_SUB_NAV_GROUPS: SubNavGroup[] = [
   {
     id: 'statements',
     title: '财务主表',
+    ariaLabel: '财务报表',
     tabs: [
       { label: '报表总览', path: '/reports' },
       { label: '资产负债表', path: '/reports/balance-sheet' },

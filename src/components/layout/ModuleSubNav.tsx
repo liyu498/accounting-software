@@ -11,10 +11,10 @@ export function ModuleSubNav() {
   return (
     <div className="border-b border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
       <nav
-        aria-label={`${group.title}子模块`}
+        aria-label={group.ariaLabel ?? `${group.title}子模块`}
         className="flex items-center gap-1 overflow-x-auto px-3 py-1.5 sm:px-4"
       >
-        <span className="mr-2 hidden shrink-0 text-[11px] font-medium text-slate-400 dark:text-slate-500 md:inline">
+        <span className="mr-2 hidden shrink-0 text-[11px] font-medium text-slate-600 dark:text-slate-400 md:inline">
           {group.title}
         </span>
         {group.tabs.map((tab) => {
@@ -25,7 +25,7 @@ export function ModuleSubNav() {
               to={tab.path}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'relative inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
+                'relative inline-flex h-7 shrink-0 items-center rounded-md px-2.5 text-xs font-medium whitespace-nowrap',
                 active
                   ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1c2430] dark:hover:text-white',

@@ -69,7 +69,7 @@ export function SpecialDeductionWorkspace() {
     if (!response.success) { setNotice(`保存扣除资料失败：${response.error}`); return }
     setEditing(undefined); setNotice('扣除资料已保存，仅显示当前月份内的登记记录。'); await refresh()
   }
-  const identity = (row: SpecialDeductionRecord) => <><button type="button" aria-label={'查看扣除 ' + person(row.employeeId).employeeCode + ' ' + row.deductionType + ' ' + row.employeeName} onClick={() => setViewing(row)} className="break-words text-left font-medium text-blue-700 dark:text-blue-300">{row.employeeName}</button><p className="mt-1 text-slate-600 dark:text-slate-400">{person(row.employeeId).employeeCode} · {person(row.employeeId).department || '未分配'}</p></>
+  const identity = (row: SpecialDeductionRecord) => <><button type="button" aria-label={'查看扣除 ' + person(row.employeeId).employeeCode + ' ' + row.deductionType + ' ' + row.employeeName} onClick={() => setViewing(row)} className="break-words text-left font-medium text-[#145369] dark:text-[#67c6df]">{row.employeeName}</button><p className="mt-1 text-slate-600 dark:text-slate-400">{person(row.employeeId).employeeCode} · {person(row.employeeId).department || '未分配'}</p></>
   const action = (row: SpecialDeductionRecord) => <button type="button" title="编辑专项扣除资料" aria-label={'编辑扣除 ' + person(row.employeeId).employeeCode + ' ' + row.deductionType} disabled={!ready || saving} onClick={() => openEdit(row)} className={personnelButton + ' w-8 px-0'}><FilePenLine className="h-3.5 w-3.5" /></button>
   return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
     <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">

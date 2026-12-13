@@ -1119,16 +1119,6 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
             </button>
           </div>
         </header>
-        <nav aria-label="财务报表" className="flex flex-wrap border-b border-slate-200 px-3 text-xs dark:border-[#26303d]">
-          {([
-            ['balanceSheet', 'balance-sheet', '资产负债表'],
-            ['incomeStatement', 'income-statement', '利润表'],
-            ['incomeQuarter', 'income-quarter', '利润表季报'],
-            ['cashFlow', 'cash-flow', '现金流量表'],
-            ['cashFlowQuarter', 'cash-flow-quarter', '现金流量表季报'],
-            ['equityChange', 'equity-change', '权益变动'],
-          ] as const).map(([key, path, label]) => <Link key={key} to={`/reports/${path}`} aria-current={view === key ? 'page' : undefined} className={`border-b-2 px-3 py-2.5 transition-colors ${view === key ? 'border-[#145369] font-medium text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'}`}>{label}</Link>)}
-        </nav>
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]">
           <label className="flex items-center gap-2">账期<select aria-label="报表账期" value={currentPeriodId || ''} onChange={event => setCurrentPeriod(event.target.value)} className="h-8 max-w-full rounded-md border border-slate-300 bg-white px-2 dark:border-[#344254] dark:bg-[#0e131a]">
             {!currentPeriodId && <option value="">请选择</option>}
@@ -1300,7 +1290,7 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
           ))}
         </div>}
         {!selectedCompanyId || !periodId ? (
-          <EmptyState message="请选择账套和账期后读取财务报表。" />
+          <EmptyState message="未选择客户账套或会计期间，财务报表尚无取数范围，当前不显示余额、发生额或历史快照。" />
         ) : snapshotLoading ? (
           <EmptyState message="正在读取历史快照..." />
         ) : snapshotError ? (

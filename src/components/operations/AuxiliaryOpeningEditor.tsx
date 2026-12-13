@@ -72,7 +72,7 @@ export function AuxiliaryOpeningEditor({ companyId, periodId, periodLabel, revis
       <fieldset disabled={disabled} className="mt-3 min-w-0"><div className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2 border-b border-slate-200 py-2 text-xs font-semibold dark:border-[#2e3a4a]"><span>辅助项目</span><span>借方期初</span><span>贷方期初</span></div>{rows.map(row => {
         const item = items.find(item => item.id === row.item_id)
         return <div key={row.item_id} className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 border-b border-slate-200 py-2 text-xs dark:border-[#2e3a4a]"><span className="break-words">{item?.code} {item?.name}</span>{(['opening_debit', 'opening_credit'] as const).map((key, index) => <input key={key} type="number" min="0" step="0.01" inputMode="decimal" aria-label={`${item?.name}${index ? '贷方' : '借方'}期初`} value={row[key]} onChange={event => update(row.item_id, key, event.target.value)} placeholder="0.00" className={`${control} text-right tabular-nums`} />)}</div>
-      })}<button type="submit" disabled={disabled || difference !== 0} className="mt-3 inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs text-white hover:bg-blue-700 disabled:opacity-50"><Save className="h-3.5 w-3.5" />{saving ? '保存中...' : '保存辅助期初'}</button></fieldset>
+      })}<button type="submit" disabled={disabled || difference !== 0} className="mt-3 inline-flex h-8 items-center gap-1 bg-[#145369] hover:bg-[#0f4052] dark:bg-[#1a6780] dark:hover:bg-[#1f7894] px-3 text-xs text-white hover:bg-[#0f4052] disabled:opacity-50"><Save className="h-3.5 w-3.5" />{saving ? '保存中...' : '保存辅助期初'}</button></fieldset>
     </form>}
   </div></details>
 }

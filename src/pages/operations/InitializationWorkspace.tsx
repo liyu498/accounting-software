@@ -287,7 +287,7 @@ function ScopeNotice({
   periodLabel: string;
 }) {
   return (
-    <div className="flex flex-col gap-1 border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-1 border-b border-sky-200 bg-[#e9f3f6] px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-[#132b36]/30 dark:text-sky-200 sm:flex-row sm:items-center sm:justify-between">
       <span>
         范围：{companyName || "未选择账套"} · {periodLabel || "未选择账期"}
       </span>
@@ -401,7 +401,7 @@ function BalanceEditor({
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex h-8 items-center gap-1 bg-[#145369] hover:bg-[#0f4052] dark:bg-[#1a6780] dark:hover:bg-[#1f7894] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}保存期初
         </button>
@@ -587,7 +587,7 @@ function FinancialInitialBalanceWorkspace() {
   </div>;
   const button = "inline-flex h-8 items-center gap-1 border border-slate-300 px-2 text-xs disabled:opacity-40 dark:border-[#2e3a4a]";
   return <main className="min-h-full min-w-0 bg-slate-50 p-3 text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
-    <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#2e3a4a] dark:bg-neutral-950">
+    <section data-operational-export-root className="min-w-0 border border-slate-200 bg-white dark:border-[#2e3a4a] dark:bg-[#141b23]">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-[#2e3a4a]">
         <h1 className="flex items-center gap-2 text-sm font-semibold"><Landmark className="h-4 w-4" />期初余额</h1>
         <div className="flex flex-wrap gap-2">
@@ -596,7 +596,7 @@ function FinancialInitialBalanceWorkspace() {
           <button type="button" className={button} disabled={loading || Boolean(busy)} onClick={() => { setNotice(""); void refresh(); }}><RefreshCw className="h-3.5 w-3.5" />刷新</button>
           <button type="button" className={button} disabled={!context || loading || Boolean(busy)} onClick={() => void validate()}><Calculator className="h-3.5 w-3.5" />试算平衡</button>
           <button type="button" className={button} disabled={!canEdit || loading || Boolean(busy) || metrics.difference >= 0.005 || problems.length > 0} onClick={() => void finalize()}><BadgeCheck className="h-3.5 w-3.5" />{finalized ? "期初已确认" : "确认期初"}</button>
-          <button type="button" className="inline-flex h-8 items-center gap-1 bg-blue-600 px-3 text-xs text-white hover:bg-blue-700 disabled:opacity-40" disabled={!canEdit || loading || Boolean(busy) || !enabledAccounts.length} onClick={() => openEditor()}><Plus className="h-3.5 w-3.5" />登记期初</button>
+          <button type="button" className="inline-flex h-8 items-center gap-1 bg-[#145369] hover:bg-[#0f4052] dark:bg-[#1a6780] dark:hover:bg-[#1f7894] px-3 text-xs text-white hover:bg-[#0f4052] disabled:opacity-40" disabled={!canEdit || loading || Boolean(busy) || !enabledAccounts.length} onClick={() => openEditor()}><Plus className="h-3.5 w-3.5" />登记期初</button>
         </div>
       </header>
       <div className="flex flex-wrap justify-between gap-2 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#2e3a4a]">
@@ -620,7 +620,7 @@ function FinancialInitialBalanceWorkspace() {
         <div><dt className="inline text-slate-600 dark:text-slate-400">贷方：</dt><dd className="inline font-semibold">{amount(metrics.credit)}</dd></div>
         <div><dt className="inline text-slate-600 dark:text-slate-400">差额：</dt><dd className="inline font-semibold">{amount(metrics.difference)}</dd></div>
       </dl>}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-[#2e3a4a]"><div className="flex flex-wrap gap-1">{balanceScopes.map(item => <button key={item.id} type="button" aria-pressed={scope === item.id} onClick={() => { setScope(item.id); setPage(1); }} className={button + (scope === item.id ? " bg-sky-50 text-sky-800 dark:bg-[#1e2936] dark:text-sky-200" : "")}>{item.label}</button>)}</div><input type="search" aria-label="搜索期初科目" value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1); }} placeholder="科目编码 / 名称" className="h-8 w-full border border-slate-300 bg-transparent px-2 text-xs sm:w-60 dark:border-[#2e3a4a]" /></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-[#2e3a4a]"><div className="flex flex-wrap gap-1">{balanceScopes.map(item => <button key={item.id} type="button" aria-pressed={scope === item.id} onClick={() => { setScope(item.id); setPage(1); }} className={button + (scope === item.id ? " bg-[#e9f3f6] text-sky-800 dark:bg-[#1e2936] dark:text-sky-200" : "")}>{item.label}</button>)}</div><input type="search" aria-label="搜索期初科目" value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1); }} placeholder="科目编码 / 名称" className="h-8 w-full border border-slate-300 bg-transparent px-2 text-xs sm:w-60 dark:border-[#2e3a4a]" /></div>
       <section aria-label="财务期初正文" className="min-w-0 p-3">
         {loading ? <p role="status" className="py-8 text-center text-sm">正在读取期初资料...</p> : !context ? <p className="py-8 text-center text-sm text-slate-600 dark:text-slate-400">请选择账套和账期；读取失败时不会以零余额代替。</p> : !visibleRows.length ? <p className="py-8 text-center text-sm text-slate-600 dark:text-slate-400">当前范围没有已登记的期初资料。</p> : <>
           <table aria-label="财务期初余额" className="hidden w-full table-fixed border-collapse text-xs md:table"><colgroup>{[14, 30, 19, 19, 18].map((width, index) => <col key={index} style={{ width: String(width) + "%" }} />)}</colgroup>
@@ -755,7 +755,7 @@ function TaxTaskEditor({
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-60 dark:bg-sky-600 dark:hover:bg-sky-500"
+          className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-60 dark:bg-[#1a6780] dark:hover:bg-[#1f7894]"
         >
           {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}保存任务
         </button>
@@ -924,7 +924,7 @@ function TaxDeadlineRuleEditor({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex h-9 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-9 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1a6780] dark:hover:bg-[#1f7894]"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               保存规则
@@ -1066,7 +1066,7 @@ function TaxCalendarDayEditor({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex h-9 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-9 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1a6780] dark:hover:bg-[#1f7894]"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               保存调整
@@ -1452,7 +1452,7 @@ export function TaxInitializationWorkspace() {
                 setShowEditor(true);
               }}
               disabled={!companyId || !periodLabel}
-              className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#19568f] disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+              className="inline-flex h-8 items-center gap-1 bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1a6780] dark:hover:bg-[#1f7894]"
             >
               <Plus className="h-3.5 w-3.5" />
               新增税表
@@ -1460,7 +1460,7 @@ export function TaxInitializationWorkspace() {
           </div>
         </header>
         <ScopeNotice companyName={companyName} periodLabel={periodLabel} />
-        <div className="border-b border-sky-200 bg-sky-50 px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200">
+        <div className="border-b border-sky-200 bg-[#e9f3f6] px-4 py-2 text-xs text-sky-800 dark:border-sky-900/70 dark:bg-[#132b36]/30 dark:text-sky-200">
           本页只维护本地申报准备资料和人工确认；不会自动向税局提交、扣款或生成回执。
         </div>
         {notice && (

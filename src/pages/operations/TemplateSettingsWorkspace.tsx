@@ -16,7 +16,9 @@ type Mode = 'digests' | 'templates'
 type Row = { key: string; entry: TemplateEntry; fixed: boolean; expanded: boolean }
 type Editor = { kind: 'digest' | 'type' | 'template' | 'deleteDigest' | 'deleteTemplate'; original?: any }
 const field = 'mt-1 min-h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 outline-none focus:border-[#145369] dark:border-[#2e3a4a] dark:bg-[#0e131a] dark:text-slate-100 dark:focus:border-[#67c6df]'
-const button = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-medium disabled:opacity-40 dark:border-[#2e3a4a]'
+const buttonBase = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md border px-2.5 text-xs font-medium disabled:opacity-40'
+const button = buttonBase + ' border-slate-300 dark:border-[#2e3a4a]'
+const primaryButton = buttonBase + ' border-[#145369] bg-[#145369] text-white hover:bg-[#0f4052] dark:border-[#1a6780] dark:bg-[#1a6780] dark:hover:bg-[#1f7894]'
 const iconButton = button + ' h-8 w-8 shrink-0 px-0'
 const muted = 'text-slate-600 dark:text-slate-400'
 const border = 'border-slate-200 dark:border-[#2e3a4a]'
@@ -128,7 +130,7 @@ function TemplateSettingsWorkspace({ mode }: { mode: Mode }) {
       <div className="flex min-w-0 flex-wrap gap-2"><OperationalExportActions sourceResource="vouchers" title={title + '清单'} companyName={company?.name} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{ '原币金额': '#,##0.######', '汇率': '0.########' }} disabled={!data.ready} onNotice={message => { if (data.isCurrent(noticeStamp)) setNotice(message) }} />
         <button className={iconButton} title="刷新" aria-label="刷新" disabled={data.loading || busy} onClick={() => void data.refresh()}><RefreshCw className="h-4 w-4" /></button>
         {mode === 'templates' && <button className={button} disabled={!data.ready} onClick={() => open('type')}><FolderPlus className="h-4 w-4" />新增分类</button>}
-        <button className={button + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!data.ready || mode === 'templates' && !types.length} onClick={() => open(mode === 'templates' ? 'template' : 'digest')}><FilePlus2 className="h-4 w-4" />{mode === 'templates' ? '新增模板' : '新增摘要'}</button>
+        <button className={primaryButton} disabled={!data.ready || mode === 'templates' && !types.length} onClick={() => open(mode === 'templates' ? 'template' : 'digest')}><FilePlus2 className="h-4 w-4" />{mode === 'templates' ? '新增模板' : '新增摘要'}</button>
       </div>
     </header>
     <div className="flex flex-wrap items-end gap-3 py-3"><label className="min-w-0 flex-1 text-xs"><span className="flex items-center gap-1"><Search className="h-3.5 w-3.5" />{mode === 'templates' ? '模板、摘要或科目' : '摘要内容'}</span><input aria-label="搜索内容" className={field} value={keyword} onChange={event => { setKeyword(event.target.value); setPage(1) }} /></label>
@@ -188,7 +190,7 @@ function TemplateSettingsWorkspace({ mode }: { mode: Mode }) {
           </>}
         </fieldset>
         {formError && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-sm text-red-700 dark:text-red-300">{formError}</p>}
-        <div className="mt-4 flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={() => setEditor(null)}>取消</button><button type="submit" className={button + ' border-blue-600 bg-blue-600 text-white'} disabled={busy || !data.ready || editor.kind === 'template' && !reference.ready}>{busy ? '保存中…' : editor.kind === 'template' ? '保存模板' : editor.kind.startsWith('delete') ? '确认删除' : '保存'}</button></div>
+        <div className="mt-4 flex justify-end gap-2"><button type="button" className={button} disabled={busy} onClick={() => setEditor(null)}>取消</button><button type="submit" className={primaryButton} disabled={busy || !data.ready || editor.kind === 'template' && !reference.ready}>{busy ? '保存中…' : editor.kind === 'template' ? '保存模板' : editor.kind.startsWith('delete') ? '确认删除' : '保存'}</button></div>
       </form>
     </DocumentDialog>}
   </div>
