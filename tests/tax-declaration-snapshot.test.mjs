@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -21,7 +22,7 @@ test('tax declarations persist immutable versioned source snapshots', () => {
 })
 
 test('tax package exposes the immutable snapshot identity', () => {
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const workspace = read('src/pages/tax/TaxWorkspace.tsx')
   const preview = read('src/lib/tauri.ts')
 

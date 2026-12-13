@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -34,7 +35,7 @@ test('bank sync stages external rows and formal import remains explicit', () => 
 
 test('bank adapter commands are wired and browser preview never fakes synchronization', () => {
   const lib = read('src-tauri/src/lib.rs')
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const preview = read('src/lib/tauri.ts')
   const workspace = read('src/pages/operations/BankStatementWorkspace.tsx')
   for (const command of [

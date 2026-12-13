@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -52,7 +53,7 @@ test("AI provider configuration is company scoped and never stores credentials",
 
 test("recognition adapter blocks unsafe egress and leaves results pending review", () => {
   const automation = read("src-tauri/src/commands/automation.rs");
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const preview = read("src/lib/tauri.ts");
   const workspace = read(
     "src/pages/operations/AiRecordWorkspace.tsx",

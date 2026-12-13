@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -30,7 +31,7 @@ test('batch execution dispatches safe local work and uses the accounting close g
 })
 
 test('agency batch page exposes execution and per-account result details', () => {
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const page = read('src/pages/agency/AgencyModulePage.tsx')
   const bridge = read('src/lib/tauri.ts')
 

@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -31,7 +32,7 @@ test("depreciation batches persist reviewable per-asset lines", () => {
 });
 
 test("fixed asset workspace calculates and reviews lines before voucher creation", () => {
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const workspace = read("src/pages/operations/FixedAssetWorkspace.tsx");
   const voucherEntry = read("src/pages/operations/VoucherEntryWorkspace.tsx");
 

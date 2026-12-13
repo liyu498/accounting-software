@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -47,7 +48,7 @@ test("inventory stocktakes snapshot book stock and create audited adjustments", 
 });
 
 test("inventory stocktake workspace has a dedicated count and review flow", () => {
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const app = read("src/App.tsx");
   const shell = read("src/components/layout/AppShell.tsx");
   const registry = read("src/pages/operations/businessModuleRegistry.ts");

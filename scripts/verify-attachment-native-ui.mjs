@@ -21,6 +21,7 @@ try{
   const bytes=Buffer.from(pdf.output('arraybuffer')),sha=createHash('sha256').update(bytes).digest('hex')
   browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1440,height:1000},timezoneId:'Asia/Shanghai'});await attachNativeExportGateway(context,{...gateway,request:async(command,args)=>{const value=await gateway.request(command,args);if(command==='associate_attachment_original'&&delayAssociation){delayAssociation=false;await new Promise(resolve=>{releaseAssociation=resolve;associationCommitted()})}return value}})
   page=await context.newPage();page.setDefaultTimeout(20000);const errors=[],external=[];page.on('pageerror',e=>errors.push(e.message))
+  const pdfRequests=[];page.on('request',request=>{const pathname=new URL(request.url()).pathname;if(/\/(?:pdfjs-vendor-[^/]+\.js|pdf\.worker[^/]*)$/.test(pathname))pdfRequests.push(pathname)})
   await context.route('**/*',r=>{const u=new URL(r.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==base){external.push(u.origin);return r.abort()}return r.continue()})
   await page.goto(base+'/attachments');const root=page.getByRole('region',{name:'附件原件台账',exact:true}),dialog=page.getByRole('dialog')
   const action=(label,id)=>root.getByRole('button',{name:label+' '+id,exact:true}),close=()=>dialog.getByRole('button',{name:'关闭窗口',exact:true}).click()
@@ -37,7 +38,9 @@ try{
   await expect(root.getByText('已归档 1 份附件原件，待关联实际单据。',{exact:true})).toBeVisible()
   let rows=await native('get_attachment_records',{companyId:'a',period:null});let row=rows.find(r=>r.record.file_name==='native.pdf');assert.ok(row);assert.equal(row.original_sha256,sha);assert.equal(row.record.operator,'实际调汇复核人 (reval-reviewer)')
   await action('查看附件登记',row.record.id).click();await expect(dialog).toContainText(sha);assert.equal(await dialog.locator('input,select,textarea').count(),0);await audit('native readonly definition',true);await close()
+  assert.deepEqual(pdfRequests,[],'PDF engine loaded before opening an original preview')
   await action('预览附件原件',row.record.id).click();await expect(dialog.locator('canvas')).toBeVisible();assert.ok(await dialog.locator('canvas').evaluate(c=>{const p=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<p.length;i+=4)if(p[i+2]>p[i]+30)n++;return n>100}));await audit('native actual PDF',true);await close()
+  assert.ok(pdfRequests.some(url=>url.includes('pdfjs-vendor-')),'Actual PDF engine chunk was not loaded');assert.ok(pdfRequests.some(url=>url.includes('pdf.worker')),'Actual local PDF worker was not loaded')
   await page.evaluate(()=>{const invoke=window.__TAURI_INTERNALS__.invoke;window.__TAURI_INTERNALS__.invoke=async(command,args)=>{const value=await invoke(command,args);if(command==='associate_attachment_original')window.__associationReplySeen=true;return value}})
   await action('关联实际单据',row.record.id).click();await dialog.getByLabel('搜索实际关联单据',{exact:true}).fill('记-1');await dialog.getByRole('radio',{name:'选择单据 attachment-source',exact:true}).check();delayAssociation=true;await dialog.getByRole('button',{name:'保存关联',exact:true}).click();await associationCommit
   await expect(dialog.getByLabel('附件关联单据类型',{exact:true})).toBeDisabled();await expect(dialog.getByLabel('搜索实际关联单据',{exact:true})).toBeDisabled()

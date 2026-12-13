@@ -14,7 +14,7 @@ assert.ok(routes.length, 'No actual application routes selected')
 assert.ok(fs.existsSync('dist/index.html'), 'Build the actual application before checking production routes')
 const buildHash = createHash('sha256').update(fs.readFileSync('dist/index.html')).digest('hex').slice(0, 16)
 let server, browser
-const failures = [], external = [], results = []
+const failures = [], external = [], results = [], eagerPdfRequests = []
 try {
   try { await fetch(baseUrl) } catch {
     const url = new URL(baseUrl)
@@ -35,6 +35,9 @@ try {
       return route.continue()
     })
     const page = await context.newPage()
+    page.on('request', request => {
+      if (/\/(?:pdfjs-vendor-[^/]+\.js|pdf\.worker[^/]*)$/.test(new URL(request.url()).pathname)) eagerPdfRequests.push(request.url())
+    })
     let errors = [], assetFailures = []
     page.on('pageerror', error => errors.push(error.message))
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
@@ -55,6 +58,7 @@ try {
           await page.waitForFunction(() => Boolean(document.querySelector('main')?.innerText.trim()), null, { timeout: 8000 })
           if (route === '/settings/company-info') assert.equal(await page.locator('main').last().locator('h1').innerText(), '企业资料')
           assert.deepEqual(assetFailures, [], 'Production assets did not load')
+          assert.deepEqual(eagerPdfRequests, [], 'PDF engine loaded without an attachment preview')
           assert.deepEqual(errors, [], 'Production runtime or console error')
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false, 'Production page overflow')
           results.push({ route, theme, width, phase })
@@ -82,7 +86,7 @@ try {
   await browser?.close()
   await stopProcessTree(server)
   fs.mkdirSync(path.dirname(reportPath), { recursive: true })
-  const report = { buildHash, routes: routes.length, scenes: results.length, failures, externalRequests: external.length, sourceModuleInjection: false, realDatabaseWrites: false }
+  const report = { buildHash, routes: routes.length, scenes: results.length, failures, externalRequests: external.length, eagerPdfRequests, sourceModuleInjection: false, realDatabaseWrites: false }
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n')
   console.log(JSON.stringify({ ...report, failures: failures.length, reportPath }))
 }

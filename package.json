@@ -14,6 +14,7 @@
     "verify:live-data": "node scripts/verify-live-module-data.mjs",
     "verify:routes": "node scripts/audit-routes-visual.mjs",
     "verify:production-routes": "node scripts/verify-production-routes.mjs",
+    "verify:bundle-size": "node scripts/verify-bundle-size.mjs",
     "verify:accessibility": "node scripts/audit-routes-accessibility.mjs",
     "verify:route-content": "node scripts/audit-route-content.mjs",
     "verify:source-reachability": "node scripts/verify-source-reachability.mjs",

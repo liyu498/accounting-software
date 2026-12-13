@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -380,7 +381,7 @@ test("desktop startup maintains daily automatic backups with bounded retention",
 test("backup workspace exports verified snapshots to user-selected storage", () => {
   const lib = read("src-tauri/src/lib.rs");
   const backups = read("src-tauri/src/commands/backups.rs");
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const workspace = read(
     "src/pages/operations/BackupRestoreWorkspace.tsx",
   );
@@ -3448,7 +3449,7 @@ test("company and agency editor overlays expose dialog semantics", () => {
 
 test("agency home separates customer progress from account archives and loads one scoped progress dataset", () => {
   const welcome = read("src/pages/Welcome.tsx");
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const browserBridge = read("src/lib/tauri.ts");
   const rustEntry = read("src-tauri/src/lib.rs");
   const agencyCommands = read("src-tauri/src/commands/agency.rs");

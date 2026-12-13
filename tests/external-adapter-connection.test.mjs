@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -39,7 +40,7 @@ test('desktop commands configure and verify adapter connections without client a
 })
 
 test('frontend exposes connection verification only in the desktop runtime', () => {
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const preview = read('src/lib/tauri.ts')
   const workspace = read('src/pages/operations/AdapterAuthorizationWorkspace.tsx')
   assert.match(api, /getAdapterProviderConfig/)

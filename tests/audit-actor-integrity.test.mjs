@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -162,7 +163,7 @@ test('high-risk commands do not persist client-supplied actor fields', () => {
 test('frontend high-risk actions do not accept or send client-supplied actors', () => {
   const periods = read('src/stores/periodStore.ts')
   const vouchers = read('src/stores/voucherStore.ts')
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const voucherWorkspace = read('src/pages/operations/VoucherWorkspace.tsx')
   const voucherDetail = read('src/pages/operations/VoucherDetailWorkspace.tsx')
   const taxWorkspace = read('src/pages/tax/TaxWorkspace.tsx')
@@ -303,7 +304,7 @@ test('operational writes derive creator, modifier, completer, and annotator from
 })
 
 test('frontend operational writes do not expose audit actor inputs', () => {
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const periods = read('src/stores/periodStore.ts')
   const vouchers = read('src/stores/voucherStore.ts')
   const settlementRules = read('src/stores/settlementRuleStore.ts')

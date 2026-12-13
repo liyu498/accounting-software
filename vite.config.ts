@@ -3,6 +3,28 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import fs from "node:fs";
+import { gzipSync } from "node:zlib";
+
+function bundleMetrics(): Plugin {
+  return {
+    name: "bundle-metrics",
+    generateBundle: {
+      order: "post",
+      handler(_options, bundle) {
+        const chunks = Object.values(bundle).filter((item) => item.type === "chunk").map((chunk) => ({
+          fileName: chunk.fileName,
+          bytes: Buffer.byteLength(chunk.code),
+          gzipBytes: gzipSync(chunk.code).length,
+          imports: chunk.imports,
+          dynamicImports: chunk.dynamicImports,
+          isEntry: chunk.isEntry,
+          modules: Object.keys(chunk.modules).map((id) => id.startsWith("\0") ? id.replaceAll(__dirname, ".") : path.relative(__dirname, id).replaceAll("\\", "/")),
+        }));
+        this.emitFile({ type: "asset", fileName: "bundle-report.json", source: JSON.stringify({ chunks }, null, 2) });
+      },
+    },
+  };
+}
 
 function localPdfResources(): Plugin {
   const files = new Map<string, string>();
@@ -33,7 +55,7 @@ function localPdfResources(): Plugin {
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), localPdfResources()],
+  plugins: [react(), tailwindcss(), localPdfResources(), bundleMetrics()],
   base: "/",
   optimizeDeps: { include: ["pdfjs-dist/legacy/build/pdf.mjs"] },
   resolve: {
@@ -47,7 +69,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        manualChunks(id) {
+        manualChunks(id, { getModuleInfo }) {
           const moduleId = id.replaceAll("\\", "/");
 
           if (
@@ -62,6 +84,29 @@ export default defineConfig({
 
           if (moduleId.includes("/node_modules/lucide-react/")) {
             return "icons-vendor";
+          }
+
+          if (moduleId.includes("/node_modules/pdfjs-dist/")) {
+            return "pdfjs-vendor";
+          }
+
+          const apiDomain = moduleId.match(/\/src\/lib\/api\/([^/]+)\.ts$/)?.[1];
+          if (apiDomain) return `app-api-${apiDomain}`;
+
+          if (moduleId.endsWith("/src/lib/tauri.ts")) return "app-bridge";
+
+          if (moduleId.includes("/node_modules/@province-city-china/") || moduleId.endsWith("/src/lib/companyReferenceData.js")) return "region-data";
+
+          if (moduleId.includes("/src/lib/")) {
+            // Keep the bridge's static dependency graph together without pulling lazy workflows into startup.
+            const runtime = new Set<string>();
+            const visit = (dependency: string) => {
+              if (runtime.has(dependency)) return;
+              runtime.add(dependency);
+              for (const imported of getModuleInfo(dependency)?.importedIds || []) visit(imported);
+            };
+            visit(path.resolve(__dirname, "src/lib/tauri.ts").replaceAll("\\", "/"));
+            if (runtime.has(id)) return "app-workflows";
           }
 
           if (moduleId.endsWith("/src/lib/api.ts")) {

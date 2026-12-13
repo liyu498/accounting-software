@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -52,7 +53,7 @@ test("tax deadlines are source-backed rules with explicit workday overrides", ()
 });
 
 test("calendar and initialization use calculated schedules without invented dates", () => {
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const preview = read("src/lib/tauri.ts");
   const calendar = read("src/pages/tax/DeclarationCalendarWorkspace.tsx");
   const initialization = read(

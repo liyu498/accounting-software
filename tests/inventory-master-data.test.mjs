@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -35,7 +36,7 @@ test("inventory categories and warehouses are persisted as scoped master data", 
 });
 
 test("inventory workspaces select structured category and warehouse records", () => {
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const inventoryItems = read("src-tauri/src/commands/inventory_items.rs");
   const inventoryMovements = read("src-tauri/src/commands/inventory_movements.rs");
   const masterWorkspace = read(
@@ -67,7 +68,7 @@ test("inventory BOMs are versioned scoped master data with audited component lin
   const database = read("src-tauri/src/db.rs");
   const commands = read("src-tauri/src/commands/inventory_master_data.rs");
   const commandRegistry = read("src-tauri/src/lib.rs");
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const workspace = read(
     "src/pages/operations/InventoryMasterWorkspace.tsx",
   );

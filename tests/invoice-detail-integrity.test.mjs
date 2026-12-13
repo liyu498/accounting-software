@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -36,7 +37,7 @@ test('input tax events and output review are dedicated audited workflows', () =>
 })
 
 test('invoice workspaces expose line reconciliation and immutable tax history', () => {
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const input = read('src/pages/operations/InputInvoiceWorkspace.tsx')
   const output = read('src/pages/operations/OutputInvoiceWorkspace.tsx')
   const lineEditor = read('src/components/operations/InvoiceLineEditor.tsx')
@@ -55,7 +56,7 @@ test('invoice workspaces expose line reconciliation and immutable tax history', 
 
 test('invoice creation always requires reconciled detail lines', () => {
   const commands = read('src-tauri/src/commands/invoices.rs')
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const bridge = read('src/lib/tauri.ts')
 
   assert.match(commands, /pub lines: Vec<InvoiceLineInput>/)
@@ -66,7 +67,7 @@ test('invoice creation always requires reconciled detail lines', () => {
 
 test('legacy invoice store cannot bypass dedicated detail workflows', () => {
   const store = read('src/stores/invoiceStore.ts')
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const rustEntry = read('src-tauri/src/lib.rs')
 
   assert.doesNotMatch(store, /createInvoice:/)

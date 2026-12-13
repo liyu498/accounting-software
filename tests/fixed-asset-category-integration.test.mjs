@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -29,7 +30,7 @@ test("fixed assets reference structured categories and snapshot accounting polic
 });
 
 test("fixed asset editor selects an enabled category record", () => {
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const workspace = read("src/pages/operations/FixedAssetWorkspace.tsx");
 
   assert.match(api, /export interface FixedAsset[\s\S]*categoryId: string \| null/);

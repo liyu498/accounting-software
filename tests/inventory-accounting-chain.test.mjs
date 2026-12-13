@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -74,7 +75,7 @@ test("inventory persistence and UI expose an auditable valuation chain", () => {
   const database = read("src-tauri/src/db.rs");
   const commands = read("src-tauri/src/commands/inventory_movements.rs");
   const commandRegistry = read("src-tauri/src/lib.rs");
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const movementWorkspace = read(
     "src/pages/operations/InventoryMovementWorkspace.tsx",
   );

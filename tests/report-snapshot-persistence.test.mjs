@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -60,7 +61,7 @@ test('report formula mutations retain immutable before and after notes', () => {
 })
 
 test('financial statement workspace publishes and reopens versioned snapshots', () => {
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const preview = read('src/lib/tauri.ts')
   const workspace = read('src/pages/operations/FinancialStatementWorkspace.tsx')
 

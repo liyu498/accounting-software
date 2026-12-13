@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -28,7 +29,7 @@ test("inventory items reference structured measurement units", () => {
 });
 
 test("inventory editor selects an enabled unit record instead of accepting free text", () => {
-  const api = read("src/lib/api.ts");
+  const api = readApiSource();
   const workspace = read("src/pages/operations/InventoryMasterWorkspace.tsx");
 
   assert.match(api, /export interface InventoryItem[\s\S]*unitId: string \| null/);

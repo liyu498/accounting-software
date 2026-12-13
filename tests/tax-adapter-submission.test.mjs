@@ -1,3 +1,4 @@
+import { readApiSource } from "./helpers/read-api-source.mjs";
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -51,7 +52,7 @@ test('receipt synchronization is separate from filing and does not initiate paym
 
 test('tax submission and receipt sync are wired through desktop and guarded in browser preview', () => {
   const lib = read('src-tauri/src/lib.rs')
-  const api = read('src/lib/api.ts')
+  const api = readApiSource()
   const preview = read('src/lib/tauri.ts')
   const workspace = read('src/pages/tax/TaxWorkspace.tsx')
   for (const command of ['submit_tax_declaration_task', 'sync_tax_declaration_receipt']) {
