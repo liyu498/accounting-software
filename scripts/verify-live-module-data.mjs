@@ -213,7 +213,8 @@ const requiredBackupRestoreWorkspaceSnippets = [
   ["backup create", "backupApi.createLocalBackup"],
   ["backup verify", "backupApi.verifyLocalBackup"],
   ["restore scheduling", "backupApi.scheduleLocalBackupRestore"],
-  ["restart-safe boundary", "下次启动、数据库连接建立前"],
+  ["restart-safe receipt", "!scheduled.restartRequired"],
+  ["visible restart boundary", "待下次启动执行全库恢复"],
 ];
 const requiredPrintTemplateWorkspaceSnippets = [
   ["controlled source", "fixedPrintTemplatePreviews"],
@@ -721,6 +722,8 @@ const registeredCommandsWithoutAnnotations = [...registeredCommands]
   .sort();
 
 const errors = [
+  ...(!rustEntrySource.includes('backup_activation::open_database(app_data_dir).await') || !/async fn open_database[\s\S]*?apply_pending_restore_safely\(&directory\)\.await;[\s\S]*?let opened = Database::new\(directory.clone\(\)\)\.await;/.test(read('src-tauri/src/commands/backup_activation.rs'))
+    ? ['backup restoration must apply the pending restore before opening database connections'] : []),
   ...(existsSync("src/pages/operations/BusinessModulePage.tsx")
     ? ["retired generic BusinessModulePage.tsx still exists"]
     : []),

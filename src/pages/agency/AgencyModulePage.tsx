@@ -42,6 +42,8 @@ import { recordLocalImportJob } from '../../lib/localFileRegistry'
 import { AgencyClosingWorkspace } from './AgencyClosingWorkspace'
 import { AgencyAuthorizationWorkspace } from './AgencyAuthorizationWorkspace'
 import { normalizeAgencyBatchPeriod } from '../../lib/agencyClosingWorkflow.js'
+import { DetailDrawer } from '../../components/ui/DetailDrawer'
+import { RowActionMenu } from '../../components/ui/RowActionMenu'
 
 export type AgencyModuleKind =
   | 'clients'
@@ -779,6 +781,8 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
   const [detailRow, setDetailRow] = useState<AgencyRow | null>(null)
   const [batchTaskItems, setBatchTaskItems] = useState<AgencyBatchTaskItem[]>([])
   const [batchTaskItemsLoading, setBatchTaskItemsLoading] = useState(false)
+  const detailRequest = useRef(0)
+  const closeDetail = () => { detailRequest.current += 1; setDetailRow(null) }
   const [closingTaskId,setClosingTaskId]=useState('')
   const [showBatchTaskDialog, setShowBatchTaskDialog] = useState(false)
   const [selectedBatchTaskTypes, setSelectedBatchTaskTypes] = useState<string[]>(() => agencyBatchTaskOptions.map((option) => option.id))
@@ -946,6 +950,13 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
     setOperationNotice(null)
   }, [kind])
 
+  useEffect(() => {
+    closeDetail()
+    setBatchTaskItems([])
+    setBatchTaskItemsLoading(false)
+    return () => { detailRequest.current += 1 }
+  }, [kind, activeTab, agencyPeriodLabel])
+
   const writeAgencyAudit = (action: string, object: string, level: '普通' | '中' | '高' = '普通', result: '成功' | '待审批' | '失败' = '成功') => {
     const status = result === '失败' ? '异常' : result === '待审批' ? '待确认' : '已通过'
     recordAuditLog({
@@ -999,9 +1010,11 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
     writeAgencyAudit('查看明细', `${pageConfig.title}-${object}`)
     setDetailRow(row)
     setBatchTaskItems([])
+    const request = ++detailRequest.current
     if (kind === 'batchOps') {
       setBatchTaskItemsLoading(true)
       const response = await agencyApi.getBatchTaskItems(row.id)
+      if (detailRequest.current !== request) return
       setBatchTaskItems(response.success ? response.data || [] : [])
       setBatchTaskItemsLoading(false)
       if (!response.success) setOperationNotice(response.error || '读取逐账套执行结果失败。')
@@ -2088,35 +2101,26 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
         </div>
       )}
       {detailRow && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label={detailMeta.title}>
-          <div className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">{detailMeta.title}</h2>
-                <p className="mt-1 text-xs text-slate-500">{pageConfig.title} / {rowObjectLabel(detailRow)}</p>
-              </div>
-              <button type="button" onClick={() => setDetailRow(null)} className="text-xs text-slate-500 hover:text-slate-900">关闭</button>
-            </div>
+        <DetailDrawer title={detailMeta.title} subtitle={`${pageConfig.title} / ${rowObjectLabel(detailRow)}`} widthClass="max-w-2xl" onClose={closeDetail}>
             <div className="grid gap-x-5 gap-y-3 p-4 sm:grid-cols-2">
-              <div className="border-b border-slate-100 pb-2 text-xs"><span className="text-slate-500">处理状态</span><div className="mt-1"><StatusBadge value={detailRow.status} /></div></div>
+              <div className="border-b border-slate-100 pb-2 text-xs dark:border-[#26303d]"><span className="text-slate-600 dark:text-slate-400">处理状态</span><div className="mt-1"><StatusBadge value={detailRow.status} /></div></div>
               {pageConfig.columns.map((column) => (
-                <div key={column.key} className="min-w-0 border-b border-slate-100 pb-2 text-xs">
-                  <div className="text-slate-500">{column.label}</div>
-                  <div className="mt-1 break-words text-slate-800">{detailRow.values[column.key] || '-'}</div>
+                <div key={column.key} className="min-w-0 border-b border-slate-100 pb-2 text-xs dark:border-[#26303d]">
+                  <div className="text-slate-600 dark:text-slate-400">{column.label}</div>
+                  <div className="mt-1 break-words text-slate-800 dark:text-slate-100">{detailRow.values[column.key] || '-'}</div>
                 </div>
               ))}
             </div>
             {kind === 'batchOps' && (
-              <section className="border-t border-slate-200 p-4">
-                <div className="mb-2 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-slate-800">逐账套结果</h3><span className="text-xs text-slate-500">{batchTaskItems.length} 户</span></div>
-                {batchTaskItemsLoading && <p className="py-4 text-center text-xs text-slate-500">正在读取执行结果...</p>}
-                {!batchTaskItemsLoading && batchTaskItems.length === 0 && <p className="py-4 text-center text-xs text-slate-500">任务尚未执行，暂无逐账套结果。</p>}
-                {!batchTaskItemsLoading && batchTaskItems.length > 0 && <div className="max-h-72 space-y-2 overflow-auto">{batchTaskItems.map((item) => <article key={item.id} className="grid gap-1 border border-slate-200 p-3 text-xs sm:grid-cols-[10rem_6rem_1fr]"><div><p className="font-medium text-slate-800">{item.companyName || item.companyId}</p><p className="mt-1 text-slate-500">{item.periodId || agencyPeriodLabel}</p></div><div><StatusBadge value={mapAgencyBatchTaskStatus(item.status)} /></div><div><p className="text-slate-700">{item.resultSummary || '无结果说明'}</p>{item.errorMessage && <p className="mt-1 text-rose-700">{item.errorMessage}</p>}</div></article>)}</div>}
+              <section className="border-t border-slate-200 p-4 dark:border-[#26303d]">
+                <div className="mb-2 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">逐账套结果</h3><span className="text-xs text-slate-600 dark:text-slate-400">{batchTaskItems.length} 户</span></div>
+                {batchTaskItemsLoading && <p className="py-4 text-center text-xs text-slate-600 dark:text-slate-400">正在读取执行结果...</p>}
+                {!batchTaskItemsLoading && batchTaskItems.length === 0 && <p className="py-4 text-center text-xs text-slate-600 dark:text-slate-400">任务尚未执行，暂无逐账套结果。</p>}
+                {!batchTaskItemsLoading && batchTaskItems.length > 0 && <div className="max-h-72 space-y-2 overflow-auto">{batchTaskItems.map((item) => <article key={item.id} className="grid min-w-0 gap-1 break-words border border-slate-200 bg-slate-50 p-3 text-xs dark:border-[#26303d] dark:bg-[#18202a] sm:grid-cols-[10rem_6rem_minmax(0,1fr)]"><div><p className="font-medium text-slate-800 dark:text-slate-100">{item.companyName || item.companyId}</p><p className="mt-1 text-slate-600 dark:text-slate-400">{item.periodId || agencyPeriodLabel}</p></div><div><StatusBadge value={mapAgencyBatchTaskStatus(item.status)} /></div><div className="min-w-0"><p className="text-slate-700 dark:text-slate-300">{item.resultSummary || '无结果说明'}</p>{item.errorMessage && <p className="mt-1 text-rose-700 dark:text-rose-300">{item.errorMessage}</p>}</div></article>)}</div>}
               </section>
             )}
-            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">{detailMeta.boundary}</div>
-          </div>
-        </div>
+            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600 dark:border-[#26303d] dark:bg-[#18202a] dark:text-slate-300">{detailMeta.boundary}</div>
+        </DetailDrawer>
       )}
       <div className="overflow-hidden rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 dark:border-[#26303d]">
@@ -2225,13 +2229,10 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
                             执行预检
                           </button>
                         )}
-                        {kind === 'batchOps' && row.status === '待确认' && row.values.approval === '需审批' && (
+                        {kind === 'batchOps' && row.status === '待确认' && row.values.approval === '需审批' && row.values.taskStatus !== 'prechecked' && (
                           <>
                             <button type="button" onClick={() => void handleReviewBatchTask(row, 'approved')} className="mr-2 text-emerald-700 hover:underline dark:text-emerald-300">
                               通过预检
-                            </button>
-                            <button type="button" onClick={() => void handleReviewBatchTask(row, 'rejected')} className="mr-2 text-rose-700 hover:underline dark:text-rose-300">
-                              驳回预检
                             </button>
                           </>
                         )}
@@ -2240,7 +2241,7 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
                             执行任务
                           </button>
                         )}
-                        {kind !== 'batchOps' && (
+                        {kind !== 'batchOps' && kind !== 'clients' && (
                           <button type="button" onClick={() => void handleProcessRow(row)} className="mr-2 text-[#145369] hover:underline dark:text-[#67c6df]">
                             {detailMeta.processLabel}
                           </button>
@@ -2250,6 +2251,8 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
                             进入账套
                           </button>
                         )}
+                        {kind === 'clients' && <RowActionMenu label={`${rowObjectLabel(row)} 更多操作`} items={[{ id: 'process', label: detailMeta.processLabel, onClick: () => void handleProcessRow(row) }]} />}
+                        {kind === 'batchOps' && row.status === '待确认' && row.values.approval === '需审批' && row.values.taskStatus !== 'prechecked' && <RowActionMenu label={`${rowObjectLabel(row)} 更多操作`} items={[{ id: 'reject', label: '驳回预检', tone: 'danger', onClick: () => void handleReviewBatchTask(row, 'rejected') }]} />}
                       </td>
                     </tr>
                   ))}

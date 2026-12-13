@@ -26,6 +26,7 @@ import { useNavigate } from "react-router-dom";
 import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
 import { BankLedgerTable, BankTransactionDocument } from "../../components/operations/BankLedgerTable";
 import { DocumentDialog } from "../../components/operations/DocumentDialog";
+import { RowActionMenu } from "../../components/ui/RowActionMenu";
 import { useScopedCollection } from "../../lib/useScopedCollection";
 import { validateBankCollection, validateScopedIds } from "../../lib/financialSourceValidation.js";
 import { OperationalPagination } from "../../components/operations/OperationalPagination";
@@ -422,16 +423,9 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
                 }),
           )
         }
-        className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-[#67c6df] dark:hover:bg-sky-950/30"
+        className="inline-flex h-7 w-7 items-center justify-center border border-[#b7d5df] text-xs text-[#145369] hover:bg-[#e9f3f6] dark:border-[#265363] dark:text-[#67c6df] dark:hover:bg-[#132b36]"
       >
         <FilePlus2 className="h-3.5 w-3.5" /></button>
-      <button
-        type="button"
-        disabled={!writable}
-        title="建立对账" aria-label="建立对账" onClick={() => navigate("/bank/reconciliation")}
-        className="inline-flex h-7 w-7 items-center justify-center border border-sky-300 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-[#67c6df] dark:hover:bg-sky-950/30"
-      >
-        <Waypoints className="h-3.5 w-3.5" /></button>
       <button
         type="button"
         disabled={!writable || !accountSources.ready || Boolean(record.voucherId) || record.status === "已生成凭证"}
@@ -439,6 +433,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
         className="inline-flex h-7 w-7 items-center justify-center border border-slate-300 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
       >
         <FilePenLine className="h-3.5 w-3.5" /></button>
+      <RowActionMenu label={`流水 ${record.serialNo} 更多操作`} items={[{ id: 'reconcile', label: '建立对账', disabled: !writable, onClick: () => navigate('/bank/reconciliation') }]} />
     </div>
   );
 
@@ -571,7 +566,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
                   setScope(item.id);
                   setPage(1);
                 }}
-                className={`h-7 rounded px-2.5 text-xs font-medium transition-colors ${scope === item.id ? "bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]" : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"}`}
+                className={`h-7 rounded px-2.5 text-xs font-medium ${scope === item.id ? "bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]" : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"}`}
               >
                 {item.label}
               </button>

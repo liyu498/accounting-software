@@ -62,6 +62,28 @@ test('no legacy hex or neutral dark surface classes remain in src/pages or src/c
   assert.deepEqual(violations, [])
 })
 
+test('legacy hover and divider tokens cannot return to P2-B or grow outside its scope', () => {
+  const tokens = ['dark:hover:bg-neutral-900/60', 'dark:divide-neutral-700']
+  // Frozen, out-of-ticket debt. No exceptions apply to the five P2-B workspaces.
+  const existingDebt = {
+    'src/pages/operations/InitializationWorkspace.tsx': [0, 1],
+    'src/pages/operations/OperatingAnalysisWorkspace.tsx': [0, 2],
+    'src/components/operations/AccountingStatementTable.tsx': [1, 0],
+    'src/components/operations/AuxiliaryBalanceTable.tsx': [1, 1],
+    'src/components/operations/CounterpartyBalanceTable.tsx': [1, 1],
+    'src/components/operations/GeneralLedgerTable.tsx': [0, 1],
+    'src/components/operations/LedgerAnalysisTables.tsx': [3, 3],
+    'src/components/operations/LedgerEntryTable.tsx': [1, 1],
+  }
+  const actualDebt = {}
+  for (const file of [...walkTsxFiles('src/pages'), ...walkTsxFiles('src/components')]) {
+    const source = read(file)
+    const counts = tokens.map(token => source.split(token).length - 1)
+    if (counts.some(Boolean)) actualDebt[file.replaceAll('\\', '/')] = counts
+  }
+  assert.deepEqual(actualDebt, existingDebt)
+})
+
 test('sidebar core navigation stays concise and keeps extended business collapsible', () => {
   const appShell = read('src/components/layout/AppShell.tsx')
   const extendedIdx = appShell.indexOf('const extendedBusinessItems')
@@ -112,6 +134,28 @@ test('theme-switching tab and export buttons avoid transition-colors contrast la
     .split('\n').find((line) => line.includes('tabs.map((tab)'))
   assert.ok(voucherTabs, 'VoucherWorkspace tab strip must exist')
   assert.equal(voucherTabs.includes('transition-colors'), false, 'Voucher tabs must switch theme colors immediately')
+  for (const file of ['src/components/ui/RowActionMenu.tsx', 'src/pages/operations/InputInvoiceWorkspace.tsx', 'src/pages/operations/OutputInvoiceWorkspace.tsx']) {
+    assert.equal(read(file).includes('transition-colors'), false, `${file} must switch theme colors immediately`)
+  }
+})
+
+test('P2-B read-only inspection uses shared drawers without migrating editors or tax confirmations', () => {
+  for (const file of ['src/components/operations/InvoiceDocument.tsx', 'src/components/operations/BankLedgerTable.tsx', 'src/pages/tax/TaxWorkspace.tsx', 'src/pages/agency/AgencyModulePage.tsx', 'src/pages/operations/VoucherWorkspace.tsx']) assert.match(read(file), /<DetailDrawer\b/)
+  for (const file of ['src/pages/operations/InputInvoiceWorkspace.tsx', 'src/pages/operations/OutputInvoiceWorkspace.tsx', 'src/pages/operations/BankStatementWorkspace.tsx', 'src/pages/tax/TaxWorkspace.tsx']) assert.match(read(file), /<DocumentDialog\b/)
+  const voucher = read('src/pages/operations/VoucherWorkspace.tsx')
+  assert.match(voucher, /label="凭证快速预览"/)
+  assert.match(voucher, /aria-label="凭证预览分录"/)
+  assert.match(voucher, /setPreviewId\(null\)/)
+  assert.match(voucher, /<RowActionMenu label=\{`\$\{voucher.voucher_number\} 更多操作`\} disabled=\{!canMutate\}/)
+  assert.match(read('src/components/ui/RowActionMenu.tsx'), /disabled\?: boolean/)
+  assert.ok(read('src/components/ui/RowActionMenu.tsx').includes('bg-[color:var(--bg-elevated)]'), 'Menu elevation must not be overridden by legacy bg-white normalization')
+  const drawer = read('src/components/ui/DetailDrawer.tsx')
+  assert.match(drawer, /'aria-modal': true/)
+  assert.match(drawer, /aria-label="关闭窗口"/)
+  assert.match(drawer, /title="关闭窗口"/)
+  assert.match(drawer, /text-slate-600 dark:text-slate-400/)
+  assert.ok(drawer.includes('opacity-100!'), 'Drawer motion must not fade text contrast')
+  assert.ok(drawer.includes('overflow-hidden ${widthClass}'), 'Slide motion must stay inside its viewport')
 })
 
 test('account menu remains named when its username is hidden on narrow screens', () => {

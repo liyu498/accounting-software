@@ -111,7 +111,7 @@ try {
         const target = dialog ? view.getByRole('dialog') : view.locator('main').last()
         assert.equal(await target.evaluate(node => node.scrollWidth > node.clientWidth + 1), false, label + ': content overflow')
         if (theme === 'dark' && !dialog) assert.equal(await target.evaluate(node => { const color = getComputedStyle(node).backgroundColor.match(/\d+/g).map(Number); return Math.max(...color.slice(0, 3)) <= 35 }), true, label + ': dark base is not neutral black')
-        const result = await new AxeBuilder({ page: view }).include(dialog ? 'dialog[open]' : 'main main').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
+        const result = await new AxeBuilder({ page: view }).include(dialog ? 'dialog[open], [role="dialog"][aria-modal="true"]' : 'main main').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
         assert.deepEqual(result.violations.map(row => ({ id: row.id, targets: row.nodes.map(node => node.target) })), [], label)
         await view.screenshot({ path: 'output/playwright/tax-' + label + '-' + theme + '-' + width + '.png', fullPage: true }); scenes++
       }

@@ -89,7 +89,7 @@ try {
         await page.setViewportSize({ width, height: 1000 })
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, label + ': page overflow')
         if (dialog) assert.equal(await page.getByRole('dialog').evaluate(element => element.scrollWidth > element.clientWidth + 1), false, label + ': dialog overflow')
-        const audit = await new AxeBuilder({ page }).include(dialog ? 'dialog[open]' : 'main main').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
+        const audit = await new AxeBuilder({ page }).include(dialog ? 'dialog[open], [role="dialog"][aria-modal="true"]' : 'main main').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
         assert.deepEqual(audit.violations.map(item => ({ id: item.id, targets: item.nodes.map(node => node.target) })), [], label + ': accessibility')
         await page.screenshot({ path: `output/playwright/source-${label}-${theme}-${width}.png`, fullPage: true })
         scenes += 1
@@ -212,7 +212,8 @@ try {
     await editor.getByRole('button', { name: '关闭窗口', exact: true }).click()
     if (path.endsWith('input')) {
       await page.evaluate(() => { window.__sourceTaxFail = true })
-      await page.getByRole('group', { name: value + '操作', exact: true }).getByRole('button', { name: '税务记录', exact: true }).click()
+      await page.getByRole('button', { name: '发票 ' + value + ' 更多操作', exact: true }).first().click()
+      await page.getByRole('menuitem', { name: '税务记录', exact: true }).click()
       const tax = page.getByRole('dialog', { name: '进项税务记录', exact: true })
       await expect(tax.getByRole('alert')).toContainText('模拟税务历史读取失败')
       await expect(tax.getByRole('button', { name: '追加记录', exact: true })).toBeDisabled()
@@ -223,7 +224,8 @@ try {
       await tax.getByRole('button', { name: '追加记录', exact: true }).click()
       await expect(tax).toHaveCount(0)
       await expect(page.getByRole('button', { name: '刷新', exact: true })).toBeEnabled()
-      await page.getByRole('group', { name: value + '操作', exact: true }).getByRole('button', { name: '税务记录', exact: true }).click()
+      await page.getByRole('button', { name: '发票 ' + value + ' 更多操作', exact: true }).first().click()
+      await page.getByRole('menuitem', { name: '税务记录', exact: true }).click()
       await expect(tax.getByRole('combobox', { name: '处理类型', exact: true })).toHaveValue('deduction_declared')
       await tax.getByRole('button', { name: '关闭窗口', exact: true }).click()
       await page.evaluate(() => { window.__sourceReviewed = false })
