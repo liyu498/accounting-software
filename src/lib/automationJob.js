@@ -18,6 +18,8 @@ const statusLabels = {
 };
 
 const typeLabels = {
+  document_ocr: "资料文字识别",
+  classification: "资料分类",
   invoice_recognition: "发票识别",
   bank_statement_recognition: "银行流水识别",
   receipt_recognition: "票据识别",
@@ -33,6 +35,16 @@ const riskLabels = {
   high: "高",
   blocked: "阻断",
 };
+
+export const automationJobFailureCategories = ['recognition_failed', 'match_ambiguous', 'voucher_number_conflict'];
+const failureLabels = { recognition_failed: '识别失败', match_ambiguous: '匹配不确定', voucher_number_conflict: '凭证号冲突' };
+const failureNextSteps = { recognition_failed: '重新识别', match_ambiguous: '去匹配', voucher_number_conflict: '去整理断号' };
+export function validateAutomationJobFailureCategory(value) {
+  if (value !== null && !automationJobFailureCategories.includes(value)) throw new Error('AI失败分类无效');
+  return value;
+}
+export const automationJobFailureCategoryLabel = value => failureLabels[value] || '未分类';
+export const automationJobFailureNextStep = value => failureNextSteps[value] || '核查来源';
 
 export function automationJobStatusLabel(status) {
   const value = String(status || "").trim();

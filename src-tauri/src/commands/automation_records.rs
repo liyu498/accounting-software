@@ -7,6 +7,19 @@ use sqlx::SqliteConnection;
 
 pub(super) const JOB_SELECT: &str = "SELECT j.*,c.name AS company_name FROM automation_jobs j LEFT JOIN companies c ON c.id=j.company_id WHERE j.id=? AND j.company_id=?";
 const CONFIG_SELECT: &str = "SELECT * FROM ai_provider_configs WHERE id=? AND company_id=?";
+pub(super) fn validate_failure_category(value: Option<&str>) -> Result<(), String> {
+    if value.is_some_and(|category| {
+        ![
+            "recognition_failed",
+            "match_ambiguous",
+            "voucher_number_conflict",
+        ]
+        .contains(&category)
+    }) {
+        return Err("AI失败分类无效".into());
+    }
+    Ok(())
+}
 pub(super) fn equal<T: Serialize>(actual: &T, expected: &T) -> Result<(), String> {
     if serde_json::to_value(actual).map_err(|e| e.to_string())?
         != serde_json::to_value(expected).map_err(|e| e.to_string())?
@@ -99,6 +112,7 @@ pub(super) async fn create(
     input: CreateAutomationJobInput,
     actor: &str,
 ) -> Result<AutomationJob, String> {
+    validate_failure_category(input.failure_category.as_deref())?;
     if input.company_id.trim().is_empty()
         || input.job_type.trim().is_empty()
         || input.source_module.trim().is_empty()
@@ -134,13 +148,14 @@ pub(super) async fn create(
         .map_err(|e| e.to_string())?;
     open_period(&mut tx, &input.company_id, input.period.as_deref()).await?;
     let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO automation_jobs(id,company_id,period,job_type,source_module,source_id,source_file,suggestion_no,debit_subject,credit_subject,suggestion_amount,status,result_summary,risk_level,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(&input.company_id).bind(&input.period).bind(&input.job_type).bind(&input.source_module).bind(&input.source_id).bind(&input.source_file).bind(&input.suggestion_no).bind(&input.debit_subject).bind(&input.credit_subject).bind(input.suggestion_amount).bind(status).bind(&input.result_summary).bind(risk).bind(actor).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query("INSERT INTO automation_jobs(id,company_id,period,job_type,source_module,source_id,source_file,suggestion_no,debit_subject,credit_subject,suggestion_amount,status,result_summary,risk_level,created_by,failure_category) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(&id).bind(&input.company_id).bind(&input.period).bind(&input.job_type).bind(&input.source_module).bind(&input.source_id).bind(&input.source_file).bind(&input.suggestion_no).bind(&input.debit_subject).bind(&input.credit_subject).bind(input.suggestion_amount).bind(status).bind(&input.result_summary).bind(risk).bind(actor).bind(&input.failure_category).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let row = current_job(&mut tx, &id, &input.company_id).await?;
     if row.job_type == "voucher_suggestion" {
         suggestion(&mut tx, &row).await?;
     }
     let expected = AutomationJob {
+        failure_category: input.failure_category,
         id: id.clone(),
         company_id: input.company_id.clone(),
         company_name: row.company_name.clone(),
@@ -186,6 +201,7 @@ pub(super) async fn review(
     input: UpdateAutomationJobStatusInput,
     actor: &str,
 ) -> Result<AutomationJob, String> {
+    validate_failure_category(input.failure_category.as_deref())?;
     let expected = input.expected_job.ok_or("缺少AI任务原始快照，请重新读取")?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -262,9 +278,15 @@ pub(super) async fn review(
     {
         return Err("任务状态不允许此人工复核流转".into());
     }
-    sqlx::query("UPDATE automation_jobs SET status=?,result_summary=COALESCE(?,result_summary),reviewer=?,updated_at=datetime('now') WHERE id=? AND company_id=?").bind(&input.status).bind(&input.result_summary).bind(actor).bind(&row.id).bind(&row.company_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let failure_category = if input.status == "failed" {
+        input.failure_category.or(row.failure_category.clone())
+    } else {
+        None
+    };
+    sqlx::query("UPDATE automation_jobs SET status=?,result_summary=COALESCE(?,result_summary),reviewer=?,failure_category=?,updated_at=datetime('now') WHERE id=? AND company_id=?").bind(&input.status).bind(&input.result_summary).bind(actor).bind(&failure_category).bind(&row.id).bind(&row.company_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let saved = current_job(&mut tx, &row.id, &row.company_id).await?;
     let expected = AutomationJob {
+        failure_category,
         status: input.status,
         result_summary: input.result_summary.or(row.result_summary.clone()),
         reviewer: Some(actor.into()),

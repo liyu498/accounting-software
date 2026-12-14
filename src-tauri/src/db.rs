@@ -3044,6 +3044,7 @@ impl Database {
                 confidence REAL,
                 result_summary TEXT,
                 risk_level TEXT NOT NULL DEFAULT 'normal',
+                failure_category TEXT,
                 reviewer TEXT,
                 created_by TEXT,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -3338,6 +3339,15 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE users ADD COLUMN role_id TEXT REFERENCES roles(id)")
             .execute(pool)
             .await;
+        let columns: Vec<(i64, String, String, i64, Option<String>, i64)> =
+            sqlx::query_as("PRAGMA table_info(automation_jobs)")
+                .fetch_all(pool)
+                .await?;
+        if !columns.iter().any(|column| column.1 == "failure_category") {
+            sqlx::query("ALTER TABLE automation_jobs ADD COLUMN failure_category TEXT")
+                .execute(pool)
+                .await?;
+        }
         let _ = sqlx::query("ALTER TABLE automation_jobs ADD COLUMN suggestion_no TEXT")
             .execute(pool)
             .await;
@@ -10354,6 +10364,8 @@ pub struct CreateExportJobInput {
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
 pub struct AutomationJob {
+    #[serde(default)]
+    pub failure_category: Option<String>,
     pub id: String,
     pub company_id: String,
     pub company_name: Option<String>,
@@ -10380,6 +10392,8 @@ pub struct AutomationJob {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CreateAutomationJobInput {
+    #[serde(default)]
+    pub failure_category: Option<String>,
     pub company_id: String,
     pub period: Option<String>,
     pub job_type: String,
@@ -10399,6 +10413,8 @@ pub struct CreateAutomationJobInput {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct UpdateAutomationJobStatusInput {
+    #[serde(default)]
+    pub failure_category: Option<String>,
     pub id: String,
     pub company_id: String,
     pub status: String,

@@ -35,6 +35,7 @@ import { persistSettlementRule, removeSettlementRule } from './settlementRuleWor
 import { validatePeriodCollection } from './periodSettingsWorkflow.js';
 import { readTaxPreviewDocument, saveTaxPreviewDocument, taxMoney } from './taxWorkflow.js';
 import { exactAiAmount, readAiPreviewDocument, saveAiPreviewRecord } from './aiOperationsWorkflow.js';
+import { validateAutomationJobFailureCategory } from './automationJob.js';
 import { readCompanyProfilePreview, saveCompanyProfilePreview } from './companyProfileWorkflow.js';
 import { readAuthorizationPreview, saveAuthorizationPreview } from './agencyAuthorizationWorkflow.js';
 import { buildSettlementRulePreview } from "./settlementExecutionWorkflow.js";
@@ -445,6 +446,7 @@ type BrowserAgencyBatchTaskItem = {
 };
 
 type BrowserAutomationJob = {
+  failure_category?: string | null;
   id: string;
   company_id: string;
   company_name: string | null;
@@ -4205,6 +4207,7 @@ async function browserInvoke<T>(
     return readAiPreviewDocument(browserStorage()).automationJobs.filter((row: any) => (!companyId || row.company_id === companyId) && (!period || row.period === period) && (!status || row.status === status)) as T;
   }
   if (cmd === "create_automation_job" || cmd === "update_automation_job_status") {
+    validateAutomationJobFailureCategory(input.failure_category ?? null);
     const document = readAiPreviewDocument(browserStorage()), updating = cmd === "update_automation_job_status";
     const original = updating ? document.automationJobs.find((row: any) => row.id === input.id && row.company_id === input.company_id) : null;
     if (updating && !original) throw new Error("AI任务不存在或归属改变");
@@ -4225,6 +4228,8 @@ async function browserInvoke<T>(
       if (jobType !== "tax_profile_collection" && !proposal) throw new Error("浏览器预览没有可供复核的原生识别结果");
     }
     const record = updating ? { ...original, status, result_summary: input.result_summary === undefined ? original.result_summary : asPreviewText(input.result_summary) || null, reviewer: "本地预览用户", updated_at: now } : { ...original, id: original?.id || browserAgencyId("automation-job"), company_id: companyId, company_name: original?.company_name || browserAgencyCompanyName(companyId, null), period, job_type: jobType, source_module: original?.source_module || asPreviewText(input.source_module).trim(), source_id: original?.source_id || asPreviewText(input.source_id) || null, source_file: original?.source_file || asPreviewText(input.source_file) || null, suggestion_no: original?.suggestion_no || asPreviewText(input.suggestion_no) || null, debit_subject: original?.debit_subject || asPreviewText(input.debit_subject) || null, credit_subject: original?.credit_subject || asPreviewText(input.credit_subject) || null, suggestion_amount: original?.suggestion_amount ?? (input.suggestion_amount == null ? null : exactAiAmount(input.suggestion_amount)), generated_voucher_id: original?.generated_voucher_id || null, generated_voucher_number: original?.generated_voucher_number || null, status, confidence: original?.confidence ?? null, result_summary: asPreviewText(input.result_summary, original?.result_summary || "") || null, risk_level: risk, reviewer: updating ? "本地预览用户" : null, created_by: original?.created_by || "本地预览用户", created_at: original?.created_at || now, updated_at: now };
+    const category = updating ? status === 'failed' ? input.failure_category ?? original.failure_category ?? null : null : input.failure_category ?? null;
+    Object.assign(record, { failure_category: category });
     if (!companyId || !record.job_type || !record.source_module) throw new Error("AI任务账套、类型和来源不能为空");
     if (proposal) {
       exactAiAmount(record.suggestion_amount);

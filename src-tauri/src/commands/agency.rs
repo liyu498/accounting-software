@@ -1336,6 +1336,7 @@ pub async fn get_agency_automation_jobs(
             j.status,
             j.confidence,
             j.result_summary,
+            j.failure_category,
             j.risk_level,
             j.reviewer,
             j.created_by,

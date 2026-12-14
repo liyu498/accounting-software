@@ -3,6 +3,7 @@ import { automationJobSnapshot, aiProviderSnapshot } from "../aiOperationsWorkfl
 import type { ApiResponse } from './shared';
 
 export interface AutomationJob {
+  failureCategory: string | null;
   id: string;
   companyId: string;
   companyName: string | null;
@@ -235,6 +236,7 @@ export interface OperationAuditLog {
 }
 
 export type RawAutomationJob = {
+  failure_category?: string | null;
   id: string;
   company_id: string;
   company_name: string | null;
@@ -467,6 +469,7 @@ export type RawOperationAuditLog = {
 };
 
 export const mapAutomationJob = (item: RawAutomationJob): AutomationJob => ({
+  failureCategory: item.failure_category ?? null,
   id: item.id,
   companyId: item.company_id,
   companyName: item.company_name,
@@ -719,6 +722,7 @@ export const automationApi = {
   },
 
   createAutomationJob: async (input: {
+    failureCategory?: string | null;
     companyId: string;
     period?: string;
     jobType: string;
@@ -741,6 +745,7 @@ export const automationApi = {
           company_id: input.companyId,
           period: input.period,
           job_type: input.jobType,
+          failure_category: input.failureCategory,
           source_module: input.sourceModule,
           source_id: input.sourceId,
           source_file: input.sourceFile,
@@ -762,6 +767,7 @@ export const automationApi = {
   },
 
   updateAutomationJobStatus: async (input: {
+    failureCategory?: string | null;
     id: string;
     companyId: string;
     status: string;
@@ -782,6 +788,7 @@ export const automationApi = {
           risk_level: input.riskLevel,
           expected_job: input.expectedJob ? automationJobSnapshot(input.expectedJob) : undefined,
           expected_run: input.expectedRun,
+          failure_category: input.failureCategory,
         },
       })) as RawAutomationJob;
       return { success: true, data: mapAutomationJob(result) };

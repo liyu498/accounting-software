@@ -142,6 +142,19 @@ test('account menu remains named when its username is hidden on narrow screens',
   const desktopShell = read('src/components/layout/DesktopShell.tsx')
   assert.match(desktopShell, /<button\b[^>]*aria-label=\{`\$\{user\?\.username \|\| 'admin'\} 账户菜单`\}[^>]*aria-expanded=\{showUserMenu\}/)
 })
+test('P3-A AI inspection is layered, read-only and keeps confirmation dialogs', () => {
+  const source = read('src/pages/operations/AiRecordWorkspace.tsx')
+  assert.match(source, /<DetailDrawer\b/)
+  assert.match(source, /widthClass="max-w-3xl"/)
+  for (const label of ['执行摘要与失败说明', '展开层', '证据层']) assert.ok(source.includes(`aria-label="${label}"`))
+  const body = source.slice(source.indexOf('{viewing && !popup && <DetailDrawer'), source.indexOf('</DetailDrawer>'))
+  assert.doesNotMatch(body, /<(input|select|textarea)\b/)
+  assert.match(source, /\{popup && <DocumentDialog/)
+  assert.match(source, /AttachmentOriginalPreview/)
+  for (const token of ['transition-colors', 'border-neutral-500', 'divide-neutral-500']) assert.equal(source.includes(token), false)
+  assert.ok(read('src/lib/aiOperationsWorkflow.js').includes('row?.record?.company_id === job.companyId'))
+  assert.ok(read('src/lib/aiOperationsWorkflow.js').includes('row.record.period === job.period'))
+})
 
 test('deduplicated page navigation stays registered and searchable with stable ARIA names', async () => {
   const source = ts.transpileModule(read('src/lib/navigationConfig.ts'), {

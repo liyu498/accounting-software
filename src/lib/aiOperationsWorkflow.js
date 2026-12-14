@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js'
+import { validateAutomationJobFailureCategory } from './automationJob.js'
 import { selectableAccountSubjects, validateAccountSubjects } from './companyAccountMapping.js'
 export const aiPreviewKey = 'accounting-preview-agency-data-v1'
 export const recognitionTypes = ['invoice_recognition', 'document_ocr', 'classification', 'bank_statement_recognition', 'receipt_recognition', 'document_recognition', 'payroll_recognition']
@@ -19,6 +20,7 @@ export function validateAiJobs(rows, scope) {
     if (![row.jobType, row.status, row.sourceModule, row.riskLevel].every(text) || !['companyName', 'sourceId', 'sourceFile', 'suggestionNo', 'debitSubject', 'creditSubject', 'generatedVoucherId', 'generatedVoucherNumber', 'resultSummary', 'reviewer', 'createdBy', 'createdAt', 'updatedAt'].every(key => optionalText(row[key]))) throw new Error('AI任务字段无效')
     if (row.confidence !== null && (!Number.isFinite(row.confidence) || row.confidence < 0 || row.confidence > 1)) throw new Error('AI置信度无效，须为0至1或未知')
     if (row.suggestionAmount !== null && !Number.isFinite(row.suggestionAmount)) throw new Error('AI建议金额无效')
+    validateAutomationJobFailureCategory(row.failureCategory)
   }
   return rows
 }
@@ -37,7 +39,7 @@ export async function readAiWorkspace(scope, api, call) {
   const accounts = validateAccountSubjects(await call('get_account_codes', { companyId: scope.companyId }), scope.companyId)
   return { jobs: jobs.data, providers: validateAiProviders(providers.data, scope), accounts, subjects: selectableAccountSubjects(accounts, scope.companyId) }
 }
-const jobPairs = [['companyId','company_id'],['companyName','company_name'],['jobType','job_type'],['sourceModule','source_module'],['sourceId','source_id'],['sourceFile','source_file'],['suggestionNo','suggestion_no'],['debitSubject','debit_subject'],['creditSubject','credit_subject'],['suggestionAmount','suggestion_amount'],['generatedVoucherId','generated_voucher_id'],['generatedVoucherNumber','generated_voucher_number'],['resultSummary','result_summary'],['riskLevel','risk_level'],['createdBy','created_by'],['createdAt','created_at'],['updatedAt','updated_at']]
+const jobPairs = [['failureCategory','failure_category'],['companyId','company_id'],['companyName','company_name'],['jobType','job_type'],['sourceModule','source_module'],['sourceId','source_id'],['sourceFile','source_file'],['suggestionNo','suggestion_no'],['debitSubject','debit_subject'],['creditSubject','credit_subject'],['suggestionAmount','suggestion_amount'],['generatedVoucherId','generated_voucher_id'],['generatedVoucherNumber','generated_voucher_number'],['resultSummary','result_summary'],['riskLevel','risk_level'],['createdBy','created_by'],['createdAt','created_at'],['updatedAt','updated_at']]
 export function automationJobSnapshot(row) {
   return { id: row.id, period: row.period, status: row.status, confidence: row.confidence, reviewer: row.reviewer, ...Object.fromEntries(jobPairs.map(([camel, raw]) => [raw, row[camel] ?? null])) }
 }
@@ -60,6 +62,12 @@ export async function readRecognitionRuns(scope, job, invoke) {
   if (!Array.isArray(rows) || new Set(rows.map(row=>row?.id)).size !== rows.length || rows.some(row=>!row || row.company_id!==scope.companyId || row.job_id!==job.id || !text(row.id) || !['running','pending_review','failed'].includes(row.status))) throw new Error('识别执行记录不属于当前任务或字段无效')
   return rows.map(row=>({...row, document:recognitionDocument(row)}))
 }
+export function matchingAiOriginals(rows, job) {
+  if (!Array.isArray(rows)) throw new Error('归档原件列表无效')
+  const name = job.sourceFile?.split(/[\\/]/).pop()
+  return rows.filter(row => row?.record?.company_id === job.companyId && row.record.period === job.period && row.original_state === 'stored' &&
+    (Boolean(job.sourceId) && [row.record.id, row.record.related_document].includes(job.sourceId) || Boolean(name) && row.record.file_name === name))
+}
 export function readAiPreviewDocument(storage) {
   if (!storage) throw new Error('浏览器AI存储不可用')
   let value
@@ -69,11 +77,13 @@ export function readAiPreviewDocument(storage) {
     if (value[key] === undefined) value[key] = []
     const rows = value[key]
     if (!Array.isArray(rows) || rows.some(row=>!row || !text(row.id) || !text(row.company_id)) || new Set(rows.map(row=>row.id)).size!==rows.length) throw new Error('浏览器AI资料无效或标识重复')
+    if (key === 'automationJobs') rows.forEach(row => validateAutomationJobFailureCategory(row.failure_category ?? null))
   }
   return value
 }
 export function saveAiPreviewRecord(storage, kind, record, original) {
   if (!['automationJobs','aiProviderConfigs'].includes(kind) || !record || !text(record.id) || !text(record.company_id)) throw new Error('AI保存对象无效')
+  if (kind === 'automationJobs') validateAutomationJobFailureCategory(record.failure_category ?? null)
   const document = readAiPreviewDocument(storage), rows = document[kind], index = rows.findIndex(row=>row.id===record.id)
   if (original) {
     const actual = rows[index]

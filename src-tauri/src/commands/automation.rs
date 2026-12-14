@@ -32,6 +32,185 @@ mod ai_record_workflow_tests {
     use super::*;
     use tauri::Manager;
     #[tokio::test]
+    async fn recognition_failure_persists_category_with_run_and_audit() {
+        let (db, path, _) = fixture().await;
+        let mut value = create_input();
+        value["job_type"] = json!("invoice_recognition");
+        value["status"] = json!("queued");
+        let job = super::super::automation_records::create(
+            db.pool(),
+            serde_json::from_value(value).unwrap(),
+            "actor",
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO ai_provider_configs(id,company_id,provider_name,provider_type,endpoint,model,credential_env,created_by,updated_by) VALUES('provider','a','test','generic_json','https://example.com','model','AI_TEST','actor','actor')").execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO ai_provider_runs(id,job_id,company_id,provider_config_id,provider_name,model,source_file_name,source_checksum,request_fingerprint,status,executed_by) VALUES('run',?,'a','provider','test','model','source.pdf','source','request','running','actor')").bind(&job.id).execute(db.pool()).await.unwrap();
+        fail_ai_provider_run(
+            db.pool(),
+            "run",
+            &job.id,
+            "a",
+            "actor",
+            "isolated failure",
+            Some(503),
+        )
+        .await
+        .unwrap();
+        let saved = get_automation_job_by_id(&job.id, &db).await.unwrap();
+        assert_eq!(saved.status, "failed");
+        assert_eq!(
+            saved.failure_category.as_deref(),
+            Some("recognition_failed")
+        );
+        let run_status: String =
+            sqlx::query_scalar("SELECT status FROM ai_provider_runs WHERE id='run'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(run_status, "failed");
+        let logs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM operation_audit_logs WHERE object_ref=? AND result='failure'",
+        )
+        .bind(&job.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(logs, 1);
+        finish(db, path).await;
+    }
+    #[tokio::test]
+    async fn failure_categories_are_validated_preserved_cleared_and_snapshot_checked() {
+        let (db, path, _) = fixture().await;
+        for category in [
+            None,
+            Some("recognition_failed"),
+            Some("match_ambiguous"),
+            Some("voucher_number_conflict"),
+        ] {
+            let mut value = create_input();
+            value["failure_category"] = json!(category);
+            let row = super::super::automation_records::create(
+                db.pool(),
+                serde_json::from_value(value).unwrap(),
+                "test-actor",
+            )
+            .await
+            .unwrap();
+            assert_eq!(row.failure_category.as_deref(), category);
+            let request =
+                json!({"id":row.id,"company_id":"a","status":"confirmed","expected_job":row});
+            let saved = super::super::automation_records::review(
+                db.pool(),
+                serde_json::from_value(request).unwrap(),
+                "reviewer",
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved.failure_category, None);
+        }
+        for category in ["", "unknown", "Recognition_failed", " recognition_failed"] {
+            let mut value = create_input();
+            value["failure_category"] = json!(category);
+            assert!(super::super::automation_records::create(
+                db.pool(),
+                serde_json::from_value(value).unwrap(),
+                "actor"
+            )
+            .await
+            .is_err());
+        }
+        for (original, supplied, expected) in [
+            (None, None, None),
+            (Some("match_ambiguous"), None, Some("match_ambiguous")),
+            (
+                None,
+                Some("voucher_number_conflict"),
+                Some("voucher_number_conflict"),
+            ),
+        ] {
+            let value = json!({"company_id":"a","period":"2026-11","job_type":"tax_profile_collection","source_module":"original","failure_category":original});
+            let row = super::super::automation_records::create(
+                db.pool(),
+                serde_json::from_value(value).unwrap(),
+                "actor",
+            )
+            .await
+            .unwrap();
+            let request = json!({"id":row.id,"company_id":"a","status":"failed","failure_category":supplied,"expected_job":row});
+            let mut invalid = request.clone();
+            invalid["failure_category"] = json!("invalid");
+            assert!(super::super::automation_records::review(
+                db.pool(),
+                serde_json::from_value(invalid).unwrap(),
+                "reviewer"
+            )
+            .await
+            .is_err());
+            let mut stale = request.clone();
+            stale["expected_job"]["failure_category"] = json!("recognition_failed");
+            assert!(super::super::automation_records::review(
+                db.pool(),
+                serde_json::from_value(stale).unwrap(),
+                "reviewer"
+            )
+            .await
+            .is_err());
+            let saved = super::super::automation_records::review(
+                db.pool(),
+                serde_json::from_value(request).unwrap(),
+                "reviewer",
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved.failure_category.as_deref(), expected);
+        }
+        finish(db, path).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_failure_category_migration_is_idempotent_and_preserves_jobs() {
+        let (db, path, _) = fixture().await;
+        // Reopening runs standard-account migrations; use a complete real chart, not the four-code workflow fixture.
+        let mut tx = db.pool().begin().await.unwrap();
+        Database::insert_account_codes_for_system(&mut tx, "a", "enterprise")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let job = super::super::automation_records::create(
+            db.pool(),
+            serde_json::from_value(create_input()).unwrap(),
+            "actor",
+        )
+        .await
+        .unwrap();
+        sqlx::query("ALTER TABLE automation_jobs DROP COLUMN failure_category")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        db.pool().close().await;
+        let migrated = Database::new(path.clone()).await.unwrap();
+        let row = get_automation_job_by_id(&job.id, &migrated).await.unwrap();
+        assert_eq!(row.failure_category, None);
+        assert_eq!(row.suggestion_amount, job.suggestion_amount);
+        sqlx::query("UPDATE automation_jobs SET failure_category='match_ambiguous' WHERE id=?")
+            .bind(&job.id)
+            .execute(migrated.pool())
+            .await
+            .unwrap();
+        migrated.pool().close().await;
+        let reopened = Database::new(path.clone()).await.unwrap();
+        assert_eq!(
+            get_automation_job_by_id(&job.id, &reopened)
+                .await
+                .unwrap()
+                .failure_category
+                .as_deref(),
+            Some("match_ambiguous")
+        );
+        finish(reopened, path).await;
+    }
+    #[tokio::test]
     async fn signed_suggestion_confirmation_is_scoped_atomic_and_cannot_be_repeated() {
         let (db, path, token) = fixture().await;
         let app = tauri::test::mock_app();
@@ -879,6 +1058,7 @@ async fn get_automation_job_by_id(id: &str, db: &Database) -> Result<AutomationJ
             j.status,
             j.confidence,
             j.result_summary,
+            j.failure_category,
             j.risk_level,
             j.reviewer,
             j.created_by,
@@ -927,7 +1107,7 @@ async fn fail_ai_provider_run(
     .map_err(|error| format!("更新识别失败记录失败: {error}"))?;
     sqlx::query(
         r#"UPDATE automation_jobs
-           SET status = 'failed', result_summary = ?, risk_level = 'high', updated_at = datetime('now')
+           SET status = 'failed', failure_category = 'recognition_failed', result_summary = ?, risk_level = 'high', updated_at = datetime('now')
            WHERE id = ? AND company_id = ?"#,
     )
     .bind(format!("识别执行失败：{safe_message}"))
@@ -1377,7 +1557,7 @@ pub async fn run_ai_recognition_job(
     sqlx::query(
         r#"UPDATE automation_jobs
            SET status = 'pending_review', confidence = ?, result_summary = ?, risk_level = ?,
-               reviewer = NULL, updated_at = datetime('now')
+               reviewer = NULL, failure_category = NULL, updated_at = datetime('now')
            WHERE id = ? AND company_id = ?"#,
     )
     .bind(parsed.confidence)
@@ -2588,6 +2768,7 @@ pub async fn get_automation_jobs(
             j.status,
             j.confidence,
             j.result_summary,
+            j.failure_category,
             j.risk_level,
             j.reviewer,
             j.created_by,

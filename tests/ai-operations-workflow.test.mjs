@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildAiVoucherSuggestionPrefill } from '../src/lib/aiVoucherSuggestionWorkflow.js'
 const workflow = await import('../src/lib/aiOperationsWorkflow.js').catch(() => ({}))
+import { automationJobFailureCategories, automationJobFailureCategoryLabel, automationJobFailureNextStep } from '../src/lib/automationJob.js'
 const scope = { companyId: 'a', period: '2026-11', periodId: 'p' }
 const accounts = [{ company_id: 'a', code: 'EXP', name: '费用', is_enabled: 1, is_detail: 1, parent_code: null }, { company_id: 'a', code: 'CASH', name: '现金', is_enabled: 1, is_detail: 1, parent_code: null }]
-const job = { id: 'j', companyId: 'a', companyName: '测试', period: scope.period, jobType: 'voucher_suggestion', sourceModule: '来源', sourceId: 'original', sourceFile: null, suggestionNo: 'S1', debitSubject: 'EXP', creditSubject: 'CASH', suggestionAmount: -0.29, generatedVoucherId: null, generatedVoucherNumber: null, status: 'confirmed', confidence: null, resultSummary: '冲回', riskLevel: 'normal', reviewer: '复核员', createdBy: '登记员', createdAt: '', updatedAt: '' }
+const job = { failureCategory: null, id: 'j', companyId: 'a', companyName: '测试', period: scope.period, jobType: 'voucher_suggestion', sourceModule: '来源', sourceId: 'original', sourceFile: null, suggestionNo: 'S1', debitSubject: 'EXP', creditSubject: 'CASH', suggestionAmount: -0.29, generatedVoucherId: null, generatedVoucherNumber: null, status: 'confirmed', confidence: null, resultSummary: '冲回', riskLevel: 'normal', reviewer: '复核员', createdBy: '登记员', createdAt: '', updatedAt: '' }
 test('AI voucher prefill supports exact signed cents and refuses name-based subject guesses', () => {
   const prefill = buildAiVoucherSuggestionPrefill({ job, accounts, periodLabel: scope.period, companyId: scope.companyId })
   assert.deepEqual(prefill.entries.map(row => row.amount), ['-0.29', '-0.29'])
@@ -16,6 +17,31 @@ test('AI collections reject cross-period rows and out-of-range confidence instea
   assert.equal(workflow.validateAiJobs([job], scope).length, 1)
   assert.throws(() => workflow.validateAiJobs([{ ...job, period: '2026-10' }], scope), /账期/)
   assert.throws(() => workflow.validateAiJobs([{ ...job, confidence: 4 }], scope), /置信度/)
+})
+test('AI failure categories are exact, snapshot-bound and preserved in preview records', () => {
+  assert.deepEqual(automationJobFailureCategories, ['recognition_failed', 'match_ambiguous', 'voucher_number_conflict'])
+  for (const [index, category] of automationJobFailureCategories.entries()) {
+    const current = { ...job, failureCategory: category }
+    assert.equal(workflow.validateAiJobs([current], scope)[0].failureCategory, category)
+    assert.equal(workflow.automationJobSnapshot(current).failure_category, category)
+    assert.equal(automationJobFailureCategoryLabel(category), ['识别失败', '匹配不确定', '凭证号冲突'][index])
+    assert.equal(automationJobFailureNextStep(category), ['重新识别', '去匹配', '去整理断号'][index])
+    assert.throws(() => workflow.assertAiCurrent(job, current), /变化/)
+  }
+  for (const failureCategory of [undefined, '', 'unknown', 1, false, {}, ' recognition_failed']) assert.throws(() => workflow.validateAiJobs([{ ...job, failureCategory }], scope), /分类/)
+  const values = new Map(), storage = { getItem: k => values.get(k) || null, setItem: (k,v) => values.set(k,v) }
+  workflow.saveAiPreviewRecord(storage, 'automationJobs', { id: 'j', company_id: 'a', failure_category: 'match_ambiguous' })
+  assert.equal(workflow.readAiPreviewDocument(storage).automationJobs[0].failure_category, 'match_ambiguous')
+  const before = [...values.values()][0]
+  assert.throws(() => workflow.saveAiPreviewRecord(storage, 'automationJobs', { id: 'bad', company_id: 'a', failure_category: 'invalid' }), /分类/)
+  assert.equal([...values.values()][0], before)
+})
+test('AI archived originals require matching identity or file and exact company and period', () => {
+  const row = { record: { id: 'original', company_id: 'a', period: scope.period, file_name: 'source.pdf' }, original_state: 'stored' }
+  const current = { ...job, sourceFile: '/archive/source.pdf' }
+  assert.deepEqual(workflow.matchingAiOriginals([row], current), [row])
+  for (const other of [{ ...row, record: { ...row.record, company_id: 'b' } }, { ...row, record: { ...row.record, period: '2026-10' } }, { ...row, original_state: 'missing' }, { ...row, original_state: 'deleted' }]) assert.deepEqual(workflow.matchingAiOriginals([other], current), [])
+  assert.deepEqual(workflow.matchingAiOriginals([row], { ...job, sourceId: null, sourceFile: null }), [])
 })
 test('only the three implemented recognition protocols expose an executable action', () => {
   assert.equal(typeof workflow.canRunAiRecognition, 'function', 'executable protocols must not be guessed from labels')
