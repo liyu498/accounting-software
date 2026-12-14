@@ -53,7 +53,7 @@ async fn audit_reader_preserves_full_company_history() {
     .await
     .is_err());
     sqlx::query(
-        "UPDATE operation_audit_logs SET created_at='legacy-unverified-time' WHERE id='event-225'",
+        "INSERT INTO operation_audit_logs(id,company_id,module_name,action,created_at) VALUES('legacy-event','a','凭证','旧时间记录','legacy-unverified-time')",
     )
     .execute(db.pool())
     .await
@@ -69,7 +69,7 @@ async fn audit_reader_preserves_full_company_history() {
     assert_eq!(
         legacy
             .iter()
-            .find(|r| r.id == "event-225")
+            .find(|r| r.id == "legacy-event")
             .unwrap()
             .created_at,
         "legacy-unverified-time"
@@ -94,7 +94,7 @@ async fn audit_reader_preserves_full_company_history() {
         .await
         .unwrap()
         .len(),
-        225
+        226
     );
     assert!(super::automation::get_operation_audit_logs(
         Some("b".into()),
@@ -112,5 +112,8 @@ async fn audit_reader_preserves_full_company_history() {
     )
     .await
     .is_err());
+    for sql in ["DELETE FROM operation_audit_logs WHERE id='event-1'", "UPDATE operation_audit_logs SET action='tampered' WHERE id='event-1'", "INSERT OR REPLACE INTO operation_audit_logs(id,company_id,module_name,action) VALUES('event-1','a','凭证','tampered')"] {
+        assert!(sqlx::query(sql).execute(db.pool()).await.is_err());
+    }
     super::currency_valuation_tests::cleanup(db, path).await;
 }

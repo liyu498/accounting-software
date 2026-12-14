@@ -10,6 +10,8 @@ for (const chunk of chunks) {
   assert.equal(fs.statSync(path.join('dist', chunk.fileName)).size, chunk.bytes, `Stale bundle metrics: ${chunk.fileName}`)
 }
 for (const chunk of application) assert.ok(chunk.bytes < 500_000, `Application chunk exceeds 500 kB: ${chunk.fileName} (${chunk.bytes})`)
+const approvals = application.find(chunk => chunk.modules.includes('src/lib/api/approvals.ts'))
+assert.ok(approvals && /\/app-api-approvals-/.test(approvals.fileName) && approvals.bytes < 500_000, 'Missing bounded approval API chunk')
 const engines = chunks.filter(chunk => chunk.modules.some(id => /node_modules\/pdfjs-dist\/.*\/pdf\.mjs$/.test(id)))
 assert.equal(engines.length, 1, 'Expected one separate PDF engine')
 assert.ok(engines[0].modules.every(id => !id.startsWith('src/')), 'PDF vendor includes application code')

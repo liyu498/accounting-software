@@ -18,6 +18,72 @@ pub enum DbError {
 pub type DbPool = Pool<Sqlite>;
 pub(crate) const LATEST_SCHEMA_VERSION: i64 = 28;
 
+const AUDIT_EVIDENCE_COLUMNS: &str = r#"
+    id TEXT PRIMARY KEY,
+    company_id TEXT,
+    module_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    object_ref TEXT,
+    risk_level TEXT NOT NULL DEFAULT 'normal',
+    result TEXT NOT NULL DEFAULT 'success',
+    detail TEXT,
+    operator TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+"#;
+const APPROVAL_EVIDENCE_COLUMNS: &str = r#"
+    id TEXT PRIMARY KEY NOT NULL,
+    company_id TEXT NOT NULL,
+    period TEXT NOT NULL CHECK (period GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]' AND substr(period,1,4) <> '0000' AND substr(period,6,2) BETWEEN '01' AND '12'),
+    period_id TEXT NOT NULL,
+    action_code TEXT NOT NULL,
+    authorization_level TEXT NOT NULL CHECK (authorization_level IN ('L0','L1','L2','L3')),
+    initiator_kind TEXT NOT NULL CHECK (initiator_kind='agent'),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','expired')),
+    target_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(target_ids_json) AND json_type(target_ids_json)='array'),
+    summary_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(summary_json) AND json_type(summary_json)='object'),
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_refs_json) AND json_type(evidence_refs_json)='array'),
+    snapshot_fingerprint TEXT NOT NULL CHECK (length(trim(snapshot_fingerprint))>0),
+    allow_similar_draft INTEGER NOT NULL DEFAULT 0 CHECK (allow_similar_draft IN (0,1) AND (allow_similar_draft=0 OR (authorization_level='L1' AND status='approved'))),
+    decision_reason TEXT,
+    rule_suggestion_status TEXT CHECK (rule_suggestion_status IS NULL OR (rule_suggestion_status='pending_review' AND authorization_level='L1' AND status='rejected')),
+    created_by TEXT NOT NULL CHECK (length(trim(created_by))>0),
+    decided_by TEXT,
+    decided_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    CHECK (status<>'rejected' OR length(trim(COALESCE(decision_reason,'')))>0),
+    CHECK ((status='pending' AND decided_by IS NULL AND decided_at IS NULL AND decision_reason IS NULL AND rule_suggestion_status IS NULL) OR
+           (status<>'pending' AND length(trim(COALESCE(decided_by,'')))>0 AND length(trim(COALESCE(decided_at,'')))>0)),
+    CHECK (NOT (authorization_level='L1' AND status='rejected') OR rule_suggestion_status IS 'pending_review')
+"#;
+const EVIDENCE_TABLES: [(&str, &str); 2] = [
+    ("operation_audit_logs", AUDIT_EVIDENCE_COLUMNS),
+    ("approval_records", APPROVAL_EVIDENCE_COLUMNS),
+];
+const EVIDENCE_INDEXES: [&str; 3] = [
+    "CREATE INDEX IF NOT EXISTS idx_audit_logs_company_module ON operation_audit_logs(company_id,module_name)",
+    "CREATE INDEX IF NOT EXISTS idx_approval_records_scope ON approval_records(company_id,period,status)",
+    "CREATE INDEX IF NOT EXISTS idx_approval_records_fingerprint ON approval_records(company_id,action_code,snapshot_fingerprint)",
+];
+const EVIDENCE_TRIGGERS: [(&str, &str); 6] = [
+    ("trg_operation_audit_logs_no_delete", "CREATE TRIGGER IF NOT EXISTS trg_operation_audit_logs_no_delete BEFORE DELETE ON operation_audit_logs BEGIN SELECT RAISE(ABORT, '操作审计日志禁止删除'); END"),
+    ("trg_operation_audit_logs_no_update", "CREATE TRIGGER IF NOT EXISTS trg_operation_audit_logs_no_update BEFORE UPDATE ON operation_audit_logs BEGIN SELECT RAISE(ABORT, '操作审计日志禁止修改'); END"),
+    ("trg_operation_audit_logs_no_replace", "CREATE TRIGGER IF NOT EXISTS trg_operation_audit_logs_no_replace BEFORE INSERT ON operation_audit_logs WHEN EXISTS(SELECT 1 FROM operation_audit_logs WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT, '操作审计日志禁止覆盖'); END"),
+    ("trg_approval_records_no_delete", "CREATE TRIGGER IF NOT EXISTS trg_approval_records_no_delete BEFORE DELETE ON approval_records BEGIN SELECT RAISE(ABORT, '审批记录禁止删除'); END"),
+    ("trg_approval_records_no_replace", "CREATE TRIGGER IF NOT EXISTS trg_approval_records_no_replace BEFORE INSERT ON approval_records WHEN EXISTS(SELECT 1 FROM approval_records WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT, '审批记录禁止覆盖'); END"),
+    ("trg_approval_records_single_decision", r#"CREATE TRIGGER IF NOT EXISTS trg_approval_records_single_decision BEFORE UPDATE ON approval_records
+       WHEN OLD.status<>'pending' OR NEW.status NOT IN ('approved','rejected','expired') OR
+         NEW.id IS NOT OLD.id OR NEW.company_id IS NOT OLD.company_id OR NEW.period IS NOT OLD.period OR NEW.period_id IS NOT OLD.period_id OR
+         NEW.action_code IS NOT OLD.action_code OR NEW.authorization_level IS NOT OLD.authorization_level OR NEW.initiator_kind IS NOT OLD.initiator_kind OR
+         NEW.target_ids_json IS NOT OLD.target_ids_json OR NEW.summary_json IS NOT OLD.summary_json OR NEW.evidence_refs_json IS NOT OLD.evidence_refs_json OR
+         NEW.snapshot_fingerprint IS NOT OLD.snapshot_fingerprint OR NEW.created_by IS NOT OLD.created_by OR NEW.created_at IS NOT OLD.created_at
+       BEGIN SELECT RAISE(ABORT, '审批记录仅允许一次不可变决策'); END"#),
+];
+
+#[cfg(test)]
+#[path = "db_evidence_retention_tests.rs"]
+mod evidence_retention_tests;
+
 #[cfg(unix)]
 pub(crate) fn secure_private_directory(path: &Path) -> Result<(), std::io::Error> {
     use std::os::unix::fs::PermissionsExt;
@@ -1373,6 +1439,189 @@ impl Database {
             return Err(DbError::Business(format!(
                 "数据库迁移未达到目标版本：当前 {current_version}，目标 {LATEST_SCHEMA_VERSION}"
             )));
+        }
+        Ok(())
+    }
+
+    async fn install_evidence_guards(c: &mut sqlx::SqliteConnection) -> Result<(), DbError> {
+        for statement in EVIDENCE_INDEXES
+            .iter()
+            .copied()
+            .chain(EVIDENCE_TRIGGERS.iter().map(|(_, sql)| *sql))
+        {
+            sqlx::query(statement).execute(&mut *c).await?;
+        }
+        Ok(())
+    }
+
+    async fn evidence_has_foreign_keys(
+        c: &mut sqlx::SqliteConnection,
+        table: &str,
+    ) -> Result<bool, DbError> {
+        Ok(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM pragma_foreign_key_list(?)")
+                .bind(table)
+                .fetch_one(c)
+                .await?
+                != 0,
+        )
+    }
+
+    async fn rebuild_evidence_table(
+        c: &mut sqlx::SqliteConnection,
+        table: &str,
+        columns: &str,
+    ) -> Result<i64, DbError> {
+        let temporary = format!("__p3b2_{table}");
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM \"{table}\""))
+            .fetch_one(&mut *c)
+            .await?;
+        let objects: Vec<(String, String, String)> = sqlx::query_as("SELECT type,name,sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name")
+            .bind(table).fetch_all(&mut *c).await?;
+        for (_, name, _) in objects.iter().filter(|(kind, name, _)| {
+            kind == "trigger"
+                && EVIDENCE_TRIGGERS
+                    .iter()
+                    .any(|(expected, _)| expected == name)
+        }) {
+            sqlx::query(&format!("DROP TRIGGER IF EXISTS \"{name}\""))
+                .execute(&mut *c)
+                .await?;
+        }
+        // Both the canonical DDL and the replacement DDL use the same column contract.
+        // A name collision or unexpected legacy column must abort, never discard history.
+        sqlx::query(&format!("CREATE TABLE \"{temporary}\" ({columns})"))
+            .execute(&mut *c)
+            .await?;
+        type Column = (i64, String, String, i64, Option<String>, i64);
+        let schema =
+            "SELECT cid,name,type,\"notnull\",dflt_value,pk FROM pragma_table_info(?) ORDER BY cid";
+        let old: Vec<Column> = sqlx::query_as(schema)
+            .bind(table)
+            .fetch_all(&mut *c)
+            .await?;
+        let new: Vec<Column> = sqlx::query_as(schema)
+            .bind(&temporary)
+            .fetch_all(&mut *c)
+            .await?;
+        if old != new {
+            return Err(DbError::Business(format!(
+                "证据表 {table} 列契约不匹配，禁止有损迁移"
+            )));
+        }
+        let projection = std::iter::once("rowid".to_string())
+            .chain(
+                old.iter()
+                    .map(|column| format!("\"{}\"", column.1.replace('"', "\"\""))),
+            )
+            .collect::<Vec<_>>()
+            .join(",");
+        sqlx::query(&format!(
+            "INSERT INTO \"{temporary}\" ({projection}) SELECT {projection} FROM \"{table}\""
+        ))
+        .execute(&mut *c)
+        .await?;
+        let copied: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM \"{temporary}\""))
+            .fetch_one(&mut *c)
+            .await?;
+        for (left, right) in [(table, temporary.as_str()), (temporary.as_str(), table)] {
+            let differences: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM (SELECT {projection} FROM \"{left}\" EXCEPT SELECT {projection} FROM \"{right}\")"))
+                .fetch_one(&mut *c).await?;
+            if copied != count || differences != 0 {
+                return Err(DbError::Business(format!(
+                    "证据表 {table} 行数或内容不一致，迁移已拒绝"
+                )));
+            }
+        }
+        sqlx::query(&format!("DROP TABLE \"{table}\""))
+            .execute(&mut *c)
+            .await?;
+        sqlx::query(&format!(
+            "ALTER TABLE \"{temporary}\" RENAME TO \"{table}\""
+        ))
+        .execute(&mut *c)
+        .await?;
+        for (kind, name, sql) in objects {
+            // Reinstall the six mandatory triggers from the canonical contract, retaining custom objects too.
+            if kind == "trigger"
+                && EVIDENCE_TRIGGERS
+                    .iter()
+                    .any(|(expected, _)| *expected == name)
+            {
+                continue;
+            }
+            sqlx::query(&sql).execute(&mut *c).await?;
+        }
+        Ok(count)
+    }
+
+    async fn ensure_immutable_evidence_schema(pool: &DbPool) -> Result<(), DbError> {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let work = async {
+            let mut rebuilt = Vec::new();
+            for (table, columns) in EVIDENCE_TABLES {
+                sqlx::query(&format!(
+                    "CREATE TABLE IF NOT EXISTS \"{table}\" ({columns})"
+                ))
+                .execute(&mut *tx)
+                .await?;
+                if Self::evidence_has_foreign_keys(&mut tx, table).await? {
+                    rebuilt.push((
+                        table,
+                        Self::rebuild_evidence_table(&mut tx, table, columns).await?,
+                    ));
+                }
+            }
+            Self::install_evidence_guards(&mut tx).await?;
+            for (table, _) in EVIDENCE_TABLES {
+                if Self::evidence_has_foreign_keys(&mut tx, table).await? {
+                    return Err(DbError::Business(format!(
+                        "证据表 {table} 仍有生命周期外键"
+                    )));
+                }
+            }
+            for (table, count) in &rebuilt {
+                let actual: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM \"{table}\""))
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if actual != *count {
+                    return Err(DbError::Business(format!(
+                        "证据表 {table} 提交前行数不一致"
+                    )));
+                }
+            }
+            for (name, _) in EVIDENCE_TRIGGERS {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name=?",
+                )
+                .bind(name)
+                .fetch_one(&mut *tx)
+                .await?;
+                if count != 1 {
+                    return Err(DbError::Business(format!("不可变触发器 {name} 缺失")));
+                }
+            }
+            Ok::<_, DbError>(rebuilt)
+        }
+        .await;
+        let rebuilt = match work {
+            Ok(rebuilt) => rebuilt,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        tx.commit().await?;
+        if !rebuilt.is_empty() {
+            let mut c = pool.acquire().await?;
+            for (table, count) in rebuilt {
+                let actual: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM \"{table}\""))
+                    .fetch_one(&mut *c)
+                    .await?;
+                if actual != count || Self::evidence_has_foreign_keys(&mut c, table).await? {
+                    return Err(DbError::Business(format!("证据表 {table} 提交后校验失败")));
+                }
+            }
         }
         Ok(())
     }
@@ -3150,26 +3399,7 @@ impl Database {
         .execute(pool)
         .await?;
 
-        // Shared audit log for high-risk automation, tax, export, and adapter operations.
-        sqlx::query(
-            r#"
-            CREATE TABLE IF NOT EXISTS operation_audit_logs (
-                id TEXT PRIMARY KEY,
-                company_id TEXT,
-                module_name TEXT NOT NULL,
-                action TEXT NOT NULL,
-                object_ref TEXT,
-                risk_level TEXT NOT NULL DEFAULT 'normal',
-                result TEXT NOT NULL DEFAULT 'success',
-                detail TEXT,
-                operator TEXT,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                FOREIGN KEY (company_id) REFERENCES companies(id)
-            )
-            "#,
-        )
-        .execute(pool)
-        .await?;
+        Self::ensure_immutable_evidence_schema(pool).await?;
 
         // === Additional indexes for performance ===
 
@@ -3299,9 +3529,6 @@ impl Database {
             .execute(pool)
             .await?;
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_adapter_auth_company_type ON adapter_authorizations(company_id, adapter_type)")
-            .execute(pool)
-            .await?;
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_audit_logs_company_module ON operation_audit_logs(company_id, module_name)")
             .execute(pool)
             .await?;
 

@@ -1,4 +1,5 @@
 // Stable public facade. Implementations live in business-domain modules.
+export { approvalsApi } from './api/approvals';
 export type { ApiResponse, ApiMeta, PaginatedResponse } from './api/shared';
 export { authApi } from './api/auth';
 export type { User } from './api/auth';

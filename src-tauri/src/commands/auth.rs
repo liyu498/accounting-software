@@ -82,6 +82,30 @@ struct CommandPermission {
 fn command_permission(command: &str) -> Option<CommandPermission> {
     if matches!(
         command,
+        "get_agent_action_policies"
+            | "get_approval_records"
+            | "create_approval_record"
+            | "decide_approval_record"
+    ) {
+        return Some(CommandPermission {
+            resource: if matches!(
+                command,
+                "get_agent_action_policies" | "get_approval_records"
+            ) {
+                "settings"
+            } else {
+                "vouchers"
+            },
+            action: match command {
+                "create_approval_record" => "create",
+                "decide_approval_record" => "approve",
+                _ => "view",
+            },
+            admin_only: false,
+        });
+    }
+    if matches!(
+        command,
         "register_attachment_originals"
             | "get_attachment_records"
             | "get_attachment_targets"
@@ -1233,12 +1257,26 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(commands.len(), 354, "registered command count changed");
+        assert_eq!(commands.len(), 358, "registered command count changed");
+        for (command, resource, action) in [
+            ("get_agent_action_policies", "settings", "view"),
+            ("get_approval_records", "settings", "view"),
+            ("create_approval_record", "vouchers", "create"),
+            ("decide_approval_record", "vouchers", "approve"),
+        ] {
+            assert!(commands.contains(&command));
+            let permission = command_permission(command).unwrap();
+            assert_eq!((permission.resource, permission.action), (resource, action));
+            assert!(!permission.admin_only);
+        }
         for (command, action) in [
             ("get_local_backup_status", "view"),
             ("cancel_local_backup_restore", "edit"),
         ] {
-            assert!(commands.contains(&command), "backup command must be registered");
+            assert!(
+                commands.contains(&command),
+                "backup command must be registered"
+            );
             let policy = command_permission(command).expect("backup command must be mapped");
             assert_eq!(policy.resource, "settings");
             assert_eq!(policy.action, action);

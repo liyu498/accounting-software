@@ -621,6 +621,7 @@ type BrowserSocialSecurityRecord = {
 };
 
 type BrowserAgencyPreviewData = {
+  approvalRecords?: unknown;
   contracts: BrowserAgencyContract[];
   fees: BrowserAgencyFee[];
   collaborations: BrowserAgencyCollaboration[];
@@ -704,6 +705,8 @@ function loadBrowserAgencyPreviewData(): BrowserAgencyPreviewData {
     if (!parsed || typeof parsed !== "object")
       return emptyBrowserAgencyPreviewData();
     return {
+      // Preserve the approval namespace; only approvalPreview validates and mutates its records.
+      approvalRecords: parsed.approvalRecords,
       contracts: Array.isArray(parsed.contracts)
         ? (parsed.contracts as BrowserAgencyContract[])
         : [],
@@ -1282,6 +1285,35 @@ async function browserInvoke<T>(
   const input = (_args?.input ?? {}) as Record<string, unknown>;
   const filters = (_args ?? {}) as Record<string, unknown>;
   const now = new Date().toISOString();
+  if (['get_agent_action_policies','get_approval_records','create_approval_record','decide_approval_record'].includes(cmd)) {
+    const [{approvalPreview},{useAuthStore},{userHasPermission}]=await Promise.all([import('./approvalPreview'),import('../stores/authStore'),import('./usePermission')]);
+    const state=useAuthStore.getState(),user=state.user,stamp=JSON.stringify(user);
+    if(!state.isAuthenticated||!user)throw new Error('请先登录后访问智能体审批');
+    const check=(companyId:string|null,resource:string,action:string)=>{
+      const current=useAuthStore.getState();
+      if(!current.isAuthenticated||JSON.stringify(current.user)!==stamp)throw new Error('审批期间登录会话已变化');
+      if(current.user?.role!=='admin'&&!userHasPermission(current.user,resource as any,action as any))throw new Error('无权执行审批资源操作');
+      if(companyId){
+        if(!readBrowserPreviewCompanies().some(row=>row.id===companyId&&!row.is_deleted))throw new Error('审批账套不存在或不可访问');
+        // Preview has no authoritative assignment service: non-admin sessions must carry explicit scope or fail closed.
+        if(user.role!=='admin'&&(!Array.isArray((user as any).companyIds)||!(user as any).companyIds.includes(companyId)))throw new Error('预览会话缺少该账套的明确访问授权');
+      }
+    };
+    const period=(companyId:string,label:string,id:string)=>{
+      const company=readBrowserPreviewCompanies().find(row=>row.id===companyId&&row.is_active===1&&!row.is_deleted);
+      const current=readBrowserPreviewPeriods().find(row=>row.id===id&&row.company_id===companyId&&`${row.period_year}-${String(row.period_month).padStart(2,'0')}`===label);
+      if(!company||!current)throw new Error('审批账套、账期或期间标识不一致，或账套已停用');
+    };
+    const targets=(kind:string,ids:string[],companyId:string,label:string,periodId:string)=>{
+      if(kind==='none')return;
+      if(!ids.length)throw new Error('此动作必须明确受影响对象');
+      for(const id of ids){
+        const valid=kind==='company'?id===companyId:kind==='voucher'?readBrowserPreviewVouchers().some(row=>row.id===id&&row.company_id===companyId&&row.period_id===periodId):kind==='period'?id===periodId:kind==='tax_task'?loadBrowserAgencyPreviewData().taxDeclarationTasks.some(row=>row.id===id&&row.company_id===companyId&&row.period===label):false;
+        if(!valid)throw new Error('受影响对象不存在或跨账套、跨期间');
+      }
+    };
+    return approvalPreview(browserStorage(),cmd,_args??{},{actor:user.realName?.trim()?`${user.realName.trim()} (${user.username})`:user.username,check,period,targets}) as T;
+  }
   const data = loadBrowserAgencyPreviewData();
   const firstCompanyId =
     readBrowserPreviewCompanies()[0]?.id || "browser-preview-company";

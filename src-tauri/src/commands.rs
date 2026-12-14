@@ -8,6 +8,9 @@ pub mod agency;
 pub mod agency_closing;
 #[cfg(test)]
 mod agency_closing_tests;
+pub mod approvals;
+#[cfg(test)]
+mod approvals_tests;
 pub mod asset_categories;
 pub mod attachment_originals;
 #[cfg(test)]
@@ -33,6 +36,8 @@ pub mod business_orders;
 pub mod business_tags;
 pub mod companies;
 pub mod company_accounts;
+#[cfg(test)]
+mod company_evidence_retention_tests;
 pub(crate) mod company_profile_records;
 pub mod company_todos;
 pub mod cost_carryover_records;

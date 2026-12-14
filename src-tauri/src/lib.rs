@@ -82,6 +82,10 @@ pub fn run() {
                     commands::auth::check,
                     commands::auth::get_auth_setup_status,
                     commands::auth::initialize_admin,
+                    commands::approvals::get_agent_action_policies,
+                    commands::approvals::get_approval_records,
+                    commands::approvals::create_approval_record,
+                    commands::approvals::decide_approval_record,
                     // Agency operation commands
                     commands::agency::get_agency_service_contracts,
                     commands::agency::create_agency_service_contract,

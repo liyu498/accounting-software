@@ -458,10 +458,27 @@ pub async fn permanent_delete_company(id: String, db: State<'_, Database>) -> Re
 }
 
 async fn permanently_delete_company_record(id: &str, pool: &DbPool) -> Result<(), String> {
+    purge_company_record(id, pool, "manual_permanent_delete").await
+}
+
+const IMMUTABLE_EVIDENCE_TABLES: [&str; 2] = ["operation_audit_logs", "approval_records"];
+
+async fn purge_company_record(id: &str, pool: &DbPool, source: &str) -> Result<(), String> {
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| format!("Failed to start company deletion transaction: {error}"))?;
+
+    let snapshot: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT code,name,deleted_at FROM companies WHERE id=?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    let Some((company_code, company_name, deleted_at)) = snapshot else {
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(());
+    };
 
     sqlx::query("PRAGMA defer_foreign_keys = ON")
         .execute(&mut *tx)
@@ -497,6 +514,9 @@ async fn permanently_delete_company_record(id: &str, pool: &DbPool) -> Result<()
     .map_err(|error| format!("Failed to discover company-scoped tables: {error}"))?;
 
     for table in company_tables {
+        if IMMUTABLE_EVIDENCE_TABLES.contains(&table.as_str()) {
+            continue;
+        }
         if table.is_empty()
             || !table
                 .chars()
@@ -517,6 +537,15 @@ async fn permanently_delete_company_record(id: &str, pool: &DbPool) -> Result<()
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("Failed to delete company: {error}"))?;
+
+    let detail = serde_json::json!({
+        "company_code":company_code,"company_name":company_name,"deleted_at":deleted_at,
+        "source":source,"retained_evidence_tables":IMMUTABLE_EVIDENCE_TABLES,
+    });
+    // These commands have no actor argument. Record the trusted source, not a fabricated operator.
+    sqlx::query("INSERT INTO operation_audit_logs(id,company_id,module_name,action,object_ref,risk_level,result,detail) VALUES(?,?,'账套管理','永久删除账套',?,'high','success',?)")
+        .bind(uuid::Uuid::new_v4().to_string()).bind(id).bind(id).bind(detail.to_string())
+        .execute(&mut *tx).await.map_err(|e|format!("Failed to audit company deletion: {e}"))?;
 
     tx.commit()
         .await
@@ -553,7 +582,7 @@ pub async fn cleanup_expired_companies(db: State<'_, Database>) -> Result<u64, S
     let count = expired.len() as u64;
 
     for (id,) in &expired {
-        permanently_delete_company_record(id, db.pool()).await?;
+        purge_company_record(id, db.pool(), "expired_company_cleanup").await?;
     }
 
     log::info!("Permanently deleted {} expired companies", count);
