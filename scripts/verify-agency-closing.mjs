@@ -12,9 +12,9 @@ const dev=process.env.AGENCY_CLOSING_TEST_URL||'http://127.0.0.1:1514',productio
 let browser,scenes=0,downloads=0
 async function server(base,preview=false){try{if((await fetch(base)).ok)return}catch{}const u=new URL(base),child=spawnNpm(['run',preview?'preview':'dev','--','--host',u.hostname,'--port',u.port,'--strictPort'],{cwd:process.cwd(),stdio:'ignore'});servers.push(child);for(let i=0;i<100;i++){try{if((await fetch(base)).ok)return}catch{}await new Promise(r=>setTimeout(r,200))}throw Error('Server did not start '+base)}
 try{
-  const native=process.cwd()+'/tmp/agency-closing-native.json',unknown=process.cwd()+'/tmp/agency-closing-unknown.json',interrupted=process.cwd()+'/tmp/agency-closing-interrupted.json'
-  execFileSync('cargo',['test','--offline','--manifest-path','src-tauri/Cargo.toml','agency_closing_tests','--','--test-threads=4'],{env:{...process.env,AGENCY_CLOSING_UI_FIXTURE_PATH:native,AGENCY_CLOSING_UNKNOWN_FIXTURE_PATH:unknown,AGENCY_CLOSING_INTERRUPTED_FIXTURE_PATH:interrupted},stdio:'pipe'})
-  const fixture={...JSON.parse(fs.readFileSync(native,'utf8')),unknown:JSON.parse(fs.readFileSync(unknown,'utf8')),...JSON.parse(fs.readFileSync(interrupted,'utf8'))}
+  const native=process.cwd()+'/tmp/agency-closing-native.json',unknown=process.cwd()+'/tmp/agency-closing-unknown.json',interrupted=process.cwd()+'/tmp/agency-closing-interrupted.json',partial=process.cwd()+'/tmp/agency-closing-partial.json'
+  execFileSync('cargo',['test','--offline','--manifest-path','src-tauri/Cargo.toml','agency_closing_tests','--','--test-threads=4'],{env:{...process.env,AGENCY_CLOSING_UI_FIXTURE_PATH:native,AGENCY_CLOSING_UNKNOWN_FIXTURE_PATH:unknown,AGENCY_CLOSING_INTERRUPTED_FIXTURE_PATH:interrupted,AGENCY_CLOSING_PARTIAL_FIXTURE_PATH:partial},stdio:'pipe'})
+  const fixture={...JSON.parse(fs.readFileSync(native,'utf8')),unknown:JSON.parse(fs.readFileSync(unknown,'utf8')),...JSON.parse(fs.readFileSync(interrupted,'utf8')),...JSON.parse(fs.readFileSync(partial,'utf8'))}
   for(const [key,c]of Object.entries(fixture))if(key!=='items')validateAgencyClosingContext(c,c.task.id,'2026-02')
   await server(dev);await server(production,true);fs.mkdirSync('output/playwright',{recursive:true});browser=await chromium.launch({headless:true})
   const context=await browser.newContext({viewport:{width:1440,height:1000},acceptDownloads:true})
@@ -36,7 +36,13 @@ try{
       if(command==='create_agency_batch_tasks'){window.__closingHasNext=true;return{created:1,skipped:0}}
       if(['run_agency_batch_task_precheck','review_agency_batch_task','run_agency_batch_task'].includes(command)){
         if(window.__closingWriteFail)throw Error('实际事务重验失败，已回滚，请重新预检')
-        const next=command==='run_agency_batch_task_precheck'?'checked':command==='review_agency_batch_task'?'approved':args.input.resume?'resumed':'completed';window.__closingStage=next;const task=structuredClone(f[next].task);if(window.__closingBadReceipt)task.period='foreign';return task
+        const partial=window.__closingStage.startsWith('partial_')
+        if(command==='review_agency_batch_task'&&args.input.decision==='approved'){
+          const passing=current().snapshot.report.companies.filter(c=>c.can_close).map(c=>c.company_id),ids=args.input.approved_company_ids??passing
+          if(!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!passing.includes(id)))throw Error('审批范围包含空、重复或阻断企业')
+          if(partial&&JSON.stringify([...ids].sort())!==JSON.stringify(f.partial_approved.results.filter(r=>r.status==='prechecked').map(r=>r.company_id).sort()))throw Error('勾选范围不符合原生部分审批夹具')
+        }
+        const next=partial?(command==='review_agency_batch_task'?'partial_approved':'partial_completed'):command==='run_agency_batch_task_precheck'?'checked':command==='review_agency_batch_task'?'approved':args.input.resume?'resumed':'completed';window.__closingStage=next;const task=structuredClone(f[next].task);if(window.__closingBadReceipt)task.period='foreign';return task
       }
       if(command==='get_export_jobs')return window.__closingExportJobs
       if (command === 'get_local_backup_status') return { scope: 'instance', currentSchemaVersion: 1, automaticIntervalHours: 24, automaticRetention: 7, unreadableVerifications: 0, verifications: [], pendingRestore: null, lastRestoreEvent: null }
@@ -75,6 +81,23 @@ try{
   await flag('__closingReadFail',true);await refresh();await expect(root.getByRole('alert')).toContainText('实际预检来源读取失败');await audit('read-failure');await flag('__closingReadFail',false);await refresh()
   await flag('__closingDelayRead',true);await refresh();await expect.poll(()=>page.evaluate(()=>typeof window.__closingReleaseRead)).toBe('function');await page.getByLabel('机构批量账期',{exact:true}).fill('2026-03');await expect(root).toContainText('2026-03');await page.evaluate(()=>window.__closingReleaseRead());await expect.poll(()=>page.evaluate(()=>window.__closingDone.includes('read'))).toBe(true);await expect(root.getByRole('article')).toHaveCount(0)
   await flag('__closingStage','completed');await page.getByLabel('机构批量账期',{exact:true}).fill('2026-02');await expect(button('新建结账任务')).toBeEnabled();await button('新建结账任务').click();await expect(root.getByRole('combobox',{name:'结账任务',exact:true})).toHaveValue(fixture.next_initial.task.id);await expect(button('执行财务预检')).toBeEnabled();await expect(button('审批通过')).toBeDisabled();await audit('new-after-partial')
+  await flag('__closingHasNext',false);await stage('partial_checked')
+  const included=root.getByRole('checkbox',{name:'纳入本批结账 结账通过企业',exact:true}),excluded=root.getByRole('checkbox',{name:'纳入本批结账 草稿待处理企业',exact:true})
+  await expect(included).toBeChecked();await expect(excluded).toBeChecked();await expect(root.getByRole('checkbox',{name:/未建账期企业/})).toHaveCount(0)
+  await included.uncheck();await excluded.uncheck();await expect(button('审批通过')).toBeDisabled();await expect(root).toContainText('至少勾选一户')
+  await included.check();await button('审批通过').click();await expect(dialog).toContainText('纳入1户，审批排除1户，预检阻断跳过1户');await expect(dialog).toContainText('草稿待处理企业 · 审批排除不结账')
+  const reviewDirectory='output/playwright/p3c-review';fs.mkdirSync(reviewDirectory,{recursive:true});const screenshots=[]
+  for(const theme of ['light','dark']){
+    await page.setViewportSize({width:1440,height:900});await page.evaluate(t=>document.documentElement.classList.toggle('dark',t==='dark'),theme)
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);assert.equal(await dialog.evaluate(n=>n.scrollWidth>n.clientWidth+1),false)
+    const aa=await new AxeBuilder({page}).include('dialog[open]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();assert.deepEqual(aa.violations,[])
+    const file=`${reviewDirectory}/agency-closing-select-${theme}.png`;await page.screenshot({path:file,animations:'disabled'});const bytes=fs.readFileSync(file);assert.equal(bytes.readUInt32BE(16),1440);assert.equal(bytes.readUInt32BE(20),900);screenshots.push(file)
+  }
+  await audit('partial-confirmation',true);await confirm('确认审批通过');await expect(root).toContainText('审批时已排除，本次不结账');await audit('partial-approved')
+  await button('执行已审批结账').click();await expect(dialog).toContainText('审批排除不结账');await confirm('确认逐户结账');await expect(root.getByText('该次执行已结账',{exact:true})).toHaveCount(1);await expect(root.getByText('审批时已排除，本次不结账',{exact:true})).toHaveCount(1);await audit('partial-completed')
+  const partialDownload=page.waitForEvent('download');await button('导出Excel').click();const partialXlsx='output/playwright/agency-closing-partial.xlsx';await(await partialDownload).saveAs(partialXlsx);downloads++
+  const partialSheet=(await readXlsxFile(partialXlsx))[0].data;assert.ok(partialSheet.filter(row=>row[0]==='草稿待处理企业').every(row=>row[14]==='excluded'))
+  fs.writeFileSync(reviewDirectory+'/agency-report.json',JSON.stringify({screenshots,viewport:{width:1440,height:900},nativeLifecycleFixture:true,partialApproval:true,excludedExport:true,realDatabaseWrites:false,sourceModuleInjection:true},null,2)+'\n')
   assert.deepEqual(await page.evaluate(()=>window.__closingUnexpected),[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);await context.close()
   const compiled=await browser.newContext({viewport:{width:1440,height:1000}});await compiled.addInitScript(f=>{if(localStorage.getItem('__agency-closing-seeded'))return;localStorage.setItem('__agency-closing-seeded','1');localStorage.setItem('accounting-preview-companies-v1',JSON.stringify([{id:'good',code:'G',name:'结账预览企业',accounting_system:'small_enterprise',is_active:1,is_deleted:0}]));localStorage.setItem('accounting-preview-periods-v1',JSON.stringify([{id:'good-feb',company_id:'good',period_year:2026,period_month:2,start_date:'2026-02-01',end_date:'2026-02-28',status:'open'}]));localStorage.setItem('accounting-workspace-selection-v1',JSON.stringify({companyId:'good',periodId:'good-feb'}));localStorage.setItem('accounting-agency-batch-period-v1','2026-02');localStorage.setItem('accounting-preview-agency-data-v1',JSON.stringify({batchTasks:[{...f.initial.task,id:'preview-close'}],batchTaskItems:[]}))},fixture)
   const prod=await compiled.newPage();for(const theme of['light','dark'])for(const width of[1440,390]){await prod.setViewportSize({width,height:1000});await prod.emulateMedia({colorScheme:theme});for(const reload of[false,true]){if(reload)await prod.reload();else await prod.goto(production+'/agency/batch-ops');await prod.getByRole('button',{name:'批量结账',exact:true}).click();const r=prod.getByRole('region',{name:'逐企业结账财务预检',exact:true});await expect(r.getByRole('alert')).toContainText('浏览器预览缺少完整原生账簿');await expect(r.getByRole('button',{name:'新建结账任务',exact:true})).toBeDisabled();await expect(r.getByRole('button',{name:'执行财务预检',exact:true})).toBeDisabled();assert.equal(await prod.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);scenes++}}await compiled.close()

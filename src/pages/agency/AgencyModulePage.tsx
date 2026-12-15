@@ -62,7 +62,7 @@ interface AgencyModulePageProps {
 
 interface AgencyRow {
   id: string
-  status: '待处理' | '进行中' | '已完成' | '异常' | '待确认'
+  status: '待处理' | '进行中' | '已完成' | '异常' | '待确认' | '已排除'
   values: Record<string, string>
   automationJob?: AutomationJob
 }
@@ -2831,6 +2831,7 @@ function mapAuthorizationStatus(authStatus: string, expiresAt: string | null, ri
 
 function mapAgencyBatchTaskStatus(status: string): AgencyRow['status'] {
   const normalized = status.toLowerCase()
+  if (normalized === 'excluded') return '已排除'
   if (normalized === 'completed') return '已完成'
   if (normalized === 'failed' || normalized === 'blocked' || normalized === 'completed_with_errors') return '异常'
   if (normalized === 'running' || normalized === 'processing') return '进行中'

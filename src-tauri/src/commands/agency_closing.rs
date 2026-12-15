@@ -334,6 +334,60 @@ pub(crate) async fn require_fresh(
     validate_results(c, task, &saved).await?;
     Ok(saved)
 }
+async fn approved_scope(
+    c: &mut SqliteConnection,
+    t: &AgencyBatchTask,
+    saved: &Snapshot,
+    required: bool,
+) -> Result<Option<BTreeSet<String>>, String> {
+    let value: Option<String> = sqlx::query_scalar("SELECT detail FROM operation_audit_logs WHERE module_name='批量操作' AND company_id IS NULL AND object_ref=? AND action='审批结账财务预检' ORDER BY rowid DESC LIMIT 1")
+        .bind(&t.id).fetch_optional(&mut *c).await.map_err(|e|e.to_string())?;
+    let Some(value) = value else {
+        return if required {
+            Err("缺少不可变审批范围记录".into())
+        } else {
+            Ok(None)
+        };
+    };
+    let value: serde_json::Value = serde_json::from_str(&value).map_err(|_| "审批范围记录损坏")?;
+    let original: Snapshot =
+        serde_json::from_value(value["snapshot"].clone()).map_err(|_| "审批范围快照损坏")?;
+    if hash(&original)? != hash(saved)? {
+        return if required {
+            Err("审批范围快照已变化".into())
+        } else {
+            Ok(None)
+        };
+    }
+    let passing: BTreeSet<String> = saved
+        .report
+        .companies
+        .iter()
+        .filter(|c| c.can_close)
+        .map(|c| c.company_id.clone())
+        .collect();
+    let ids: Vec<String> = if let Some(ids) = value.get("approved_company_ids") {
+        serde_json::from_value(ids.clone()).map_err(|_| "审批企业范围损坏")?
+    } else {
+        passing.iter().cloned().collect()
+    };
+    let included: BTreeSet<String> = ids.iter().cloned().collect();
+    if included.is_empty() || included.len() != ids.len() || !included.is_subset(&passing) {
+        return Err("审批企业范围无效".into());
+    }
+    if let Some(ids) = value.get("excluded_company_ids") {
+        let excluded: Vec<String> =
+            serde_json::from_value(ids.clone()).map_err(|_| "排除企业范围损坏")?;
+        if excluded.len() != passing.difference(&included).count()
+            || excluded.iter().cloned().collect::<BTreeSet<_>>()
+                != passing.difference(&included).cloned().collect()
+        {
+            return Err("排除企业范围与审批记录不一致".into());
+        }
+    }
+    Ok(Some(included))
+}
+
 async fn validate_results(
     c: &mut SqliteConnection,
     t: &AgencyBatchTask,
@@ -344,34 +398,59 @@ async fn validate_results(
         .fetch_one(&mut *c)
         .await
         .map_err(|e| e.to_string())?;
-    let rows:Vec<(String,Option<String>,String)>=sqlx::query_as("SELECT company_id,period_id,status FROM agency_batch_task_items WHERE task_id=? ORDER BY company_id").bind(&t.id).fetch_all(c).await.map_err(|e|e.to_string())?;
+    let scope = if phase == "awaiting_approval" {
+        None
+    } else {
+        approved_scope(
+            c,
+            t,
+            saved,
+            [
+                "prechecked",
+                "processing",
+                "completed",
+                "completed_with_errors",
+            ]
+            .contains(&phase.as_str()),
+        )
+        .await?
+    };
+    let rows:Vec<(String,Option<String>,String,Option<String>,Option<String>)>=sqlx::query_as("SELECT company_id,period_id,status,result_summary,error_message FROM agency_batch_task_items WHERE task_id=? ORDER BY company_id").bind(&t.id).fetch_all(c).await.map_err(|e|e.to_string())?;
     if rows.len() != saved.report.companies.len()
-        || rows.iter().any(|(company, period, status)| {
-            let Some(row) = saved
-                .report
-                .companies
-                .iter()
-                .find(|v| &v.company_id == company)
-            else {
-                return true;
-            };
-            &row.period_id != period
-                || !row.can_close && status != "blocked"
-                || row.can_close
-                    && match phase.as_str() {
-                        "awaiting_approval" | "prechecked" => status != "prechecked",
-                        "processing" => {
-                            !["processing", "completed", "blocked"].contains(&status.as_str())
+        || rows
+            .iter()
+            .any(|(company, period, status, summary, error)| {
+                let Some(row) = saved
+                    .report
+                    .companies
+                    .iter()
+                    .find(|v| &v.company_id == company)
+                else {
+                    return true;
+                };
+                if row.can_close && scope.as_ref().is_some_and(|scope| !scope.contains(company)) {
+                    return &row.period_id != period
+                        || status != "excluded"
+                        || summary.as_deref() != Some("审批时人工排除，本次不结账")
+                        || error.is_some();
+                }
+                &row.period_id != period
+                    || !row.can_close && status != "blocked"
+                    || row.can_close
+                        && match phase.as_str() {
+                            "awaiting_approval" | "prechecked" => status != "prechecked",
+                            "processing" => {
+                                !["processing", "completed", "blocked"].contains(&status.as_str())
+                            }
+                            "completed" | "completed_with_errors" => {
+                                !["completed", "blocked"].contains(&status.as_str())
+                            }
+                            "blocked" | "cancelled" => {
+                                !["prechecked", "blocked"].contains(&status.as_str())
+                            }
+                            _ => true,
                         }
-                        "completed" | "completed_with_errors" => {
-                            !["completed", "blocked"].contains(&status.as_str())
-                        }
-                        "blocked" | "cancelled" => {
-                            !["prechecked", "blocked"].contains(&status.as_str())
-                        }
-                        _ => true,
-                    }
-        })
+            })
     {
         return Err("逐企业执行记录缺失或超出审批范围".into());
     }
@@ -382,6 +461,7 @@ pub(crate) async fn review(
     id: &str,
     decision: &str,
     actor: &str,
+    approved_company_ids: Option<&[String]>,
 ) -> Result<AgencyBatchTask, String> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -404,12 +484,51 @@ pub(crate) async fn review(
     } else {
         None
     };
+    let mut included = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
+    if let Some(s) = &saved {
+        let passing: BTreeSet<String> = s
+            .report
+            .companies
+            .iter()
+            .filter(|r| r.can_close)
+            .map(|r| r.company_id.clone())
+            .collect();
+        included = approved_company_ids
+            .map(|ids| ids.iter().cloned().collect())
+            .unwrap_or_else(|| passing.clone());
+        if included.is_empty()
+            || approved_company_ids.is_some_and(|ids| ids.len() != included.len())
+            || !included.is_subset(&passing)
+        {
+            return Err("审批须至少纳入一户预检通过企业，不能重复、强勾阻断或未知企业".into());
+        }
+        excluded = passing.difference(&included).cloned().collect();
+        for company in &excluded {
+            let count=sqlx::query("UPDATE agency_batch_task_items SET status='excluded',result_summary='审批时人工排除，本次不结账',error_message=NULL,updated_at=datetime('now') WHERE task_id=? AND company_id=? AND status='prechecked'")
+                .bind(id).bind(company).execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected();
+            if count != 1 {
+                return Err("排除范围回读不一致".into());
+            }
+        }
+    } else if approved_company_ids.is_some() {
+        return Err("驳回审批不能携带纳入范围".into());
+    }
     let summary = if let Some(s) = &saved {
-        format!(
-            "人工通过第{}版财务预检，仅{}户纳入执行；尚未结账。",
-            s.version,
-            s.report.companies.iter().filter(|r| r.can_close).count()
-        )
+        if !excluded.is_empty() {
+            format!(
+                "人工通过第{}版财务预检，仅{}户纳入执行；人工排除{}户，本次不结账；尚未结账。",
+                s.version,
+                included.len(),
+                excluded.len()
+            )
+        } else {
+            format!(
+                "人工通过第{}版财务预检，仅{}户纳入执行；尚未结账。",
+                s.version,
+                s.report.companies.iter().filter(|r| r.can_close).count()
+            )
+        }
     } else {
         "财务预检已驳回，尚未结账。".into()
     };
@@ -423,7 +542,7 @@ pub(crate) async fn review(
             "驳回结账财务预检"
         },
         actor,
-        &serde_json::json!({"decision":decision,"snapshot":saved}),
+        &serde_json::json!({"decision":decision,"snapshot":saved,"approved_company_ids":included,"excluded_company_ids":excluded}),
     )
     .await?;
     if let Some(before) = saved {
@@ -545,6 +664,12 @@ pub(crate) async fn verify_receipt(
         return Err("批量结账任务状态已变化".into());
     }
     let saved = snapshot(c, &t).await?.ok_or("批量结账预检记录缺失")?;
+    if !approved_scope(c, &t, &saved, true)
+        .await?
+        .is_some_and(|scope| scope.contains(&r.company_id))
+    {
+        return Err("企业不在不可变审批范围内，未结账".into());
+    }
     if saved.version != r.snapshot_version
         || saved.report.fingerprint != r.report_fingerprint
         || !saved.report.companies.iter().any(|v| {
@@ -616,10 +741,18 @@ async fn execute_mode(
     };
     // Already committed companies legitimately differ from the approval snapshot.
     let before = report(&mut tx, &original).await?.fingerprint;
-    let done: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agency_batch_task_items WHERE task_id=? AND status IN ('completed','blocked')").bind(id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let included = approved_scope(&mut tx, &original, &saved, true)
+        .await?
+        .ok_or("审批范围缺失")?;
+    let done: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agency_batch_task_items WHERE task_id=? AND status IN ('completed','blocked','excluded')").bind(id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("UPDATE agency_batch_tasks SET status='processing',progress_current=?,progress_total=?,operator=?,updated_at=datetime('now') WHERE id=? AND status=?").bind(done).bind(saved.report.companies.len() as i64).bind(actor).bind(id).bind(&original.status).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let mut requests = Vec::new();
-    for row in saved.report.companies.iter().filter(|r| r.can_close) {
+    for row in saved
+        .report
+        .companies
+        .iter()
+        .filter(|r| r.can_close && included.contains(&r.company_id))
+    {
         let item: Option<String> = sqlx::query_scalar(
             "SELECT id FROM agency_batch_task_items WHERE task_id=? AND company_id=? AND status=?",
         )
@@ -730,21 +863,25 @@ async fn execute_mode(
             Scope::all(&c.company_id).fingerprint(&mut tx).await?,
         ));
     }
-    let (completed,total):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0),COUNT(*) FROM agency_batch_task_items WHERE task_id=?").bind(id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let (completed,excluded,total):(i64,i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN status='excluded' THEN 1 ELSE 0 END),0),COUNT(*) FROM agency_batch_task_items WHERE task_id=?").bind(id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
     let status = if completed == 0 {
         "blocked"
-    } else if completed < total {
+    } else if completed + excluded < total {
         "completed_with_errors"
     } else {
         "completed"
     };
-    let summary = format!(
-        "批量结账完成：已结账{completed}户，未执行或阻断{}户；按第{}版预检范围处理。",
-        total - completed,
-        saved.version
-    );
+    let summary = if excluded > 0 {
+        format!("批量结账完成：已结账{completed}户，审批排除{excluded}户，未执行或阻断{}户；按第{}版预检范围处理。",total-completed-excluded,saved.version)
+    } else {
+        format!(
+            "批量结账完成：已结账{completed}户，未执行或阻断{}户；按第{}版预检范围处理。",
+            total - completed,
+            saved.version
+        )
+    };
     sqlx::query("UPDATE agency_batch_tasks SET status=?,progress_current=?,progress_total=?,result_summary=?,operator=?,updated_at=datetime('now') WHERE id=? AND status='processing'").bind(status).bind(total).bind(total).bind(&summary).bind(actor).bind(id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    audit(&mut tx,id,"执行批量任务",actor,&serde_json::json!({"version":saved.version,"completed":completed,"total":total,"summary":summary})).await?;
+    audit(&mut tx,id,"执行批量任务",actor,&serde_json::json!({"version":saved.version,"completed":completed,"excluded":excluded,"total":total,"summary":summary})).await?;
     for (company, before) in bases {
         if before != Scope::all(&company).fingerprint(&mut tx).await? {
             return Err("汇总审计期间账簿变化，汇总已回滚；请核对各户已提交的实际结果".into());

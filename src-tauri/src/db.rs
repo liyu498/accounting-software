@@ -10462,6 +10462,8 @@ pub struct CreateAgencyBatchTasksInput {
 pub struct ReviewAgencyBatchTaskInput {
     pub id: String,
     pub decision: String,
+    #[serde(default)]
+    pub approved_company_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]

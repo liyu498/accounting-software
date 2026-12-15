@@ -156,6 +156,25 @@ test('P3-A AI inspection is layered, read-only and keeps confirmation dialogs', 
   assert.ok(read('src/lib/aiOperationsWorkflow.js').includes('row.record.period === job.period'))
 })
 
+test('P3-C approval surfaces use scoped shared containers and L3 never offers persistent permission', () => {
+  const drawer=read('src/components/operations/ApprovalDrawer.tsx'), strong=read('src/components/operations/L3ApprovalDialog.tsx')
+  assert.match(drawer,/<DetailDrawer\b/)
+  assert.match(drawer,/widthClass="max-w-2xl"/)
+  assert.match(drawer,/record.status === 'pending' && \(record.authorizationLevel === 'L1' \|\| record.authorizationLevel === 'L2'\)/)
+  assert.match(drawer,/pending && record.authorizationLevel === 'L1'/)
+  assert.match(strong,/<DocumentDialog\b/)
+  assert.match(strong,/width="max-w-2xl"/)
+  assert.match(strong,/secondConfirmation:true/)
+  assert.doesNotMatch(strong,/allowSimilarDraft|始终允许|always_allow/)
+  for(const source of [drawer,strong]){
+    assert.doesNotMatch(source,/transition-colors/)
+    assert.match(source,/state.mismatch/)
+    for(const field of ['expectedCompanyId','expectedPeriod','expectedSnapshotFingerprint'])assert.ok(source.includes(field))
+  }
+  assert.match(read('src/components/operations/useApprovalDecision.ts'),/approvalsApi.decideRecord\(input\)/)
+  assert.match(read('src/pages/operations/AiRecordWorkspace.tsx'),/view === 'queue' && <AgentApprovalPanel/)
+})
+
 test('deduplicated page navigation stays registered and searchable with stable ARIA names', async () => {
   const source = ts.transpileModule(read('src/lib/navigationConfig.ts'), {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

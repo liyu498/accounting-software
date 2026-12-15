@@ -798,8 +798,17 @@ pub async fn review_agency_batch_task(
     let operator = authenticated_actor(db.pool(), &auth_token).await?;
 
     if task.task_type == "closing_precheck" {
-        return super::agency_closing::review(db.pool(), &task.id, &input.decision, &operator)
-            .await;
+        return super::agency_closing::review(
+            db.pool(),
+            &task.id,
+            &input.decision,
+            &operator,
+            input.approved_company_ids.as_deref(),
+        )
+        .await;
+    }
+    if input.approved_company_ids.is_some() {
+        return Err("逐户纳入范围仅支持批量结账审批".into());
     }
     let result = sqlx::query(
         r#"

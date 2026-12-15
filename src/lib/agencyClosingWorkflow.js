@@ -26,13 +26,19 @@ export function validateAgencyClosingContext(context,id,period){
   const same=Boolean(saved&&saved.report.fingerprint===context.current.fingerprint)
   if(same&&!valuationEqual(saved.report,context.current)||context.fresh!==same)throw Error('预检原定义、当前来源或新鲜度回读不一致')
   if(new Set(context.logs.map(l=>l.id)).size!==context.logs.length||context.logs.some(l=>![l.id,l.action,l.operator,l.created_at,l.detail].every(text)))throw Error('结账审计记录无效')
-  if(new Set(context.results.map(r=>r.company_id)).size!==context.results.length||context.results.some(r=>r.task_id!==id||!text(r.id)||!text(r.company_id)||!['prechecked','processing','blocked','completed'].includes(r.status)||saved&&!saved.report.companies.some(c=>c.company_id===r.company_id)))throw Error('逐企业执行记录归属或状态无效')
-  if(saved&&(context.results.length!==saved.report.companies.length||context.results.some(r=>{const c=saved.report.companies.find(c=>c.company_id===r.company_id);const allowed=['awaiting_approval','prechecked'].includes(task.status)?['prechecked']:task.status==='processing'?['processing','completed','blocked']:['blocked','cancelled'].includes(task.status)?['prechecked','blocked']:['completed','blocked'];return r.period_id!==c.period_id||!c.can_close&&r.status!=='blocked'||c.can_close&&!allowed.includes(r.status)})))throw Error('逐企业执行结果缺失或不属于审批范围')
+  if(new Set(context.results.map(r=>r.company_id)).size!==context.results.length||context.results.some(r=>r.task_id!==id||!text(r.id)||!text(r.company_id)||!['prechecked','processing','blocked','completed','excluded'].includes(r.status)||saved&&!saved.report.companies.some(c=>c.company_id===r.company_id)))throw Error('逐企业执行记录归属或状态无效')
+  if(saved&&(context.results.length!==saved.report.companies.length||context.results.some(r=>{const c=saved.report.companies.find(c=>c.company_id===r.company_id);const allowed=task.status==='awaiting_approval'?['prechecked']:task.status==='prechecked'?['prechecked','excluded']:task.status==='processing'?['processing','completed','blocked','excluded']:['blocked','cancelled'].includes(task.status)?['prechecked','blocked','excluded']:['completed','blocked','excluded'];return r.period_id!==c.period_id||!c.can_close&&r.status!=='blocked'||c.can_close&&!allowed.includes(r.status)||r.status==='excluded'&&(r.result_summary!=='审批时人工排除，本次不结账'||r.error_message!=null)})))throw Error('逐企业执行结果缺失或不属于审批范围')
   return context
 }
 export function agencyClosingActions(context){
   const passing=(context.snapshot?.report??context.current).companies.filter(r=>r.can_close).length,blocked=(context.snapshot?.report??context.current).companies.length-passing
-  return{canPrecheck:!context.running&&['queued','blocked','awaiting_approval','prechecked'].includes(context.task.status),canApprove:!context.running&&context.task.status==='awaiting_approval'&&context.fresh&&passing>0,canExecute:!context.running&&context.task.status==='prechecked'&&context.task.requires_approval===1&&context.fresh&&passing>0,canResume:context.task.status==='processing'&&context.task.requires_approval===1&&Boolean(context.snapshot)&&!context.running,passing,blocked}
+  const included=passing-context.results.filter(r=>r.status==='excluded').length
+  return{canPrecheck:!context.running&&['queued','blocked','awaiting_approval','prechecked'].includes(context.task.status),canApprove:!context.running&&context.task.status==='awaiting_approval'&&context.fresh&&passing>0,canExecute:!context.running&&context.task.status==='prechecked'&&context.task.requires_approval===1&&context.fresh&&included>0,canResume:context.task.status==='processing'&&context.task.requires_approval===1&&Boolean(context.snapshot)&&!context.running&&included>0,passing,blocked}
+}
+export function validateAgencyClosingSelection(report,ids){
+  const passing=new Set(report.companies.filter(c=>c.can_close).map(c=>c.company_id))
+  if(!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!text(id)||!passing.has(id)))throw Error('至少选择一户通过预检的企业，不能纳入阻断或未知企业')
+  return ids
 }
 export function agencyClosingExportRows(context,saved=false){
   const report=saved?context.snapshot?.report:context.current

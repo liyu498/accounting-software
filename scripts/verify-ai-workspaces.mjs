@@ -6,6 +6,7 @@ import readXlsxFile from 'read-excel-file/node'
 import { accountingLayoutData } from '../tests/fixtures/accounting-layout-data.mjs'
 import { spawnNpm, stopProcessTree } from './spawn-npm.mjs'
 const baseUrl = process.env.AI_WORKSPACE_TEST_URL || 'http://127.0.0.1:1462'
+const approvalPolicies = JSON.parse(fs.readFileSync('src/lib/agentActionPolicies.json','utf8'))
 let server
 try { await fetch(baseUrl) } catch {
   const url = new URL(baseUrl); server = spawnNpm(['run', 'dev', '--', '--host', url.hostname, '--port', url.port, '--strictPort'], { cwd: process.cwd(), stdio: 'ignore' })
@@ -21,6 +22,7 @@ try {
   const initialize = data => {
     sessionStorage.setItem('auth_token', crypto.randomUUID()); localStorage.setItem('accounting-workspace-selection-v1', JSON.stringify({ companyId: data.company.id, periodId: data.period.id }))
     window.__aiCalls = []; window.__aiUnexpected = []; window.__aiLogs = []; window.__aiCompleted = []
+    window.__aiApprovals = []
     const common = { failure_category: null, company_id: data.company.id, company_name: data.company.name, period: '2026-11', source_module: '已登记资料', source_id: 'source-original', source_file: '/isolated/source.pdf', suggestion_no: null, debit_subject: null, credit_subject: null, suggestion_amount: null, generated_voucher_id: null, generated_voucher_number: null, confidence: null, result_summary: '原来源说明', risk_level: 'normal', reviewer: null, created_by: '原登记员', created_at: '2026-11-01', updated_at: '2026-11-01' }
     window.__aiJobs = [{ ...common, id: 'queue', job_type: 'invoice_recognition', status: 'queued' }, { ...common, id: 'recognized', job_type: 'invoice_recognition', status: 'pending_review', confidence: 0.92, result_summary: '实际识别字段' }, { ...common, id: 'proposal', job_type: 'voucher_suggestion', source_file: null, suggestion_no: 'S1', debit_subject: '6602', credit_subject: '1002', suggestion_amount: -0.29, status: 'waiting_confirmation' }]
     window.__aiProviders = [{ id: 'provider', company_id: data.company.id, provider_name: '隔离识别服务', provider_type: 'generic_json', endpoint: 'https://example.com/recognition', model: 'fixture-model', credential_env: 'AI_TEST_CREDENTIAL', timeout_seconds: 30, max_file_bytes: 1048576, is_enabled: 0, created_by: '原登记员', updated_by: '原登记员', created_at: '', updated_at: '' }]
@@ -37,6 +39,23 @@ try {
     }
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       window.__aiCalls.push({ command, args })
+      if (command === 'get_agent_action_policies') return data.approvalPolicies
+      if (command === 'get_approval_records') {
+        if(window.__aiApprovalReadFail)throw Error('模拟审批读取失败')
+        const rows=structuredClone(window.__aiApprovals.filter(row=>row.company_id===args.companyId&&row.period===args.period))
+        if(window.__aiApprovalDelayRead){window.__aiApprovalDelayRead=false;await new Promise(resolve=>window.__aiApprovalReleaseRead=resolve);window.__aiCompleted.push('approval-old-read')}
+        return rows
+      }
+      if (command === 'decide_approval_record') {
+        const input=args.input,row=window.__aiApprovals.find(row=>row.id===input.id)
+        if(window.__aiApprovalWriteFail)throw Error('模拟审批保存失败')
+        if(!row||row.status!=='pending'||input.expected_company_id!==row.company_id||input.expected_period!==row.period||input.expected_snapshot_fingerprint!==row.snapshot_fingerprint)throw Error('审批上下文或状态不一致')
+        if(input.allow_similar_draft&&(row.authorization_level!=='L1'||input.decision!=='approved'))throw Error('授权定级不允许')
+        if(row.authorization_level==='L3'&&input.decision==='approved'&&!input.second_confirmation)throw Error('缺少二次确认')
+        if(input.decision==='rejected'&&!input.decision_reason?.trim())throw Error('缺少拒绝原因')
+        Object.assign(row,{status:input.decision,allow_similar_draft:input.allow_similar_draft?1:0,decision_reason:input.decision_reason?.trim()||null,rule_suggestion_status:row.authorization_level==='L1'&&input.decision==='rejected'?'pending_review':null,decided_by:'隔离审批员',decided_at:'2026-12-14T12:00:00Z',updated_at:'2026-12-14T12:00:00Z'})
+        return structuredClone(row)
+      }
       if (command === 'get_companies') return [data.company, { ...data.company, id: 'company-b', name: 'AI隔离账套乙' }]
       if (command === 'get_agency_automation_jobs') return structuredClone(window.__aiJobs.filter(row => !args.period || row.period === args.period))
       if (command === 'get_export_jobs') return []
@@ -97,7 +116,7 @@ try {
       window.__aiUnexpected.push(command); throw new Error('Unexpected AI IPC: ' + command)
     } }
   }
-  await context.addInitScript(initialize, accountingLayoutData('enterprise'))
+  await context.addInitScript(initialize, {...accountingLayoutData('enterprise'),approvalPolicies})
   const page = await context.newPage(); page.setDefaultTimeout(8000)
   observedPage = page
   const errors = []; page.on('pageerror', error => errors.push(error.message))
@@ -236,15 +255,16 @@ try {
       original_state: 'stored', original_id: 'original-bytes', original_sha256: hash, original_size: bytes.length, original_mime: 'image/png', original_deleted_at: null, original_deleted_by: null, source_resource: 'vouchers', entity_kind: null, entity_id: null, original_stored_by: '隔离验收员', original_stored_at: '2026-12-14',
     }
   })
-  const captureReview = async (name, theme) => {
+  const captureReview = async (name, theme, directory = reviewDirectory) => {
+    fs.mkdirSync(directory,{recursive:true})
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme)
     const target = await modal.count() ? modal : root
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false)
     assert.equal(await target.evaluate(node => node.scrollWidth > node.clientWidth + 1), false)
-    const axe = await new AxeBuilder({ page }).include(await modal.count() ? '[role="dialog"][aria-modal="true"]' : 'main').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze()
+    const axe = await new AxeBuilder({ page }).include(await modal.count() ? 'dialog[open], [role="dialog"][aria-modal="true"]' : 'main').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze()
     assert.deepEqual(axe.violations, [])
-    const file = reviewDirectory + '/' + name + '-' + theme + '.png'
+    const file = directory + '/' + name + '-' + theme + '.png'
     await page.screenshot({ path: file, animations: 'disabled' })
     const image = fs.readFileSync(file)
     assert.equal(image.readUInt32BE(16), 1440); assert.equal(image.readUInt32BE(20), 900)
@@ -285,6 +305,68 @@ try {
     await captureReview('ai-suggestion-drawer', theme); await close()
   }
   fs.writeFileSync(reviewDirectory + '/report.json', JSON.stringify({ screenshots, viewport: { width: 1440, height: 900 }, dataSource: 'isolated native IPC fixtures in the actual React app; not an installed Tauri or live SQLite screenshot', sourceModuleInjection: true, realDatabaseWrites: false }, null, 2) + '\n')
+
+  const approvalDirectory='output/playwright/p3c-review'
+  const seedApprovals=async()=>{
+    await page.evaluate(()=>{
+      const job=window.__aiJobs[0]
+      window.__aiApprovals=[['l1','L1','suggest_voucher_draft'],['l2','L2','approve_voucher'],['l3','L3','permanent_delete_voucher']].map(([id,authorization_level,action_code])=>({id,company_id:job.company_id,period:job.period,period_id:'approval-period',action_code,authorization_level,initiator_kind:'agent',status:'pending',target_ids_json:'["source-original"]',summary_json:JSON.stringify({before:{amount:100},after:{amount:90}}),evidence_refs_json:JSON.stringify([{invoice_no:'INV-2026-001',document_id:'source-original'}]),snapshot_fingerprint:'a'.repeat(64),allow_similar_draft:0,decision_reason:null,rule_suggestion_status:null,created_by:'界面验收（模拟智能体）',decided_by:null,decided_at:null,created_at:'2026-12-14T10:00:00Z',updated_at:'2026-12-14T10:00:00Z'}))
+    })
+    await root.getByRole('button',{name:'刷新审批记录',exact:true}).click()
+    await expect(root.getByRole('button',{name:'查看审批 l1',exact:true})).toBeVisible()
+  }
+  for(const theme of ['light','dark']){
+    await go('jobs');await seedApprovals()
+    const rules=await page.evaluate(()=>structuredClone(window.__aiRules))
+    await root.getByRole('button',{name:'查看审批 l1',exact:true}).click()
+    await expect(modal.getByRole('checkbox',{name:'同类草稿始终允许',exact:true})).toBeVisible()
+    await modal.getByRole('button',{name:'拒绝',exact:true}).click()
+    await expect(modal.getByRole('button',{name:'确认拒绝',exact:true})).toBeDisabled()
+    await modal.getByRole('textbox',{name:'拒绝原因',exact:true}).fill('来源与原始发票不一致，请人工复核')
+    await expect(modal).toContainText('不会自动改写生效中的匹配规则')
+    await captureReview('approval-l1-drawer',theme,approvalDirectory);await audit('L1 scoped approval',true)
+    await modal.getByRole('button',{name:'确认拒绝',exact:true}).click();await expect(modal).toHaveCount(0)
+    assert.deepEqual(await page.evaluate(()=>window.__aiRules),rules)
+    const panel=root.getByRole('region',{name:'智能体待审批',exact:true})
+    await panel.getByRole('button',{name:'已处理',exact:true}).click();await panel.getByRole('button',{name:'查看审批 l1',exact:true}).click()
+    await expect(modal.locator('input,select,textarea')).toHaveCount(0);await expect(modal).toContainText('待确认规则建议');await expect(modal).toContainText('隔离审批员');await close()
+    await panel.getByRole('button',{name:'待审批',exact:true}).click();await panel.getByRole('button',{name:'查看审批 l2',exact:true}).click()
+    await expect(modal.getByRole('checkbox')).toHaveCount(0);await expect(modal).not.toContainText('始终允许')
+    await captureReview('approval-l2-drawer',theme,approvalDirectory);await audit('L2 scoped approval',true)
+    await modal.getByRole('button',{name:'批准',exact:true}).dblclick();await expect(modal).toHaveCount(0)
+    assert.equal(await page.evaluate(()=>window.__aiCalls.filter(c=>c.command==='decide_approval_record'&&c.args.input.id==='l2').length),1)
+    await panel.getByRole('button',{name:'查看审批 l3',exact:true}).click()
+    await expect(modal).not.toContainText('始终允许');await expect(modal.getByRole('button',{name:'确认本次批准',exact:true})).toBeDisabled()
+    await captureReview('approval-l3-dialog',theme,approvalDirectory);await audit('L3 scoped approval',true)
+    await modal.getByRole('checkbox').check();await modal.getByRole('button',{name:'确认本次批准',exact:true}).click();await expect(modal).toHaveCount(0)
+    assert.equal(await page.evaluate(()=>window.__aiCalls.find(c=>c.command==='decide_approval_record'&&c.args.input.id==='l3').args.input.second_confirmation),true)
+    await expect(panel.getByRole('status')).toContainText('已批准')
+  }
+  await go('jobs');await seedApprovals()
+  await root.getByRole('button',{name:'查看审批 l2',exact:true}).click();await flag('__aiApprovalWriteFail',true)
+  await modal.getByRole('button',{name:'批准',exact:true}).click();await expect(modal.getByRole('alert')).toContainText('模拟审批保存失败');await expect(modal.getByRole('button',{name:'批准',exact:true})).toBeDisabled();await close();await flag('__aiApprovalWriteFail',false)
+  await root.getByRole('button',{name:'查看审批 l1',exact:true}).click()
+  await page.evaluate(()=>window.__aiApprovals.find(row=>row.id==='l1').snapshot_fingerprint='b'.repeat(64))
+  await modal.getByRole('button',{name:'批准',exact:true}).click();await expect(modal.getByRole('alert')).toContainText('审批上下文或状态不一致');await expect(modal.getByRole('button',{name:'批准',exact:true})).toBeDisabled();await close()
+  await page.evaluate(async()=>{const{useAuthStore}=await import('/src/stores/authStore.ts');useAuthStore.setState(state=>({user:{...state.user,role:'viewer'}}))})
+  await root.getByRole('button',{name:'查看审批 l2',exact:true}).click();await expect(modal.getByRole('button',{name:'批准',exact:true})).toBeDisabled();await expect(modal.getByRole('button',{name:'拒绝',exact:true})).toBeDisabled();await close()
+  await page.evaluate(async()=>{const{useAuthStore}=await import('/src/stores/authStore.ts');useAuthStore.setState(state=>({user:{...state.user,role:'admin'}}))})
+  await expect(root.getByRole('button',{name:'查看审批 l2',exact:true})).toBeVisible()
+  await page.evaluate(async()=>{
+    const [{mountApprovalContextProbe},{mapApprovalRecord}]=await Promise.all([import('/tests/fixtures/approval-context-probe.tsx'),import('/src/lib/approvalPolicy.ts')])
+    mountApprovalContextProbe(mapApprovalRecord(window.__aiApprovals.find(row=>row.id==='l2')))
+  })
+  await expect(modal.getByRole('alert')).toContainText('当前账套或账期与记录不一致');await expect(modal.getByRole('button',{name:'批准',exact:true})).toBeDisabled();await expect(modal.getByRole('button',{name:'拒绝',exact:true})).toBeEnabled();await audit('mismatched approval context',true)
+  await modal.getByRole('button',{name:'拒绝',exact:true}).click();await modal.getByRole('textbox',{name:'拒绝原因',exact:true}).fill('上下文不一致，拒绝该原始请求');await modal.getByRole('button',{name:'确认拒绝',exact:true}).click();await expect(modal).toHaveCount(0)
+  assert.equal(await page.evaluate(()=>window.__aiApprovals.find(row=>row.id==='l2').status),'rejected')
+  await flag('__aiApprovalReadFail',true);await root.getByRole('button',{name:'刷新审批记录',exact:true}).click();await expect(root.getByRole('region',{name:'智能体待审批'})).toContainText('读取失败');await flag('__aiApprovalReadFail',false)
+  await page.evaluate(()=>window.__aiApprovals.find(row=>row.id==='l1').summary_json='{"constructor":"原始字段","__proto__":{"text":"原始资料"}}')
+  await root.getByRole('button',{name:'刷新审批记录',exact:true}).click();await expect(root.getByRole('button',{name:'查看审批 l1',exact:true})).toBeVisible()
+  await root.getByRole('button',{name:'查看审批 l1',exact:true}).click();await expect(modal).toContainText('__proto__');await expect(modal).toContainText('原始资料');await close()
+  await flag('__aiApprovalDelayRead',true);await root.getByRole('button',{name:'刷新审批记录',exact:true}).click();await page.waitForFunction(()=>typeof window.__aiApprovalReleaseRead==='function')
+  await selectCompany('company-b');await page.evaluate(()=>window.__aiApprovalReleaseRead());await page.waitForFunction(()=>window.__aiCompleted.includes('approval-old-read'));await expect(root.getByRole('button',{name:'查看审批 l1',exact:true})).toHaveCount(0)
+  await selectCompany(accountingLayoutData('enterprise').company.id)
+  fs.writeFileSync(approvalDirectory+'/ai-report.json',JSON.stringify({screenshots:screenshots.filter(file=>file.startsWith(approvalDirectory)),viewport:{width:1440,height:900},scopedDecisions:true,l3SecondConfirmation:true,readOnlyDecisionHistory:true,lateResponseIsolation:true,sourceModuleInjection:true,realDatabaseWrites:false},null,2)+'\n')
 
   const previewContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
   await previewContext.route('https://**', route => { externalRequests.push(route.request().url()); return route.abort() })

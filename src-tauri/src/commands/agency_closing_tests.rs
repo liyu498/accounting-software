@@ -28,6 +28,277 @@ async fn fixture() -> (Database, std::path::PathBuf) {
 }
 
 #[tokio::test]
+async fn agency_closing_partial_selection_rejects_invalid_ids_and_preserves_exclusions_through_execution(
+) {
+    let (db, path) = fixture().await;
+    sqlx::query("DELETE FROM vouchers WHERE id='pending'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let (app, token) = super::currency_revaluation_managed_tests::actor(&db).await;
+    agency::run_agency_batch_task_precheck(
+        agency::RunAgencyBatchTaskPrecheckInput { id: "close".into() },
+        token.clone(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let checked = super::agency_closing::get_agency_closing_precheck("close".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        checked
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .report
+            .companies
+            .iter()
+            .filter(|c| c.can_close)
+            .count(),
+        2
+    );
+    for ids in [
+        vec![],
+        vec!["good", "good"],
+        vec!["missing"],
+        vec!["unknown"],
+        vec!["good", "missing"],
+    ] {
+        let result = agency::review_agency_batch_task(
+            crate::db::ReviewAgencyBatchTaskInput {
+                id: "close".into(),
+                decision: "approved".into(),
+                approved_company_ids: Some(ids.into_iter().map(str::to_string).collect()),
+            },
+            token.clone(),
+            app.state(),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT status FROM agency_batch_tasks WHERE id='close'"
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+            "awaiting_approval"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM agency_batch_task_items WHERE status='excluded'"
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+            0
+        );
+    }
+    agency::review_agency_batch_task(
+        crate::db::ReviewAgencyBatchTaskInput {
+            id: "close".into(),
+            decision: "approved".into(),
+            approved_company_ids: Some(vec!["good".into()]),
+        },
+        token.clone(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let approved = super::agency_closing::get_agency_closing_precheck("close".into(), app.state())
+        .await
+        .unwrap();
+    assert!(approved
+        .task
+        .result_summary
+        .as_deref()
+        .unwrap()
+        .contains("人工排除1户"));
+    let excluded = approved
+        .results
+        .iter()
+        .find(|r| r.company_id == "draft")
+        .unwrap();
+    assert_eq!(excluded.status, "excluded");
+    assert_eq!(
+        excluded.result_summary.as_deref(),
+        Some("审批时人工排除，本次不结账")
+    );
+    assert!(excluded.error_message.is_none());
+    let detail: String=sqlx::query_scalar("SELECT detail FROM operation_audit_logs WHERE action='审批结账财务预检' AND object_ref='close'").fetch_one(db.pool()).await.unwrap();
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["approved_company_ids"], serde_json::json!(["good"]));
+    assert_eq!(detail["excluded_company_ids"], serde_json::json!(["draft"]));
+    let before = {
+        let mut c = db.pool().acquire().await.unwrap();
+        super::currency_revaluation_guard::Scope::all("draft")
+            .fingerprint(&mut c)
+            .await
+            .unwrap()
+    };
+    agency::run_agency_batch_task(
+        crate::db::RunAgencyBatchTaskInput {
+            id: "close".into(),
+            resume: false,
+        },
+        token,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let completed = super::agency_closing::get_agency_closing_precheck("close".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(completed.task.progress_current, 3);
+    assert_eq!(
+        completed
+            .results
+            .iter()
+            .filter(|r| r.status == "excluded")
+            .count(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM accounting_periods WHERE id='draft-feb'"
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap(),
+        "open"
+    );
+    let after = {
+        let mut c = db.pool().acquire().await.unwrap();
+        super::currency_revaluation_guard::Scope::all("draft")
+            .fingerprint(&mut c)
+            .await
+            .unwrap()
+    };
+    assert_eq!(before, after);
+    if let Ok(target) = std::env::var("AGENCY_CLOSING_PARTIAL_FIXTURE_PATH") {
+        std::fs::write(target,serde_json::to_vec_pretty(&serde_json::json!({"partial_checked":checked,"partial_approved":approved,"partial_completed":completed})).unwrap()).unwrap();
+    }
+    drop(app);
+    super::currency_valuation_tests::cleanup(db, path).await;
+}
+
+#[tokio::test]
+async fn agency_closing_partial_scope_cannot_be_reincluded_and_resume_leaves_excluded_periods_open()
+{
+    for mode in ["tamper", "resume", "execute", "audit-failure"] {
+        let (db, path) = fixture().await;
+        sqlx::query("DELETE FROM vouchers WHERE id='pending'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE companies SET is_active=0 WHERE id='missing'")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let (app, token) = super::currency_revaluation_managed_tests::actor(&db).await;
+        agency::run_agency_batch_task_precheck(
+            agency::RunAgencyBatchTaskPrecheckInput { id: "close".into() },
+            token.clone(),
+            app.state(),
+        )
+        .await
+        .unwrap();
+        if mode == "audit-failure" {
+            sqlx::query("CREATE TRIGGER reinstate_excluded AFTER INSERT ON operation_audit_logs WHEN NEW.action='审批结账财务预检' BEGIN UPDATE agency_batch_task_items SET status='prechecked' WHERE company_id='draft'; END").execute(db.pool()).await.unwrap();
+        }
+        let result = agency::review_agency_batch_task(
+            crate::db::ReviewAgencyBatchTaskInput {
+                id: "close".into(),
+                decision: "approved".into(),
+                approved_company_ids: Some(vec!["good".into()]),
+            },
+            token.clone(),
+            app.state(),
+        )
+        .await;
+        if mode == "audit-failure" {
+            assert!(result.is_err());
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM operation_audit_logs WHERE action='审批结账财务预检'"
+                )
+                .fetch_one(db.pool())
+                .await
+                .unwrap(),
+                0
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT status FROM agency_batch_tasks WHERE id='close'"
+                )
+                .fetch_one(db.pool())
+                .await
+                .unwrap(),
+                "awaiting_approval"
+            );
+        } else {
+            result.unwrap();
+            if mode == "tamper" {
+                sqlx::query("UPDATE agency_batch_task_items SET status='prechecked' WHERE company_id='draft'").execute(db.pool()).await.unwrap();
+            }
+            if mode == "resume" {
+                sqlx::query("UPDATE agency_batch_tasks SET status='processing' WHERE id='close'")
+                    .execute(db.pool())
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE agency_batch_task_items SET status='processing' WHERE company_id='good'").execute(db.pool()).await.unwrap();
+            }
+            let result = agency::run_agency_batch_task(
+                crate::db::RunAgencyBatchTaskInput {
+                    id: "close".into(),
+                    resume: mode == "resume",
+                },
+                token,
+                app.state(),
+            )
+            .await;
+            if mode == "tamper" {
+                assert!(result.is_err());
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result.status, "completed");
+                assert_eq!(result.progress_current, 2);
+                assert_eq!(
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT status FROM agency_batch_task_items WHERE company_id='draft'"
+                    )
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap(),
+                    "excluded"
+                );
+                assert_eq!(
+                    sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM operation_audit_logs WHERE action='本户结账完成'"
+                    )
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap(),
+                    1
+                );
+            }
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT status FROM accounting_periods WHERE id='draft-feb'"
+            )
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+            "open"
+        );
+        drop(app);
+        super::currency_valuation_tests::cleanup(db, path).await;
+    }
+}
+
+#[tokio::test]
 async fn agency_closing_precheck_reads_real_companies_and_preserves_financial_records() {
     let (db, path) = fixture().await;
     let (app, token) = super::currency_revaluation_managed_tests::actor(&db).await;
@@ -96,6 +367,7 @@ async fn agency_closing_approval_rejects_changed_financial_sources() {
         .unwrap();
     let result = agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "approved".into(),
         },
@@ -160,6 +432,7 @@ async fn agency_closing_approval_rejects_forged_excluded_execution_result() {
     sqlx::query("UPDATE agency_batch_task_items SET status='completed' WHERE task_id='close' AND company_id='draft'").execute(db.pool()).await.unwrap();
     let result = agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "approved".into(),
         },
@@ -192,6 +465,7 @@ async fn agency_closing_actual_lifecycle_only_closes_the_approved_passing_scope(
             .unwrap();
     agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "approved".into(),
         },
@@ -296,6 +570,7 @@ async fn agency_closing_receipt_failure_rolls_back_the_period_and_its_audits() {
     .unwrap();
     agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "approved".into(),
         },
@@ -332,6 +607,7 @@ async fn agency_closing_atomic_guard_rejects_balanced_but_unreviewed_changes() {
     .unwrap();
     agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "approved".into(),
         },
@@ -443,6 +719,7 @@ async fn agency_closing_resume_skips_committed_companies_and_rechecks_pending_so
         .unwrap();
         agency::review_agency_batch_task(
             crate::db::ReviewAgencyBatchTaskInput {
+                approved_company_ids: None,
                 id: "close".into(),
                 decision: "approved".into(),
             },
@@ -613,6 +890,7 @@ async fn agency_closing_failure_receipt_cannot_change_financial_sources() {
     .unwrap();
     agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "approved".into(),
         },
@@ -659,6 +937,7 @@ async fn agency_closing_rejected_snapshot_remains_readable_without_execution() {
     .unwrap();
     agency::review_agency_batch_task(
         crate::db::ReviewAgencyBatchTaskInput {
+            approved_company_ids: None,
             id: "close".into(),
             decision: "rejected".into(),
         },

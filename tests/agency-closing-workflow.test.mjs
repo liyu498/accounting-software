@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {readFileSync} from 'node:fs'
+import ts from 'typescript'
 const workflow=await import('../src/lib/agencyClosingWorkflow.js').catch(()=>null)
 const fp='a'.repeat(64)
 test('agency batch period is an explicit canonical month, not an inferred company or current date',()=>{
@@ -52,4 +54,31 @@ test('rejected financial snapshots remain readable but cannot execute or resume'
   assert.equal(workflow.agencyClosingActions(c).canExecute,false)
   assert.equal(workflow.agencyClosingActions(c).canResume,false)
   c.task.status='completed';assert.throws(()=>workflow.validateAgencyClosingContext(c,'task','2026-02'))
+})
+test('closing approval selection never accepts empty, blocked, duplicate or unknown companies',()=>{
+  const c=data()
+  assert.deepEqual(workflow.validateAgencyClosingSelection(c.snapshot.report,['a']),['a'])
+  for(const ids of [[],['a','a'],['b'],['unknown'],['a','b']])assert.throws(()=>workflow.validateAgencyClosingSelection(c.snapshot.report,ids))
+})
+test('excluded passing companies remain terminal and are exported verbatim without enabling an empty execution',()=>{
+  const c=data('prechecked')
+  Object.assign(c.results[0],{status:'excluded',result_summary:'审批时人工排除，本次不结账',error_message:null})
+  const checked=workflow.validateAgencyClosingContext(c,'task','2026-02')
+  assert.equal(workflow.agencyClosingActions(checked).canExecute,false)
+  assert.equal(workflow.agencyClosingExportRows(checked,true)[0][14],'excluded')
+  c.task.status='processing';assert.equal(workflow.agencyClosingActions(c).canResume,false)
+  c.task.status='awaiting_approval';assert.throws(()=>workflow.validateAgencyClosingContext(c,'task','2026-02'))
+  c.task.status='prechecked';c.results[1].status='excluded';assert.throws(()=>workflow.validateAgencyClosingContext(c,'task','2026-02'))
+})
+test('agency result inspection labels an excluded item as terminal rather than pending',async()=>{
+  const source=readFileSync(new URL('../src/pages/agency/AgencyModulePage.tsx',import.meta.url),'utf8')
+  const ast=ts.createSourceFile('AgencyModulePage.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
+  const declaration=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='mapAgencyBatchTaskStatus')
+  assert.ok(declaration)
+  const compiled=ts.transpileModule('export '+declaration.getText(ast),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText
+  const {mapAgencyBatchTaskStatus}=await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'))
+  assert.equal(mapAgencyBatchTaskStatus('excluded'),'已排除')
+  assert.equal(mapAgencyBatchTaskStatus('prechecked'),'待处理')
+  assert.equal(mapAgencyBatchTaskStatus('completed'),'已完成')
+  assert.equal(mapAgencyBatchTaskStatus('blocked'),'异常')
 })
