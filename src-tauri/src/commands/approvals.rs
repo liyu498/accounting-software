@@ -34,6 +34,149 @@ fn policy(code: &str) -> Result<&'static AgentActionPolicy, String> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq)]
+pub struct AgentL1AutoAllowPolicy {
+    pub company_id: String,
+    pub action_code: String,
+    pub enabled: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetAgentL1AutoAllowInput {
+    pub company_id: String,
+    pub action_code: String,
+    pub enabled: bool,
+}
+fn l1_policy(code: &str) -> Result<&'static AgentActionPolicy, String> {
+    let p = policy(code)?;
+    if p.authorization_level != "L1" {
+        return Err("仅 L1 动作支持配置同类草稿自动放行，L0/L2/L3 策略不可更改".into());
+    }
+    Ok(p)
+}
+async fn active_company(c: &mut SqliteConnection, company: &str) -> Result<(), String> {
+    if !nonempty(company, 128) {
+        return Err("必须指定活动账套".into());
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM companies WHERE id=? AND is_active=1 AND is_deleted=0",
+    )
+    .bind(company)
+    .fetch_one(c)
+    .await
+    .map_err(|e| e.to_string())?;
+    if count != 1 {
+        return Err("账套不存在、已停用或已删除".into());
+    }
+    Ok(())
+}
+async fn read_l1_policy(
+    c: &mut SqliteConnection,
+    company: &str,
+    code: &str,
+) -> Result<AgentL1AutoAllowPolicy, String> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM agent_l1_auto_allow_policies WHERE company_id=? AND action_code=?",
+    )
+    .bind(company)
+    .bind(code)
+    .fetch_optional(c)
+    .await
+    .map_err(|e| e.to_string())?
+    .unwrap_or(AgentL1AutoAllowPolicy {
+        company_id: company.into(),
+        action_code: code.into(),
+        enabled: false,
+        updated_by: None,
+        updated_at: None,
+    }))
+}
+async fn write_l1_policy(
+    c: &mut SqliteConnection,
+    company: &str,
+    code: &str,
+    enabled: bool,
+    actor: &str,
+) -> Result<AgentL1AutoAllowPolicy, String> {
+    l1_policy(code)?;
+    sqlx::query("INSERT INTO agent_l1_auto_allow_policies(company_id,action_code,enabled,updated_by) VALUES(?,?,?,?) ON CONFLICT(company_id,action_code) DO UPDATE SET enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=datetime('now')")
+        .bind(company).bind(code).bind(enabled).bind(actor).execute(&mut *c).await.map_err(|e|e.to_string())?;
+    let row = read_l1_policy(c, company, code).await?;
+    if row.enabled != enabled
+        || row.updated_by.as_deref() != Some(actor)
+        || row.updated_at.as_deref().is_none_or(str::is_empty)
+    {
+        return Err("L1 策略回读不一致，事务已回滚".into());
+    }
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn get_agent_l1_auto_allow_policies(
+    company_id: String,
+    auth_token: String,
+    db: State<'_, Database>,
+) -> Result<Vec<AgentL1AutoAllowPolicy>, String> {
+    let mut c = db.pool().acquire().await.map_err(|e| e.to_string())?;
+    authorized(&mut c, &auth_token, Some(&company_id), "settings", "view").await?;
+    active_company(&mut c, &company_id).await?;
+    let mut rows = Vec::new();
+    for p in policies().iter().filter(|p| p.authorization_level == "L1") {
+        rows.push(read_l1_policy(&mut c, &company_id, &p.action_code).await?);
+    }
+    Ok(rows)
+}
+#[tauri::command]
+pub async fn set_agent_l1_auto_allow_policy(
+    input: SetAgentL1AutoAllowInput,
+    auth_token: String,
+    db: State<'_, Database>,
+) -> Result<AgentL1AutoAllowPolicy, String> {
+    l1_policy(&input.action_code)?;
+    let actor = super::auth::authenticated_actor(db.pool(), &auth_token).await?;
+    let mut tx = db
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
+    authorized(
+        &mut tx,
+        &auth_token,
+        Some(&input.company_id),
+        "settings",
+        "edit",
+    )
+    .await?;
+    active_company(&mut tx, &input.company_id).await?;
+    let saved = write_l1_policy(
+        &mut tx,
+        &input.company_id,
+        &input.action_code,
+        input.enabled,
+        &actor,
+    )
+    .await?;
+    sqlx::query("INSERT INTO operation_audit_logs(id,company_id,module_name,action,object_ref,risk_level,result,detail,operator) VALUES(?,?,'智能体授权','更新 L1 自动放行策略',?,'medium','success',?,?)")
+        .bind(uuid::Uuid::new_v4().to_string()).bind(&input.company_id).bind(format!("{}:{}",input.company_id,input.action_code))
+        .bind(json!({"action_code":input.action_code,"enabled":input.enabled}).to_string()).bind(&actor).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if read_l1_policy(&mut tx, &input.company_id, &input.action_code).await? != saved {
+        return Err("策略审计后回读不一致，已回滚".into());
+    }
+    authorized(
+        &mut tx,
+        &auth_token,
+        Some(&input.company_id),
+        "settings",
+        "edit",
+    )
+    .await?;
+    active_company(&mut tx, &input.company_id).await?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(saved)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, PartialEq)]
 pub struct ApprovalRecord {
     pub id: String,
     pub company_id: String,
@@ -441,7 +584,33 @@ pub async fn decide_approval_record(
     if saved != expected {
         return Err("审批决策回读不一致，已回滚".into());
     }
+    let saved_policy = if input.allow_similar_draft {
+        authorized(
+            &mut tx,
+            &auth_token,
+            Some(&row.company_id),
+            "settings",
+            "edit",
+        )
+        .await?;
+        Some(write_l1_policy(&mut tx, &row.company_id, &row.action_code, true, &actor).await?)
+    } else {
+        None
+    };
     audit(&mut tx, &saved, &actor, "决策智能体审批").await?;
+    if let Some(saved_policy) = saved_policy {
+        if read_l1_policy(&mut tx, &row.company_id, &row.action_code).await? != saved_policy {
+            return Err("审批联动策略回读不一致，已回滚".into());
+        }
+        authorized(
+            &mut tx,
+            &auth_token,
+            Some(&row.company_id),
+            "settings",
+            "edit",
+        )
+        .await?;
+    }
     if record(&mut tx, &row.id, &row.company_id).await? != expected {
         return Err("审批审计后回读不一致，已回滚".into());
     }

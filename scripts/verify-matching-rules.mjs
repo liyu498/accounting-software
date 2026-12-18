@@ -40,6 +40,8 @@ try {
     const audit = (before, after, action) => { const row = after || before; window.__ruleLogs.unshift({ id: crypto.randomUUID(), company_id: row.company_id, company_name: data.company.name, module_name: '匹配规则', action, object_ref: row.id, risk_level: 'medium', result: 'success', detail: JSON.stringify({ before, after }), operator: '隔离规则复核员', created_at: '2026-11-30 12:00:00' }) }
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       window.__ruleCalls.push({ command, args })
+      if(command==='get_agent_l1_auto_allow_policies')return ['suggest_voucher_draft','suggest_invoice_bank_matching'].map(action_code=>({company_id:args.companyId,action_code,enabled:false,updated_by:null,updated_at:null}))
+      if(command==='get_approval_records')return []
       if (command === 'get_companies') return [data.company, { ...data.company, id: 'company-b', name: '隔离规则账套乙' }]
       if (command === 'get_operation_audit_logs') { if (window.__ruleAuditFail) throw new Error('模拟规则日志读取失败'); return window.__ruleLogs.filter(row => row.company_id === args.companyId && row.module_name === args.moduleName) }
       if (['get_accounting_periods', 'ensure_periods'].includes(command)) return [{ ...data.period, company_id: args.companyId, id: args.companyId === 'company-b' ? 'period-b' : data.period.id }]
@@ -133,6 +135,7 @@ try {
   await root.getByRole('button', { name: '启用规则 收款分类', exact: true }).first().click(); await change.getByRole('checkbox', { name: '确认当前规则变更', exact: true }).check(); await change.getByRole('button', { name: '确认变更', exact: true }).click(); await expect(change).toHaveCount(0)
   for (const [path, label, title] of [['/settings/invoice-rules', 'invoice', '发票用途规则'], ['/settings/bill-rules', 'bill', '流水用途规则'], ['/settings/equity-change-mapping', 'equity', '股东投入分类']]) {
     await navigate(path); await expect(root.getByRole('button', { name: '查看规则 ' + title, exact: true }).first()).toBeVisible(); await audit(label); await download(label)
+    await expect(root.getByRole('region',{name:'AI 规则建议与 L1 自动放行',exact:true})).toHaveCount(0)
   }
   await navigate('/settings/invoice-rules'); await root.getByRole('button', { name: '编辑规则 发票用途规则', exact: true }).first().click()
   const target = editor.getByRole('combobox', { name: '规则目标科目', exact: true }); await target.fill('往来根科目'); await expect(page.getByText('无匹配科目', { exact: true })).toBeVisible(); await target.fill('应收客户'); await target.press('Enter')
@@ -172,6 +175,10 @@ try {
   for (const [key, text] of [['__ruleAccountsFail', '模拟规则科目读取失败'], ['__ruleItemsFail', '模拟映射项目读取失败']]) {
     await flag(key, true); await root.getByRole('button', { name: '刷新规则', exact: true }).click(); await expect(root.getByRole('alert')).toContainText(text); await expect(root.getByRole('button', { name: '新增规则', exact: true })).toBeDisabled(); await expect(root.getByRole('button', { name: '导出Excel', exact: true })).toBeDisabled(); await flag(key, false); await root.getByRole('button', { name: '刷新规则', exact: true }).click(); await expect(root.getByRole('button', { name: '新增规则', exact: true })).toBeEnabled()
   }
+  await expect(root.getByRole('region',{name:'AI 规则建议与 L1 自动放行',exact:true})).toHaveCount(0)
+  await navigate('/ai/rules')
+  await expect(root.getByRole('region',{name:'AI 规则建议与 L1 自动放行',exact:true})).toContainText('暂无拒绝沉淀建议')
+  await audit('training-only L1 empty state')
   const previewData = await page.evaluate(() => ({ rules: window.__ruleRecords, accounts: window.__ruleAccounts }))
   const previewContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
   await previewContext.addInitScript(({ data, previewData }) => {

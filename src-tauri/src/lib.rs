@@ -83,6 +83,8 @@ pub fn run() {
                     commands::auth::get_auth_setup_status,
                     commands::auth::initialize_admin,
                     commands::approvals::get_agent_action_policies,
+                    commands::approvals::get_agent_l1_auto_allow_policies,
+                    commands::approvals::set_agent_l1_auto_allow_policy,
                     commands::approvals::get_approval_records,
                     commands::approvals::create_approval_record,
                     commands::approvals::decide_approval_record,

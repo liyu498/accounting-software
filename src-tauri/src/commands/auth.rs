@@ -83,6 +83,8 @@ fn command_permission(command: &str) -> Option<CommandPermission> {
     if matches!(
         command,
         "get_agent_action_policies"
+            | "get_agent_l1_auto_allow_policies"
+            | "set_agent_l1_auto_allow_policy"
             | "get_approval_records"
             | "create_approval_record"
             | "decide_approval_record"
@@ -90,7 +92,7 @@ fn command_permission(command: &str) -> Option<CommandPermission> {
         return Some(CommandPermission {
             resource: if matches!(
                 command,
-                "get_agent_action_policies" | "get_approval_records"
+                "get_agent_action_policies" | "get_approval_records" | "get_agent_l1_auto_allow_policies" | "set_agent_l1_auto_allow_policy"
             ) {
                 "settings"
             } else {
@@ -99,6 +101,7 @@ fn command_permission(command: &str) -> Option<CommandPermission> {
             action: match command {
                 "create_approval_record" => "create",
                 "decide_approval_record" => "approve",
+                "set_agent_l1_auto_allow_policy" => "edit",
                 _ => "view",
             },
             admin_only: false,
@@ -1257,9 +1260,11 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(commands.len(), 358, "registered command count changed");
+        assert_eq!(commands.len(), 360, "registered command count changed");
         for (command, resource, action) in [
             ("get_agent_action_policies", "settings", "view"),
+            ("get_agent_l1_auto_allow_policies", "settings", "view"),
+            ("set_agent_l1_auto_allow_policy", "settings", "edit"),
             ("get_approval_records", "settings", "view"),
             ("create_approval_record", "vouchers", "create"),
             ("decide_approval_record", "vouchers", "approve"),

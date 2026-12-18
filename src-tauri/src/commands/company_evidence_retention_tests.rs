@@ -28,6 +28,7 @@ async fn fixture() -> (
         "INSERT INTO vouchers(id,company_id,period_id,voucher_word_id,voucher_number,sequence_num,voucher_date) VALUES('original','a','p','word','J1',1,'2026-12-01'),('other-original','b','other-period','other-word','J1',1,'2026-12-01')",
         "INSERT INTO account_transfers(id,company_id,period,transfer_date,from_account,to_account,amount) VALUES('transfer','a','2026-12','2026-12-01','bank-a','bank-b',12),('other-transfer','b','2026-12','2026-12-01','bank-a','bank-b',24)",
         "INSERT INTO operation_audit_logs(id,company_id,module_name,action,detail,created_at) VALUES('legacy','a','原始模块','原始动作','保留原始正文','legacy-unverified-time'),('other-legacy','b','隔离模块','隔离动作','不可改动','2000-01-01 00:00:00')",
+        "INSERT INTO agent_l1_auto_allow_policies(company_id,action_code,enabled,updated_by) VALUES('a','suggest_voucher_draft',1,'原配置人'),('b','suggest_voucher_draft',1,'隔离配置人')",
     ] { sqlx::query(sql).execute(db.pool()).await.unwrap(); }
     let (app, token) = super::currency_revaluation_managed_tests::actor(&db).await;
     // Approvals must be created while the company is active, before its soft-deletion lifecycle begins.

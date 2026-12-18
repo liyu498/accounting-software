@@ -622,6 +622,7 @@ type BrowserSocialSecurityRecord = {
 
 type BrowserAgencyPreviewData = {
   approvalRecords?: unknown;
+  agentL1Policies?: unknown;
   contracts: BrowserAgencyContract[];
   fees: BrowserAgencyFee[];
   collaborations: BrowserAgencyCollaboration[];
@@ -707,6 +708,7 @@ function loadBrowserAgencyPreviewData(): BrowserAgencyPreviewData {
     return {
       // Preserve the approval namespace; only approvalPreview validates and mutates its records.
       approvalRecords: parsed.approvalRecords,
+      agentL1Policies: parsed.agentL1Policies,
       contracts: Array.isArray(parsed.contracts)
         ? (parsed.contracts as BrowserAgencyContract[])
         : [],
@@ -1285,7 +1287,7 @@ async function browserInvoke<T>(
   const input = (_args?.input ?? {}) as Record<string, unknown>;
   const filters = (_args ?? {}) as Record<string, unknown>;
   const now = new Date().toISOString();
-  if (['get_agent_action_policies','get_approval_records','create_approval_record','decide_approval_record'].includes(cmd)) {
+  if (['get_agent_action_policies','get_agent_l1_auto_allow_policies','set_agent_l1_auto_allow_policy','get_approval_records','create_approval_record','decide_approval_record'].includes(cmd)) {
     const [{approvalPreview},{useAuthStore},{userHasPermission}]=await Promise.all([import('./approvalPreview'),import('../stores/authStore'),import('./usePermission')]);
     const state=useAuthStore.getState(),user=state.user,stamp=JSON.stringify(user);
     if(!state.isAuthenticated||!user)throw new Error('请先登录后访问智能体审批');
@@ -1295,6 +1297,7 @@ async function browserInvoke<T>(
       if(current.user?.role!=='admin'&&!userHasPermission(current.user,resource as any,action as any))throw new Error('无权执行审批资源操作');
       if(companyId){
         if(!readBrowserPreviewCompanies().some(row=>row.id===companyId&&!row.is_deleted))throw new Error('审批账套不存在或不可访问');
+        if(['get_agent_l1_auto_allow_policies','set_agent_l1_auto_allow_policy'].includes(cmd)&&!readBrowserPreviewCompanies().some(row=>row.id===companyId&&row.is_active===1&&!row.is_deleted))throw new Error('账套不存在、已停用或已删除');
         // Preview has no authoritative assignment service: non-admin sessions must carry explicit scope or fail closed.
         if(user.role!=='admin'&&(!Array.isArray((user as any).companyIds)||!(user as any).companyIds.includes(companyId)))throw new Error('预览会话缺少该账套的明确访问授权');
       }

@@ -5,6 +5,8 @@ import { DocumentDialog } from '../../components/operations/DocumentDialog'
 import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
 import { VoucherAccountCombobox } from '../../components/operations/VoucherAccountCombobox'
+import { AiL1RuleSuggestionsPanel } from '../../components/operations/AiL1RuleSuggestionsPanel'
+import { draftRuleFromL1Rejection, type ApprovalRecord } from '../../lib/approvalPolicy'
 import { assertMatchingRuleCurrent, isReportMapping, matchingReferences, matchingRuleInput, readMatchingPreview, readMatchingRuleAudit, readMatchingRuleData, saveMatchingPreview, validateMatchingRules } from '../../lib/matchingRuleWorkflow.js'
 import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
@@ -60,6 +62,7 @@ function MatchingRuleWorkspace({ variant }: { variant: RuleVariant }) {
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(20)
   const [editing, setEditing] = useState<MatchingRule | null | undefined>()
   const [draft, setDraft] = useState<Draft>(() => emptyDraft(profile.scope))
+  const [rejectionSource,setRejectionSource] = useState<ApprovalRecord | null>(null)
   const [change, setChange] = useState<Change | null>(null)
   const [auditView, setAuditView] = useState<RuleAudit | null>(null)
   const [ack, setAck] = useState(false), [busy, setBusy] = useState(false)
@@ -67,7 +70,7 @@ function MatchingRuleWorkspace({ variant }: { variant: RuleVariant }) {
   const initialDraft = useRef(''), previousKey = useRef(key)
   useEffect(() => {
     if (previousKey.current !== key) { previousKey.current = key; setParams({}, { replace: true }) }
-    setKeyword(''); setStatus('all'); setPage(1); setEditing(undefined); setChange(null); setAuditView(null); setAck(false); setBusy(false); setFailure(''); setNotice('')
+    setKeyword(''); setStatus('all'); setPage(1); setEditing(undefined); setRejectionSource(null); setChange(null); setAuditView(null); setAck(false); setBusy(false); setFailure(''); setNotice('')
   }, [key])
   useEffect(() => { setPage(1) }, [keyword, status])
   const ready = collection.ready && !busy
@@ -82,7 +85,15 @@ function MatchingRuleWorkspace({ variant }: { variant: RuleVariant }) {
   const openEditor = (row: MatchingRule | null) => {
     if (!ready) return
     const value = row ? draftFrom(row) : emptyDraft(profile.scope)
-    setDraft(value); initialDraft.current = JSON.stringify(value); setEditing(row); setFailure('')
+    setDraft(value); initialDraft.current = JSON.stringify(value); setEditing(row); setRejectionSource(null); setFailure('')
+  }
+  const onDraftRuleFromRejection = (record:ApprovalRecord) => {
+    if (!ready || variant!=='training' || record.companyId!==companyId) return
+    try {
+      const source=draftRuleFromL1Rejection(record)
+      const value={...emptyDraft(profile.scope),name:source.ruleName,conditionText:source.keyword,actionText:source.notes,isEnabled:false}
+      setDraft(value);initialDraft.current=JSON.stringify(value);setRejectionSource(record);setEditing(null);setFailure('')
+    } catch(error) { setNotice(documentErrorMessage(error)) }
   }
   const closeEditor = () => { if (!busy && (JSON.stringify(draft) === initialDraft.current || window.confirm('放弃尚未保存的规则修改？'))) setEditing(undefined) }
   const updateDraft = (field: keyof Draft, value: string | boolean) => setDraft(current => ({ ...current, [field]: value }))
@@ -153,6 +164,7 @@ function MatchingRuleWorkspace({ variant }: { variant: RuleVariant }) {
     <div className="flex flex-wrap items-end gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]"><Field label="搜索规则" className="min-w-40 flex-1"><input aria-label="搜索规则" className={inputClass} value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="名称 / 科目编码 / 条件 / 项目" /></Field><Field label="规则状态" className="w-32"><select aria-label="规则状态" className={inputClass} value={status} onChange={event => setStatus(event.target.value)}><option value="all">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option></select></Field></div>
     {notice && <p role="status" className={'break-words border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d] ' + muted}>{notice}</p>}
     {collection.error && <p role="alert" className="break-words px-4 py-3 text-sm text-red-700 dark:text-red-300">{collection.error}</p>}
+    {variant === 'training' && company && companyId && <AiL1RuleSuggestionsPanel companyId={companyId} onDraftRuleFromRejection={onDraftRuleFromRejection} disabled={!ready || editing!==undefined || Boolean(change)} />}
     {!companyId || !company ? <p className="p-6 text-sm">请先读取并选择当前账套。</p> : collection.loading ? <p role="status" className="p-6 text-sm">正在读取规则及关联资料…</p> : collection.ready && <>
       {mapping && !refs?.reportTemplate && <p role="alert" className="px-4 py-2 text-sm text-amber-800 dark:text-amber-300">当前账套未提供适用报表模板，不能新增或启用映射。</p>}
       {params.has('rule') && !viewing && <p role="alert" className="px-4 py-2 text-sm text-red-700 dark:text-red-300">指定规则不存在或不属于当前账套。</p>}
@@ -163,6 +175,7 @@ function MatchingRuleWorkspace({ variant }: { variant: RuleVariant }) {
     {viewing && refs && <DocumentDialog title="规则定义详情" onClose={() => setParams({}, { replace: true })} width="max-w-3xl"><RuleDefinition rule={viewing} refs={refs} /></DocumentDialog>}
     {auditView && <DocumentDialog title="规则变更记录" onClose={() => setAuditView(null)} width="max-w-5xl"><div className={'border-b border-slate-200 p-4 text-xs dark:border-[#26303d] ' + muted}>{auditView.action} · {auditView.operator || '操作人未记录'} · {auditView.created_at}</div><div className="grid min-w-0 gap-4 p-4 md:grid-cols-2">{[['修改前', auditView.before], ['修改后', auditView.after]].map(([label, definition]) => <section key={label} aria-label={label} className="min-w-0"><h2 className="px-4 text-sm font-semibold">{label}</h2>{definition ? <RuleDefinition rule={definition} refs={refs} /> : <p className={'p-4 text-xs ' + muted}>{label === '修改前' ? '新增前没有此定义。' : '原定义已删除。'}</p>}</section>)}</div></DocumentDialog>}
     {editing !== undefined && refs && <DocumentDialog title="规则编辑" onClose={closeEditor} busy={busy} width="max-w-3xl"><form onSubmit={event => void save(event)}>
+      {rejectionSource && <div className="border-b border-amber-200 bg-amber-50 p-4 text-xs text-amber-800 dark:border-amber-900 dark:bg-[#18202a] dark:text-amber-300"><p>来源于 L1 审批拒绝，默认以禁用草稿打开，请核对后人工启用</p><p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">来源审批单：{rejectionSource.id} · 拒绝原因：{rejectionSource.decisionReason}</p></div>}
       {failure && <p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{failure}</p>}
       <div className="grid gap-4 p-4 sm:grid-cols-2"><Field label="规则名称"><input required aria-label="规则名称" className={inputClass} value={draft.name} onChange={event => updateDraft('name', event.target.value)} /></Field><Field label="优先级"><input required type="number" min="0" max="9999" step="1" aria-label="优先级" className={inputClass} value={draft.priority} onChange={event => updateDraft('priority', event.target.value)} /></Field>
       {mapping ? <><Field label={profile.scope === 'cash_flow' ? '对方科目' : '权益科目'}><VoucherAccountCombobox compact value={draft.sourceAccountCode} options={refs.sourceAccounts} accountName={accountName(draft.sourceAccountCode)} label={profile.scope === 'cash_flow' ? '规则对方科目' : '规则权益科目'} onChange={code => updateDraft('sourceAccountCode', code)} /></Field><Field label={profile.scope === 'equity_change' ? '权益方向' : '现金方向'}><select aria-label={profile.scope === 'equity_change' ? '权益方向' : '现金方向'} className={inputClass} value={draft.cashDirection} onChange={event => updateDraft('cashDirection', event.target.value)}>{(profile.scope === 'equity_change' ? ['increase', 'decrease'] : ['inflow', 'outflow']).map(value => <option key={value} value={value}>{directionLabel(value)}</option>)}</select></Field><Field label={profile.scope === 'equity_change' ? '法定原因项目' : '现金流量项目'} className="sm:col-span-2"><select required aria-label="规则报表项目" className={inputClass} value={draft.cashFlowItemCode} onChange={event => updateDraft('cashFlowItemCode', event.target.value)}><option value="">请选择实际报表项目</option>{draft.cashFlowItemCode && !refs.reportItems.some(row => row.item_code === draft.cashFlowItemCode) && <option value={draft.cashFlowItemCode} disabled>{draft.cashFlowItemCode}（原项目当前不可选）</option>}{refs.reportItems.map(row => <option key={row.id} value={row.item_code}>{row.item_code} · {row.item_name}</option>)}</select></Field><Field label="摘要关键词" className="sm:col-span-2"><input aria-label="摘要关键词" className={inputClass} value={draft.summaryKeyword} onChange={event => updateDraft('summaryKeyword', event.target.value)} /></Field></> : <><Field label="匹配条件" className="sm:col-span-2"><textarea required aria-label="匹配条件" rows={3} className={inputClass + ' h-auto py-2'} value={draft.conditionText} onChange={event => updateDraft('conditionText', event.target.value)} /></Field><Field label="处理动作" className="sm:col-span-2"><input required aria-label="处理动作" className={inputClass} value={draft.actionText} onChange={event => updateDraft('actionText', event.target.value)} /></Field><Field label="目标科目"><VoucherAccountCombobox compact value={draft.targetAccountCode} accountName={accountName(draft.targetAccountCode)} options={refs.targetAccounts} label="规则目标科目" onChange={code => updateDraft('targetAccountCode', code)} /></Field><Field label="凭证模板"><select aria-label="规则凭证模板" className={inputClass} value={draft.voucherTemplateId} onChange={event => updateDraft('voucherTemplateId', event.target.value)}><option value="">未关联模板</option>{draft.voucherTemplateId && !refs.voucherTemplates.some(row => row.template.id === draft.voucherTemplateId) && <option value={draft.voucherTemplateId} disabled>{draft.voucherTemplateId}（原模板当前不可选）</option>}{refs.voucherTemplates.map(row => <option key={row.template.id} value={row.template.id}>{row.template.name}</option>)}</select></Field></>}

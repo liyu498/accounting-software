@@ -121,3 +121,51 @@ test('SQL guards cover audit deletion/update/replacement and immutable approval 
   for(const key of ['id','company_id','period','period_id','action_code','authorization_level','initiator_kind','target_ids_json','summary_json','evidence_refs_json','snapshot_fingerprint','created_by','created_at'])assert.ok(db.includes('NEW.'+key+' IS NOT OLD.'+key))
   assert.doesNotMatch(read('src-tauri/src/commands/approvals.rs'),/UPDATE matching_rules|INSERT INTO matching_rules|DELETE FROM matching_rules/)
 })
+test('L1 policy mapping rejects non-L1, wrong flags and missing provenance',()=>{
+  assert.deepEqual(policy.L1_AGENT_ACTION_CODES,['suggest_voucher_draft','suggest_invoice_bank_matching'])
+  const raw={company_id:'a',action_code:'suggest_voucher_draft',enabled:false,updated_by:null,updated_at:null}
+  assert.equal(policy.mapAgentL1AutoAllowPolicy(raw).enabled,false)
+  for(const changes of [{action_code:'export_local_report'},{action_code:'approve_voucher'},{action_code:'submit_tax_declaration'},{enabled:1},{enabled:true},{company_id:''}])assert.throws(()=>policy.mapAgentL1AutoAllowPolicy({...raw,...changes}))
+})
+test('preview L1 policy toggles persist with audit and prohibit higher-level overrides',()=>{
+  const f=fixture(),get=()=>f.call('get_agent_l1_auto_allow_policies',{companyId:'a'})
+  assert.equal(get().length,2);assert.ok(get().every(row=>row.enabled===false&&row.updated_by===null))
+  for(const enabled of [true,false]){
+    f.call('set_agent_l1_auto_allow_policy',{input:{company_id:'a',action_code:'suggest_voucher_draft',enabled}})
+    assert.equal(get()[0].enabled,enabled);assert.equal(get()[0].updated_by,f.context.actor)
+  }
+  const before=f.storage.getItem('accounting-preview-agency-data-v1')
+  for(const action_code of policy.agentActionPolicies.filter(p=>p.authorizationLevel!=='L1').map(p=>p.actionCode))assert.throws(()=>f.call('set_agent_l1_auto_allow_policy',{input:{company_id:'a',action_code,enabled:true}}),/仅 L1/)
+  assert.equal(f.storage.getItem('accounting-preview-agency-data-v1'),before)
+  assert.throws(()=>f.call('get_agent_l1_auto_allow_policies',{companyId:'b'}),/账套/)
+  const logs=JSON.parse(before).operationAuditLogs
+  assert.equal(logs.length,2);assert.equal(logs[0].module_name,'智能体授权');assert.equal(logs[0].risk_level,'medium');assert.equal(logs[0].object_ref,'a:suggest_voucher_draft')
+  f.context.check=(_company,_resource,action)=>{if(action==='edit')throw Error('只有查看权限')}
+  assert.equal(get().length,2)
+  assert.throws(()=>f.call('set_agent_l1_auto_allow_policy',{input:{company_id:'a',action_code:'suggest_voucher_draft',enabled:true}}),/查看权限/)
+  assert.equal(f.storage.getItem('accounting-preview-agency-data-v1'),before)
+})
+test('preview L1 approval updates the policy atomically and ordinary saves preserve it',()=>{
+  const f=fixture(),key='accounting-preview-agency-data-v1',row=f.call('create_approval_record',{input:create()}),before=f.storage.getItem(key),write=f.storage.setItem
+  f.storage.setItem=()=>{throw Error('QuotaExceeded')}
+  assert.throws(()=>f.call('decide_approval_record',{input:decision(row,{allow_similar_draft:true})}),/QuotaExceeded/)
+  assert.equal(f.storage.getItem(key),before)
+  f.storage.setItem=write
+  f.call('decide_approval_record',{input:decision(row,{allow_similar_draft:true})})
+  assert.equal(f.call('get_agent_l1_auto_allow_policies',{companyId:'a'})[0].enabled,true)
+  assert.match(read('src/lib/tauri.ts'),/agentL1Policies: parsed\.agentL1Policies/)
+  const saved=f.storage.getItem(key)
+  f.context.check=(_company,_resource,action)=>{if(action==='edit')throw Error('只读')}
+  assert.throws(()=>f.call('set_agent_l1_auto_allow_policy',{input:{company_id:'a',action_code:'suggest_invoice_bank_matching',enabled:true}}),/只读/)
+  assert.equal(f.storage.getItem(key),saved)
+})
+test('rejected L1 suggestion drafts keep original reasons and always start disabled',()=>{
+  const f=fixture(),row=f.call('create_approval_record',{input:{...create(),summary_json:'{"keyword":"房租","counterparty":"原始供应商"}'}})
+  const saved=policy.mapApprovalRecord(f.call('decide_approval_record',{input:decision(row,{decision:'rejected',decision_reason:'原发票税率错误，待人工复核'})}))
+  const draft=policy.draftRuleFromL1Rejection(saved)
+  assert.equal(draft.isEnabled,false);assert.equal(draft.keyword,'房租');assert.ok(draft.notes.includes(saved.id));assert.ok(draft.notes.includes(saved.decisionReason))
+  assert.equal(policy.draftRuleFromL1Rejection({...saved,summary:{}}).keyword,'')
+  assert.throws(()=>policy.draftRuleFromL1Rejection({...saved,authorizationLevel:'L2'}))
+  assert.throws(()=>policy.draftRuleFromL1Rejection({...saved,status:'approved'}))
+  assert.match(read('src/App.tsx'),/pathname:'\/agency\/permissions', search:location.search, hash:location.hash/)
+})

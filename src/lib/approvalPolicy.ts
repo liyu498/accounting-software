@@ -24,6 +24,28 @@ export function validateAgentPolicies(value: unknown): readonly AgentActionPolic
   return agentActionPolicies
 }
 export const isLocalExportWithoutApproval = (code: AgentActionCode) => code === 'export_local_report' && getAgentActionPolicy(code).authorizationLevel === 'L0'
+export type L1AgentActionCode = 'suggest_voucher_draft' | 'suggest_invoice_bank_matching'
+export const L1_AGENT_ACTION_CODES = Object.freeze(agentActionPolicies.filter(p => p.authorizationLevel === 'L1').map(p => p.actionCode as L1AgentActionCode))
+export const isL1AgentActionCode = (code: unknown): code is L1AgentActionCode => typeof code === 'string' && L1_AGENT_ACTION_CODES.includes(code as L1AgentActionCode)
+export interface AgentL1AutoAllowPolicy {
+  companyId: string; actionCode: L1AgentActionCode; enabled: boolean; updatedBy: string | null; updatedAt: string | null
+}
+export interface SetAgentL1AutoAllowInput { companyId: string; actionCode: L1AgentActionCode; enabled: boolean }
+export function mapAgentL1AutoAllowPolicy(raw: any): AgentL1AutoAllowPolicy {
+  if (!raw || !text(raw.company_id) || !isL1AgentActionCode(raw.action_code) || typeof raw.enabled !== 'boolean' || !(raw.updated_by == null && raw.updated_at == null && !raw.enabled || text(raw.updated_by,512) && text(raw.updated_at))) throw Error('L1 授权策略字段或定级无效')
+  return { companyId:raw.company_id, actionCode:raw.action_code, enabled:raw.enabled, updatedBy:raw.updated_by??null, updatedAt:raw.updated_at??null }
+}
+export function l1RejectionKeyword(record: ApprovalRecord): string {
+  for (const key of ['keyword','counterparty','summary','title']) {
+    const value = Object.prototype.hasOwnProperty.call(record.summary,key) ? record.summary[key] : null
+    if (typeof value === 'string' && value.trim()) return [...value.trim()].slice(0,200).join('')
+  }
+  return ''
+}
+export function draftRuleFromL1Rejection(record: ApprovalRecord) {
+  if (record.authorizationLevel !== 'L1' || !isL1AgentActionCode(record.actionCode) || record.status !== 'rejected' || record.ruleSuggestionStatus !== 'pending_review' || !record.decisionReason?.trim()) throw Error('仅可从待人工确认的 L1 拒绝记录起草')
+  return { ruleName:`[L1拒绝建议] ${getAgentActionPolicy(record.actionCode).label} (${record.period})`, keyword:l1RejectionKeyword(record), notes:`来源审批单：${record.id}\n拒绝原因：${record.decisionReason}\n请人工复核匹配条件与处理目标，不代表自动执行。`, isEnabled:false as const }
+}
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired'
 export interface ApprovalRecord {
   id: string; companyId: string; period: string; periodId: string; actionCode: AgentActionCode; authorizationLevel: ApprovalLevel; initiatorKind: 'agent'; status: ApprovalStatus

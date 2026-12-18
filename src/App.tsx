@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
 import { useRef } from 'react'
 import { useAuthStore } from './stores/authStore'
@@ -58,6 +58,11 @@ function AppLayout() {
       <Outlet />
     </AppShell>
   )
+}
+
+function RoleSettingsRedirect() {
+  const location = useLocation()
+  return <Navigate to={{ pathname:'/agency/permissions', search:location.search, hash:location.hash }} replace />
 }
 
 const DeclarationCalendarWorkspace = lazy(() => import('./pages/tax/DeclarationCalendarWorkspace').then(({ DeclarationCalendarWorkspace }) => ({ default: DeclarationCalendarWorkspace })))
@@ -402,7 +407,7 @@ function App() {
               <Route path="/settings/equity-change-mapping" element={<EquityChangeMappingWorkspace />} />
               <Route path="/settings/settlement-rules" element={<SettlementRuleWorkspace />} />
               <Route path="/settings/currencies" element={<CurrencyWorkspace />} />
-              <Route path="/settings/roles" element={<Navigate to="/agency/permissions" replace />} />
+              <Route path="/settings/roles" element={<RoleSettingsRedirect />} />
               <Route path="/settings/print-templates" element={<PrintTemplateWorkspace />} />
               <Route path="/settings/tax-adapters" element={<TaxAdapterWorkspace />} />
               <Route path="/settings/bank-adapters" element={<BankAdapterWorkspace />} />

@@ -3401,6 +3401,15 @@ impl Database {
 
         Self::ensure_immutable_evidence_schema(pool).await?;
 
+        sqlx::query("CREATE TABLE IF NOT EXISTS agent_l1_auto_allow_policies (
+            company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            action_code TEXT NOT NULL CHECK(action_code IN ('suggest_voucher_draft','suggest_invoice_bank_matching')),
+            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+            updated_by TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY(company_id,action_code)
+        )").execute(pool).await?;
+
         // === Additional indexes for performance ===
 
         // Voucher entries: direction for trial balance queries

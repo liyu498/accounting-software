@@ -6,6 +6,8 @@ import { paginateOperationalRows } from '../../lib/operationalPagination'
 import { automationApi } from '../../lib/api'
 import { useCompanyStore, type Company } from '../../stores/companyStore'
 import { usePermission } from '../../lib/usePermission'
+import { useSearchParams } from 'react-router-dom'
+import { AgentAuthorizationPolicyPanel } from '../../components/operations/AgentAuthorizationPolicyPanel'
 
 interface Role {
   id: string
@@ -137,10 +139,13 @@ function savePreviewRoleManagerData(data: PreviewRoleManagerData) {
 
 export function RoleManager({ scope = 'agency' }: { scope?: 'agency' | 'company' }) {
   const { selectedCompanyId, companies, fetchCompanies } = useCompanyStore()
-  const { canView, isAdmin } = usePermission()
+  const { canView, isAdmin, hasPermission } = usePermission()
+  const [searchParams,setSearchParams] = useSearchParams()
   const [roles, setRoles] = useState<RoleWithPermissions[]>([])
   const [users, setUsers] = useState<UserWithRole[]>([])
-  const [activeTab, setActiveTab] = useState<'roles' | 'users'>('roles')
+  const [activeTab, setActiveTab] = useState<'roles' | 'users' | 'agent-policies'>(() => searchParams.get('tab')==='agent-policies' ? 'agent-policies' : searchParams.get('tab')==='users' ? 'users' : 'roles')
+  useEffect(() => { const tab=searchParams.get('tab');setActiveTab(tab==='agent-policies' ? 'agent-policies' : tab==='users' ? 'users' : 'roles') },[searchParams])
+  const selectTab = (tab: 'roles' | 'users' | 'agent-policies') => {setActiveTab(tab);setSearchParams(previous=>{const next=new URLSearchParams(previous);next.set('tab',tab);return next},{replace:true})}
   const [userPageNumber, setUserPageNumber] = useState(1)
   const [userPageSize, setUserPageSize] = useState(20)
   const [expandedRole, setExpandedRole] = useState<string | null>(null)
@@ -201,8 +206,8 @@ export function RoleManager({ scope = 'agency' }: { scope?: 'agency' | 'company'
   }, [scope, selectedCompanyId])
 
   useEffect(() => {
-    loadData()
-  }, [loadData])
+    if(activeTab!=='agent-policies') loadData()
+  }, [loadData,activeTab])
 
   useEffect(() => {
     if (!isTauri && !loading) savePreviewRoleManagerData({ roles, users })
@@ -522,7 +527,7 @@ export function RoleManager({ scope = 'agency' }: { scope?: 'agency' | 'company'
     }
   }
 
-  if (!canView('users')) {
+  if (activeTab === 'agent-policies' ? !canView('settings') : !canView('users')) {
     return <div className="flex h-64 items-center justify-center text-sm text-slate-500">您没有权限查看机构成员与角色配置。</div>
   }
 
@@ -538,15 +543,15 @@ export function RoleManager({ scope = 'agency' }: { scope?: 'agency' | 'company'
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={loadData} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#2e3a4a] dark:text-slate-200" title="刷新角色与成员数据">
+            {activeTab!=='agent-policies' && <button type="button" onClick={loadData} className="inline-flex h-8 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#2e3a4a] dark:text-slate-200" title="刷新角色与成员数据">
               <RefreshCw className="h-3.5 w-3.5" /> 刷新
-            </button>
+            </button>}
             {isAdmin && activeTab === 'roles' && <button type="button" onClick={openNewRole} className="inline-flex h-8 items-center gap-1 bg-[#145369] px-2.5 text-xs font-medium text-white hover:bg-[#0f4052] dark:bg-[#1a6780] dark:hover:bg-[#1f7894]"><Plus className="h-3.5 w-3.5" /> 新增角色</button>}
             {isAdmin && activeTab === 'users' && <button type="button" onClick={openMemberEditor} className="inline-flex h-8 items-center gap-1 bg-[#145369] px-2.5 text-xs font-medium text-white hover:bg-[#0f4052] dark:bg-[#1a6780] dark:hover:bg-[#1f7894]"><Plus className="h-3.5 w-3.5" /> 新增成员</button>}
           </div>
         </div>
 
-        <div className="grid border-b border-slate-200 sm:grid-cols-3 dark:border-[#2e3a4a]">
+        {activeTab!=='agent-policies' && <div className="grid border-b border-slate-200 sm:grid-cols-3 dark:border-[#2e3a4a]">
           {[
             ['角色数量', String(roles.length), Shield],
             ['已授权成员', String(assignmentCount), Users],
@@ -555,17 +560,18 @@ export function RoleManager({ scope = 'agency' }: { scope?: 'agency' | 'company'
             const StatIcon = Icon as typeof Shield
             return <div key={label as string} className="flex h-16 items-center gap-2 border-b border-slate-200 px-3 last:border-b-0 sm:border-b-0 sm:border-r sm:last:border-r-0 dark:border-[#2e3a4a]"><StatIcon className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" /><div><p className="text-xs text-slate-500 dark:text-slate-400">{label as string}</p><p className="mt-0.5 text-lg font-semibold tabular-nums">{value as string}</p></div></div>
           })}
-        </div>
+        </div>}
 
-        <div className="flex h-9 items-end gap-1 border-b border-slate-200 px-3 dark:border-[#2e3a4a]">
-          <button type="button" onClick={() => setActiveTab('roles')} className={`h-9 border-b-2 px-2.5 text-xs font-medium ${activeTab === 'roles' ? 'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}`}>角色与权限矩阵</button>
-          <button type="button" onClick={() => setActiveTab('users')} className={`h-9 border-b-2 px-2.5 text-xs font-medium ${activeTab === 'users' ? 'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}`}>成员授权</button>
+        <div className="flex min-h-9 flex-wrap items-end gap-1 border-b border-slate-200 px-3 dark:border-[#2e3a4a]">
+          <button type="button" onClick={() => selectTab('roles')} className={`h-9 border-b-2 px-2.5 text-xs font-medium ${activeTab === 'roles' ? 'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}`}>角色与权限矩阵</button>
+          <button type="button" onClick={() => selectTab('users')} className={`h-9 border-b-2 px-2.5 text-xs font-medium ${activeTab === 'users' ? 'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}`}>成员授权</button>
+          <button type="button" onClick={() => selectTab('agent-policies')} className={`h-9 border-b-2 px-2.5 text-xs font-medium ${activeTab === 'agent-policies' ? 'border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]' : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}`}>AI 动作授权</button>
         </div>
       </section>
 
       {notice && <div className="flex items-center justify-between border border-[#b7d5df] bg-[#e9f3f6] px-3 py-2 text-xs text-[#145369] dark:border-[#265363] dark:bg-[#1e2936] dark:text-[#67c6df]"><span>{notice}</span><button type="button" onClick={() => setNotice(null)} title="关闭提示"><X className="h-3.5 w-3.5" /></button></div>}
 
-      {loading ? <div className="flex h-40 items-center justify-center border border-slate-200 bg-white text-sm text-slate-500 dark:border-[#2e3a4a] dark:bg-[#18202a] dark:text-slate-400">正在加载角色与成员授权数据...</div> : activeTab === 'roles' ? (
+      {activeTab === 'agent-policies' ? <AgentAuthorizationPolicyPanel canEdit={hasPermission('settings','edit')} /> : loading ? <div className="flex h-40 items-center justify-center border border-slate-200 bg-white text-sm text-slate-500 dark:border-[#2e3a4a] dark:bg-[#18202a] dark:text-slate-400">正在加载角色与成员授权数据...</div> : activeTab === 'roles' ? (
         <section className="overflow-hidden border border-slate-200 bg-white dark:border-[#2e3a4a] dark:bg-[#18202a]">
           <div className="flex h-9 items-center justify-between border-b border-slate-200 px-3 dark:border-[#2e3a4a]"><h2 className="text-sm font-semibold">角色清单</h2><span className="text-xs text-slate-500 dark:text-slate-400">点击角色查看权限矩阵与生效范围</span></div>
           <div className="hidden min-w-0 lg:block">

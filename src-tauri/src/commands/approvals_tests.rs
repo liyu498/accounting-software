@@ -38,6 +38,244 @@ fn input(code: &str) -> Value {
 fn decision(row: &ApprovalRecord, status: &str) -> Value {
     json!({"id":row.id,"expected_company_id":row.company_id,"expected_period":row.period,"expected_snapshot_fingerprint":row.snapshot_fingerprint,"decision":status,"decision_reason":"人工核查原因"})
 }
+fn l1_input(company: &str, code: &str, enabled: bool) -> SetAgentL1AutoAllowInput {
+    SetAgentL1AutoAllowInput {
+        company_id: company.into(),
+        action_code: code.into(),
+        enabled,
+    }
+}
+#[tokio::test]
+async fn l1_policy_defaults_persist_and_audit_without_allowing_other_levels() {
+    let (app, db, path, token) = fixture().await;
+    let initial = get_agent_l1_auto_allow_policies("a".into(), token.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(initial.len(), 2);
+    assert!(initial
+        .iter()
+        .all(|p| !p.enabled && p.updated_by.is_none() && p.updated_at.is_none()));
+    for enabled in [true, false] {
+        let row = set_agent_l1_auto_allow_policy(
+            l1_input("a", "suggest_voucher_draft", enabled),
+            token.clone(),
+            app.state(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.enabled, enabled);
+        assert!(row.updated_by.unwrap().contains("实际调汇复核人"));
+        assert!(row.updated_at.is_some());
+    }
+    let logs:Vec<(String,String,String,String,String)>=sqlx::query_as("SELECT module_name,object_ref,risk_level,result,detail FROM operation_audit_logs WHERE action='更新 L1 自动放行策略' ORDER BY rowid").fetch_all(db.pool()).await.unwrap();
+    assert_eq!(logs.len(), 2);
+    for (index, log) in logs.iter().enumerate() {
+        assert_eq!(
+            (&log.0, &log.1, &log.2, &log.3),
+            (
+                &"智能体授权".into(),
+                &"a:suggest_voucher_draft".into(),
+                &"medium".into(),
+                &"success".into()
+            )
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&log.4).unwrap(),
+            json!({"action_code":"suggest_voucher_draft","enabled":index==0})
+        );
+    }
+    for p in policies().iter().filter(|p| p.authorization_level != "L1") {
+        assert!(set_agent_l1_auto_allow_policy(
+            l1_input("a", &p.action_code, true),
+            token.clone(),
+            app.state()
+        )
+        .await
+        .unwrap_err()
+        .contains("仅 L1"));
+    }
+    assert!(set_agent_l1_auto_allow_policy(
+        l1_input("a", "unknown", true),
+        token.clone(),
+        app.state()
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_l1_auto_allow_policies")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        1
+    );
+    for company in ["", "missing", "b"] {
+        if company == "b" {
+            sqlx::query("UPDATE companies SET is_active=0 WHERE id='b'")
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        assert!(
+            get_agent_l1_auto_allow_policies(company.into(), token.clone(), app.state())
+                .await
+                .is_err()
+        );
+        assert!(set_agent_l1_auto_allow_policy(
+            l1_input(company, "suggest_voucher_draft", true),
+            token.clone(),
+            app.state()
+        )
+        .await
+        .is_err());
+    }
+    let mut tx = db.pool().begin().await.unwrap();
+    for company in ["a", "b"] {
+        Database::insert_account_codes_for_system(&mut tx,company,"small_enterprise").await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    drop(app);
+    db.pool().close().await;
+    let reopened = Database::new(path.clone()).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT enabled FROM agent_l1_auto_allow_policies WHERE company_id='a'"
+        )
+        .fetch_one(reopened.pool())
+        .await
+        .unwrap(),
+        0
+    );
+    super::currency_valuation_tests::cleanup(reopened, path).await;
+}
+#[tokio::test]
+async fn l1_policies_require_edit_and_assigned_company_and_roll_back_failed_audits() {
+    let (app, db, path, token) = fixture().await;
+    sqlx::query("CREATE TRIGGER fail_l1_audit BEFORE INSERT ON operation_audit_logs WHEN NEW.action='更新 L1 自动放行策略' BEGIN SELECT RAISE(ABORT,'policy-audit-failed'); END").execute(db.pool()).await.unwrap();
+    assert!(set_agent_l1_auto_allow_policy(
+        l1_input("a", "suggest_voucher_draft", true),
+        token.clone(),
+        app.state()
+    )
+    .await
+    .unwrap_err()
+    .contains("policy-audit-failed"));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_l1_auto_allow_policies")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("DROP TRIGGER fail_l1_audit")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET role='accountant',role_id=NULL WHERE id='reval-user'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO user_companies(id,user_id,company_id) VALUES('l1-assignment','reval-user','a')").execute(db.pool()).await.unwrap();
+    assert_eq!(
+        get_agent_l1_auto_allow_policies("a".into(), token.clone(), app.state())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(set_agent_l1_auto_allow_policy(
+        l1_input("a", "suggest_voucher_draft", true),
+        token.clone(),
+        app.state()
+    )
+    .await
+    .is_err());
+    assert!(
+        get_agent_l1_auto_allow_policies("b".into(), token.clone(), app.state())
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE users SET role='manager' WHERE id='reval-user'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert!(set_agent_l1_auto_allow_policy(
+        l1_input("b", "suggest_voucher_draft", true),
+        token.clone(),
+        app.state()
+    )
+    .await
+    .is_err());
+    assert!(
+        set_agent_l1_auto_allow_policy(
+            l1_input("a", "suggest_voucher_draft", true),
+            token,
+            app.state()
+        )
+        .await
+        .unwrap()
+        .enabled
+    );
+    drop(app);
+    super::currency_valuation_tests::cleanup(db, path).await;
+}
+#[tokio::test]
+async fn l1_approval_and_policy_commit_atomically_and_reject_late_policy_mutation() {
+    let (app, db, path, token) = fixture().await;
+    let row = create_approval_record(
+        serde_json::from_value(input("suggest_voucher_draft")).unwrap(),
+        token.clone(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let mut request = decision(&row, "approved");
+    request["allow_similar_draft"] = json!(true);
+    for (name,statement) in [
+        ("fail_grant_audit","CREATE TRIGGER fail_grant_audit BEFORE INSERT ON operation_audit_logs WHEN NEW.action='决策智能体审批' BEGIN SELECT RAISE(ABORT,'decision-audit-failed'); END"),
+        ("tamper_grant_audit","CREATE TRIGGER tamper_grant_audit AFTER INSERT ON operation_audit_logs WHEN NEW.action='决策智能体审批' BEGIN UPDATE agent_l1_auto_allow_policies SET enabled=0 WHERE company_id=NEW.company_id; END"),
+    ] {
+        sqlx::query(statement).execute(db.pool()).await.unwrap();
+        assert!(decide_approval_record(serde_json::from_value(request.clone()).unwrap(),token.clone(),app.state()).await.is_err());
+        assert_eq!(sqlx::query_scalar::<_,String>("SELECT status FROM approval_records WHERE id=?").bind(&row.id).fetch_one(db.pool()).await.unwrap(),"pending");
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM agent_l1_auto_allow_policies").fetch_one(db.pool()).await.unwrap(),0);
+        sqlx::query(&format!("DROP TRIGGER {name}")).execute(db.pool()).await.unwrap();
+    }
+    decide_approval_record(
+        serde_json::from_value(request).unwrap(),
+        token.clone(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let grants = get_agent_l1_auto_allow_policies("a".into(), token.clone(), app.state())
+        .await
+        .unwrap();
+    assert!(
+        grants
+            .iter()
+            .find(|p| p.action_code == row.action_code)
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM operation_audit_logs WHERE object_ref=? AND action='决策智能体审批'").bind(&row.id).fetch_one(db.pool()).await.unwrap(),1);
+    set_agent_l1_auto_allow_policy(
+        l1_input("a", "suggest_voucher_draft", false),
+        token,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT allow_similar_draft FROM approval_records WHERE id=?")
+            .bind(&row.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        1
+    );
+    drop(app);
+    super::currency_valuation_tests::cleanup(db, path).await;
+}
 #[test]
 fn policies_are_single_source_and_local_export_is_l0() {
     let policies = policies();

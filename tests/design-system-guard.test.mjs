@@ -229,3 +229,18 @@ test('collaboration contract docs and DesktopShell main landmark exist', () => {
   const desktopShell = read('src/components/layout/DesktopShell.tsx')
   assert.match(desktopShell, /<main\b[^>]*>\{children\}<\/main>/)
 })
+
+test('agent authorization remains L1-only and rejected rules open disabled drafts only in training',()=>{
+  const panel=read('src/components/operations/AgentAuthorizationPolicyPanel.tsx')
+  assert.match(panel,/level==='L1' && grant \?/)
+  for(const label of ['每次需审批确认','不可关闭二次确认','export_local_report'])assert.ok(panel.includes(label))
+  assert.equal(panel.includes('transition-colors'),false)
+  const workspace=read('src/pages/operations/MatchingRuleWorkspace.tsx')
+  assert.match(workspace,/variant === 'training' && company && companyId && <AiL1RuleSuggestionsPanel/)
+  assert.match(workspace,/const value=\{\.\.\.emptyDraft\(profile.scope\).*isEnabled:false\}/)
+  const callback=workspace.slice(workspace.indexOf('const onDraftRuleFromRejection'),workspace.indexOf('const closeEditor'))
+  assert.doesNotMatch(callback,/persist\(|save\(|invoke\(/)
+  const roles=read('src/pages/settings/RoleManager.tsx')
+  assert.match(roles,/searchParams.get\('tab'\)==='agent-policies'/)
+  assert.match(roles,/<AgentAuthorizationPolicyPanel canEdit=\{hasPermission\('settings','edit'\)\}/)
+})
