@@ -1,17 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   Activity,
-  AlertTriangle,
   Bot,
   Building2,
-  CheckCircle2,
-  Download,
   FileCheck2,
-  FileText,
   Filter,
   Play,
-  Printer,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -43,6 +38,8 @@ import { AgencyClosingWorkspace } from './AgencyClosingWorkspace'
 import { AgencyAuthorizationWorkspace } from './AgencyAuthorizationWorkspace'
 import { normalizeAgencyBatchPeriod } from '../../lib/agencyClosingWorkflow.js'
 import { DetailDrawer } from '../../components/ui/DetailDrawer'
+import { ExportSplitButton } from '../../components/operations/ExportSplitButton'
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { RowActionMenu } from '../../components/ui/RowActionMenu'
 
 export type AgencyModuleKind =
@@ -1679,23 +1676,23 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       <input ref={importFileRef} type="file" multiple accept=".xlsx,.csv,.pdf,.ofd,.zip,.jpg,.jpeg,.png" className="hidden" onChange={(event) => void handleAgencyImportFiles(event)} />
       {showDataStatsScopeDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="统计口径与范围">
-          <div className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-2xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">统计口径与范围</h2>
-                <p className="mt-1 text-xs text-slate-500">当前账期 {agencyPeriodDisplayLabel}，视图“{activeTab}”。仅统计本地已保存的机构服务与交付记录。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">统计口径与范围</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">当前账期 {agencyPeriodDisplayLabel}，视图“{activeTab}”。仅统计本地已保存的机构服务与交付记录。</p>
               </div>
-              <button type="button" onClick={() => setShowDataStatsScopeDialog(false)} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+<button type="button" onClick={() => setShowDataStatsScopeDialog(false)} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-2">
               {summary.map((item) => (
-                <div key={item.label} className="border border-slate-200 px-3 py-2">
-                  <div className="text-xs text-slate-500">{item.label}</div>
-                  <div className={cn('mt-1 text-lg font-semibold tabular-nums', toneClass(item.tone))}>{item.value}</div>
+                <div key={item.label} className="border border-slate-200 dark:border-[#26303d] px-3 py-2">
+                  <div className="text-xs text-slate-500 dark:text-slate-300">{item.label}</div>
+                  <div className={cn('mt-1 font-semibold tabular-nums', toneClass(item.tone))}>{item.value}</div>
                 </div>
               ))}
             </div>
-            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
+            <div className="border-t border-slate-200 dark:border-[#26303d] bg-slate-50 dark:bg-[#18202a] px-4 py-3 text-xs leading-5 text-slate-600 dark:text-slate-300">
               {config.queue.map((item, index) => <p key={item}>{index + 1}. {item}</p>)}
             </div>
             <div className="flex justify-end border-t border-slate-200 px-4 py-3 dark:border-[#26303d]">
@@ -1706,23 +1703,23 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showAgencyFilterDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="机构筛选条件">
-          <div className="w-full max-w-md border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-md border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">机构筛选条件</h2>
-                <p className="mt-1 text-xs text-slate-500">按当前模块、账期和视图内已有记录状态筛选，不修改任何客户账套数据。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">机构筛选条件</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">按当前模块、账期和视图内已有记录状态筛选，不修改任何客户账套数据。</p>
               </div>
-              <button type="button" onClick={() => setShowAgencyFilterDialog(false)} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => setShowAgencyFilterDialog(false)} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="p-4">
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>记录状态</span>
-                <select value={statusFilterDraft} onChange={(event) => setStatusFilterDraft(event.target.value)} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={statusFilterDraft} onChange={(event) => setStatusFilterDraft(event.target.value)} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   {availableStatuses.map((status) => <option key={status} value={status}>{status}</option>)}
                 </select>
               </label>
             </div>
-            <div className="flex justify-between gap-2 border-t border-slate-200 px-4 py-3">
+            <div className="flex justify-between gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
               <button type="button" onClick={() => setStatusFilterDraft('全部')} className="h-8 text-xs text-[#145369] hover:underline dark:text-[#67c6df]">重置</button>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setShowAgencyFilterDialog(false)} className="h-8 rounded-md border border-slate-300 px-3 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#2d3a4b] dark:text-slate-200 dark:hover:bg-[#222c3a]">取消</button>
@@ -1734,69 +1731,69 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showContractDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="新增或编辑服务合同">
-          <form onSubmit={handleCreateContract} className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <form onSubmit={handleCreateContract} className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-2xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">{editingContractId ? '编辑服务合同' : '新增服务合同'}</h2>
-                <p className="mt-1 text-xs text-slate-500">服务合同是机构服务交付台账，收费、协同、续费和归档均引用同一份合同记录。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{editingContractId ? '编辑服务合同' : '新增服务合同'}</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">服务合同是机构服务交付台账，收费、协同、续费和归档均引用同一份合同记录。</p>
               </div>
-              <button type="button" onClick={() => { setShowContractDialog(false); resetContractEditor() }} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => { setShowContractDialog(false); resetContractEditor() }} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>客户账套</span>
-                <select required value={contractDraft.companyId} onChange={(event) => setContractDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select required value={contractDraft.companyId} onChange={(event) => setContractDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="">请选择客户账套</option>
                   {companies.map((company) => <option key={company.id} value={company.id}>{company.code} | {company.name}</option>)}
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>合同编号</span>
-                <input required value={contractDraft.contractNo} onChange={(event) => setContractDraft((draft) => ({ ...draft, contractNo: event.target.value }))} placeholder="例如：HT-2026-0001" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required value={contractDraft.contractNo} onChange={(event) => setContractDraft((draft) => ({ ...draft, contractNo: event.target.value }))} placeholder="例如：HT-2026-0001" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>服务套餐</span>
-                <input required value={contractDraft.servicePackage} onChange={(event) => setContractDraft((draft) => ({ ...draft, servicePackage: event.target.value }))} placeholder="例如：小规模纳税人标准代账" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required value={contractDraft.servicePackage} onChange={(event) => setContractDraft((draft) => ({ ...draft, servicePackage: event.target.value }))} placeholder="例如：小规模纳税人标准代账" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>月服务费</span>
-                <input required min="0" step="0.01" type="number" value={contractDraft.monthlyFee} onChange={(event) => setContractDraft((draft) => ({ ...draft, monthlyFee: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required min="0" step="0.01" type="number" value={contractDraft.monthlyFee} onChange={(event) => setContractDraft((draft) => ({ ...draft, monthlyFee: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>服务开始</span>
-                <input required type="date" value={contractDraft.serviceStart} onChange={(event) => setContractDraft((draft) => ({ ...draft, serviceStart: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required type="date" value={contractDraft.serviceStart} onChange={(event) => setContractDraft((draft) => ({ ...draft, serviceStart: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>服务结束</span>
-                <input required type="date" value={contractDraft.serviceEnd} onChange={(event) => setContractDraft((draft) => ({ ...draft, serviceEnd: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required type="date" value={contractDraft.serviceEnd} onChange={(event) => setContractDraft((draft) => ({ ...draft, serviceEnd: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                 <span>负责人</span>
-                <input value={contractDraft.owner} onChange={(event) => setContractDraft((draft) => ({ ...draft, owner: event.target.value }))} placeholder="例如：李会计" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={contractDraft.owner} onChange={(event) => setContractDraft((draft) => ({ ...draft, owner: event.target.value }))} placeholder="例如：李会计" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
               {editingContractId && <>
-                <label className="space-y-1 text-xs text-slate-600">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                   <span>续费状态</span>
-                  <select value={contractDraft.renewalStatus} onChange={(event) => setContractDraft((draft) => ({ ...draft, renewalStatus: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                  <select value={contractDraft.renewalStatus} onChange={(event) => setContractDraft((draft) => ({ ...draft, renewalStatus: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                     <option value="normal">正常</option><option value="expiring">临近续费</option><option value="overdue">逾期</option><option value="renewed">已续签</option>
                   </select>
                 </label>
-                <label className="space-y-1 text-xs text-slate-600">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                   <span>归档状态</span>
-                  <select value={contractDraft.archiveStatus} onChange={(event) => setContractDraft((draft) => ({ ...draft, archiveStatus: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                  <select value={contractDraft.archiveStatus} onChange={(event) => setContractDraft((draft) => ({ ...draft, archiveStatus: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                     <option value="pending">待归档</option><option value="archived">已归档</option><option value="missing">缺少附件</option>
                   </select>
                 </label>
-                <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                   <span>合同状态</span>
-                  <select value={contractDraft.status} onChange={(event) => setContractDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                  <select value={contractDraft.status} onChange={(event) => setContractDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                     <option value="active">履约中</option><option value="completed">已完成</option><option value="suspended">已暂停</option><option value="overdue">异常逾期</option>
                   </select>
                 </label>
               </>}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => { setShowContractDialog(false); resetContractEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
+              <button type="button" onClick={() => { setShowContractDialog(false); resetContractEditor() }} className="h-8 border border-slate-300 dark:border-[#344254] px-3 text-xs text-slate-700 dark:text-slate-300">取消</button>
               <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingContractId ? '保存合同变更' : '保存服务合同'}</button>
             </div>
           </form>
@@ -1804,69 +1801,69 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showFeeDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="新增或编辑收费记录">
-          <form onSubmit={handleCreateFeeCollection} className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <form onSubmit={handleCreateFeeCollection} className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-2xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">{editingFeeId ? '编辑收费记录' : '新增收费记录'}</h2>
-                <p className="mt-1 text-xs text-slate-500">仅登记代理服务应收与实收，不代替客户账套的经营收入和发票。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{editingFeeId ? '编辑收费记录' : '新增收费记录'}</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">仅登记代理服务应收与实收，不代替客户账套的经营收入和发票。</p>
               </div>
-              <button type="button" onClick={() => { setShowFeeDialog(false); resetFeeEditor() }} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => { setShowFeeDialog(false); resetFeeEditor() }} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>客户账套</span>
-                <select required value={feeDraft.companyId} onChange={(event) => setFeeDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select required value={feeDraft.companyId} onChange={(event) => setFeeDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="">请选择客户账套</option>
                   {companies.map((company) => <option key={company.id} value={company.id}>{company.code} | {company.name}</option>)}
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>收费账期</span>
-                <input required type="month" value={feeDraft.period} onChange={(event) => setFeeDraft((draft) => ({ ...draft, period: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required type="month" value={feeDraft.period} onChange={(event) => setFeeDraft((draft) => ({ ...draft, period: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>应收金额</span>
-                <input required min="0" step="0.01" type="number" value={feeDraft.receivableAmount} onChange={(event) => setFeeDraft((draft) => ({ ...draft, receivableAmount: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required min="0" step="0.01" type="number" value={feeDraft.receivableAmount} onChange={(event) => setFeeDraft((draft) => ({ ...draft, receivableAmount: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>实收金额</span>
-                <input required min="0" step="0.01" type="number" value={feeDraft.receivedAmount} onChange={(event) => setFeeDraft((draft) => ({ ...draft, receivedAmount: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required min="0" step="0.01" type="number" value={feeDraft.receivedAmount} onChange={(event) => setFeeDraft((draft) => ({ ...draft, receivedAmount: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>服务费开票</span>
-                <select value={feeDraft.invoiceStatus} onChange={(event) => setFeeDraft((draft) => ({ ...draft, invoiceStatus: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={feeDraft.invoiceStatus} onChange={(event) => setFeeDraft((draft) => ({ ...draft, invoiceStatus: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="pending">待开票</option>
                   <option value="issued">已开票</option>
                   <option value="void">红冲/作废</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>收费状态</span>
-                <select value={feeDraft.paymentStatus} onChange={(event) => setFeeDraft((draft) => ({ ...draft, paymentStatus: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={feeDraft.paymentStatus} onChange={(event) => setFeeDraft((draft) => ({ ...draft, paymentStatus: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="pending">待收款</option>
                   <option value="paid">已收款</option>
                   <option value="overdue">逾期欠费</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                 <span>收款负责人</span>
-                <input value={feeDraft.collector} onChange={(event) => setFeeDraft((draft) => ({ ...draft, collector: event.target.value }))} placeholder="例如：李会计" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={feeDraft.collector} onChange={(event) => setFeeDraft((draft) => ({ ...draft, collector: event.target.value }))} placeholder="例如：李会计" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
               {editingFeeId && <>
-                <label className="space-y-1 text-xs text-slate-600">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                   <span>最近跟进</span>
-                  <input value={feeDraft.lastFollowUp} onChange={(event) => setFeeDraft((draft) => ({ ...draft, lastFollowUp: event.target.value }))} placeholder="例如：2026-07-30 已电话跟进" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                  <input value={feeDraft.lastFollowUp} onChange={(event) => setFeeDraft((draft) => ({ ...draft, lastFollowUp: event.target.value }))} placeholder="例如：2026-07-30 已电话跟进" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
                 </label>
-                <label className="space-y-1 text-xs text-slate-600">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                   <span>台账状态</span>
-                  <select value={feeDraft.status} onChange={(event) => setFeeDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                  <select value={feeDraft.status} onChange={(event) => setFeeDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                     <option value="pending">待处理</option><option value="completed">已完成</option><option value="overdue">逾期</option>
                   </select>
                 </label>
               </>}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => { setShowFeeDialog(false); resetFeeEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
+              <button type="button" onClick={() => { setShowFeeDialog(false); resetFeeEditor() }} className="h-8 border border-slate-300 dark:border-[#344254] px-3 text-xs text-slate-700 dark:text-slate-300">取消</button>
               <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingFeeId ? '保存收费变更' : '保存收费记录'}</button>
             </div>
           </form>
@@ -1874,65 +1871,65 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showCollaborationDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="新增或编辑协同事项">
-          <form onSubmit={handleCreateCollaborationItem} className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <form onSubmit={handleCreateCollaborationItem} className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-2xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">{editingCollaborationId ? '编辑协同事项' : '新增协同事项'}</h2>
-                <p className="mt-1 text-xs text-slate-500">用于机构层跟进客户资料和答复；资料入账后在对应账套继续处理。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{editingCollaborationId ? '编辑协同事项' : '新增协同事项'}</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">用于机构层跟进客户资料和答复；资料入账后在对应账套继续处理。</p>
               </div>
-              <button type="button" onClick={() => { setShowCollaborationDialog(false); resetCollaborationEditor() }} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => { setShowCollaborationDialog(false); resetCollaborationEditor() }} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>客户账套</span>
-                <select required value={collaborationDraft.companyId} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select required value={collaborationDraft.companyId} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="">请选择客户账套</option>
                   {companies.map((company) => <option key={company.id} value={company.id}>{company.code} | {company.name}</option>)}
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>协同事项</span>
-                <input required value={collaborationDraft.todoTitle} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, todoTitle: event.target.value }))} placeholder="例如：补充管理费用合同" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required value={collaborationDraft.todoTitle} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, todoTitle: event.target.value }))} placeholder="例如：补充管理费用合同" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>资料类型</span>
-                <input value={collaborationDraft.materialType} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, materialType: event.target.value }))} placeholder="例如：合同附件" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={collaborationDraft.materialType} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, materialType: event.target.value }))} placeholder="例如：合同附件" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>客户联系人</span>
-                <input value={collaborationDraft.customerContact} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, customerContact: event.target.value }))} placeholder="例如：王女士" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={collaborationDraft.customerContact} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, customerContact: event.target.value }))} placeholder="例如：王女士" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>客户答复</span>
-                <select value={collaborationDraft.replyStatus} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, replyStatus: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={collaborationDraft.replyStatus} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, replyStatus: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="pending">待客户答复</option>
                   <option value="replied">客户已答复</option>
                   <option value="overdue">已超时</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>负责人</span>
-                <input value={collaborationDraft.owner} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, owner: event.target.value }))} placeholder="例如：李会计" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={collaborationDraft.owner} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, owner: event.target.value }))} placeholder="例如：李会计" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
               {editingCollaborationId && <>
-                <label className="space-y-1 text-xs text-slate-600">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                   <span>催办次数</span>
-                  <input min="0" type="number" value={collaborationDraft.reminderCount} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, reminderCount: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                  <input min="0" type="number" value={collaborationDraft.reminderCount} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, reminderCount: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
                 </label>
-                <label className="space-y-1 text-xs text-slate-600">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                   <span>最近联系</span>
-                  <input value={collaborationDraft.lastContactAt} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, lastContactAt: event.target.value }))} placeholder="例如：2026-07-30 14:30" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                  <input value={collaborationDraft.lastContactAt} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, lastContactAt: event.target.value }))} placeholder="例如：2026-07-30 14:30" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
                 </label>
-                <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+                <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                   <span>事项状态</span>
-                  <select value={collaborationDraft.status} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                  <select value={collaborationDraft.status} onChange={(event) => setCollaborationDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                     <option value="pending">待处理</option><option value="completed">已完成</option><option value="overdue">已超时</option>
                   </select>
                 </label>
               </>}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => { setShowCollaborationDialog(false); resetCollaborationEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
+              <button type="button" onClick={() => { setShowCollaborationDialog(false); resetCollaborationEditor() }} className="h-8 border border-slate-300 dark:border-[#344254] px-3 text-xs text-slate-700 dark:text-slate-300">取消</button>
               <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingCollaborationId ? '保存协同变更' : '保存协同事项'}</button>
             </div>
           </form>
@@ -1940,38 +1937,38 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showAutomationReviewDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="复核自动化任务">
-          <form onSubmit={handleSaveAutomationReview} className="w-full max-w-xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <form onSubmit={handleSaveAutomationReview} className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">复核自动化任务</h2>
-                <p className="mt-1 text-xs text-slate-500">{automationReviewDraft.taskName}。复核仅更新本地任务结论，不自动入账、结账或提交申报。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">复核自动化任务</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">{automationReviewDraft.taskName}。复核仅更新本地任务结论，不自动入账、结账或提交申报。</p>
               </div>
-              <button type="button" onClick={() => setShowAutomationReviewDialog(false)} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => setShowAutomationReviewDialog(false)} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>复核状态</span>
-                <select value={automationReviewDraft.status} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={automationReviewDraft.status} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, status: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="completed">已完成</option><option value="failed">已驳回/失败</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>AI 置信度</span>
-                <input readOnly min="0" max="1" step="0.01" type="number" value={automationReviewDraft.confidence} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, confidence: event.target.value }))} placeholder="例如：0.92" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input readOnly min="0" max="1" step="0.01" type="number" value={automationReviewDraft.confidence} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, confidence: event.target.value }))} placeholder="例如：0.92" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>风险级别</span>
-                <select disabled value={automationReviewDraft.riskLevel} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, riskLevel: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select disabled value={automationReviewDraft.riskLevel} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, riskLevel: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="normal">正常</option><option value="medium">中风险</option><option value="high">高风险</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                 <span>复核结论</span>
-                <textarea rows={4} value={automationReviewDraft.resultSummary} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, resultSummary: event.target.value }))} placeholder="记录识别依据、人工调整和下一步处理意见" className="w-full resize-y border border-slate-300 px-2 py-1.5 text-sm text-slate-900" />
+                <textarea rows={4} value={automationReviewDraft.resultSummary} onChange={(event) => setAutomationReviewDraft((draft) => ({ ...draft, resultSummary: event.target.value }))} placeholder="记录识别依据、人工调整和下一步处理意见" className="w-full resize-y border border-slate-300 dark:border-[#344254] px-2 py-1.5 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => setShowAutomationReviewDialog(false)} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
+              <button type="button" onClick={() => setShowAutomationReviewDialog(false)} className="h-8 border border-slate-300 dark:border-[#344254] px-3 text-xs text-slate-700 dark:text-slate-300">取消</button>
               <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">保存复核结论</button>
             </div>
           </form>
@@ -1979,25 +1976,25 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showAuthorizationDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="新增或编辑授权记录">
-          <form onSubmit={handleCreateAuthorization} className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <form onSubmit={handleCreateAuthorization} className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-2xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">{editingAuthorization ? '编辑授权记录' : '新增授权记录'}</h2>
-                <p className="mt-1 text-xs text-slate-500">仅维护授权元数据和掩码账号，不录入密码、验证码、Cookie 或税务局会话信息。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{editingAuthorization ? '编辑授权记录' : '新增授权记录'}</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">仅维护授权元数据和掩码账号，不录入密码、验证码、Cookie 或税务局会话信息。</p>
               </div>
-              <button type="button" onClick={() => { setShowAuthorizationDialog(false); resetAuthorizationEditor() }} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => { setShowAuthorizationDialog(false); resetAuthorizationEditor() }} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>客户账套</span>
-                <select required value={authorizationDraft.companyId} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select required value={authorizationDraft.companyId} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, companyId: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="">请选择客户账套</option>
                   {companies.map((company) => <option key={company.id} value={company.id}>{company.code} | {company.name}</option>)}
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>授权类型</span>
-                <select value={authorizationDraft.adapterType} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, adapterType: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={authorizationDraft.adapterType} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, adapterType: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="tax">电子税务局</option>
                   <option value="individual_tax">自然人税收</option>
                   <option value="bank">银行</option>
@@ -2005,46 +2002,46 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
                   <option value="invoice_pool">票池</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>授权标识</span>
-                <input required value={authorizationDraft.adapterCode} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, adapterCode: event.target.value }))} placeholder="例如：tax-adapter-shanghai" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input required value={authorizationDraft.adapterCode} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, adapterCode: event.target.value }))} placeholder="例如：tax-adapter-shanghai" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>地区</span>
-                <input value={authorizationDraft.region} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, region: event.target.value }))} placeholder="例如：上海市" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={authorizationDraft.region} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, region: event.target.value }))} placeholder="例如：上海市" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>授权状态</span>
-                <select value={authorizationDraft.authStatus} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, authStatus: event.target.value }))} className="h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900">
+                <select value={authorizationDraft.authStatus} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, authStatus: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] bg-white px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]">
                   <option value="pending">待确认</option>
                   <option value="valid">正常</option>
                   <option value="expired">已过期</option>
                   <option value="invalid">授权异常</option>
                 </select>
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>到期日期</span>
-                <input type="date" value={authorizationDraft.expiresAt} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, expiresAt: event.target.value }))} className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input type="date" value={authorizationDraft.expiresAt} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, expiresAt: event.target.value }))} className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>掩码账号</span>
-                <input value={authorizationDraft.accountMask} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, accountMask: event.target.value }))} placeholder="仅可填写掩码，如 9131****1234" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={authorizationDraft.accountMask} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, accountMask: event.target.value }))} placeholder="仅可填写掩码，如 9131****1234" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
                 <span>登录身份</span>
-                <input value={authorizationDraft.loginIdentity} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, loginIdentity: event.target.value }))} placeholder="例如：办税员" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={authorizationDraft.loginIdentity} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, loginIdentity: event.target.value }))} placeholder="例如：办税员" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                 <span>授权范围</span>
-                <input value={authorizationDraft.capabilityScope} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, capabilityScope: event.target.value }))} placeholder="例如：发票采集、申报取数" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={authorizationDraft.capabilityScope} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, capabilityScope: event.target.value }))} placeholder="例如：发票采集、申报取数" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
-              <label className="space-y-1 text-xs text-slate-600 sm:col-span-2">
+              <label className="space-y-1 text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">
                 <span>风险说明</span>
-                <input value={authorizationDraft.riskMessage} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, riskMessage: event.target.value }))} placeholder="可选，例如：等待客户确认授权范围" className="h-9 w-full border border-slate-300 px-2 text-sm text-slate-900" />
+                <input value={authorizationDraft.riskMessage} onChange={(event) => setAuthorizationDraft((draft) => ({ ...draft, riskMessage: event.target.value }))} placeholder="可选，例如：等待客户确认授权范围" className="h-9 w-full border border-slate-300 dark:border-[#344254] px-2 text-sm text-slate-900 dark:text-slate-100 dark:bg-[#0e131a]" />
               </label>
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => { setShowAuthorizationDialog(false); resetAuthorizationEditor() }} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
+              <button type="button" onClick={() => { setShowAuthorizationDialog(false); resetAuthorizationEditor() }} className="h-8 border border-slate-300 dark:border-[#344254] px-3 text-xs text-slate-700 dark:text-slate-300">取消</button>
               <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">{editingAuthorization ? '保存授权变更' : '保存授权记录'}</button>
             </div>
           </form>
@@ -2052,17 +2049,17 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       )}
       {showBatchTaskDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4" role="dialog" aria-modal="true" aria-label="选择批量预检任务">
-          <div className="w-full max-w-2xl border border-slate-300 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div className="max-h-[calc(100dvh-2rem)] w-full overflow-auto rounded-lg max-w-2xl border border-slate-300 bg-white shadow-elevated dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26303d] px-4 py-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">选择批量预检任务</h2>
-                <p className="mt-1 text-xs text-slate-500">按当前账期 {agencyPeriodDisplayLabel} 创建本地预检队列。未完成的同类型任务不会重复入队。</p>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">选择批量预检任务</h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-300">按当前账期 {agencyPeriodDisplayLabel} 创建本地预检队列。未完成的同类型任务不会重复入队。</p>
               </div>
-              <button type="button" onClick={() => setShowBatchTaskDialog(false)} className="text-sm text-slate-400 hover:text-slate-700">关闭</button>
+              <button type="button" onClick={() => setShowBatchTaskDialog(false)} className="text-sm text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100">关闭</button>
             </div>
             <div className="space-y-3 p-4">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-500">已选择 {selectedBatchTaskTypes.length} / {agencyBatchTaskOptions.length} 类任务</span>
+                <span className="text-slate-500 dark:text-slate-300">已选择 {selectedBatchTaskTypes.length} / {agencyBatchTaskOptions.length} 类任务</span>
                 <button type="button" onClick={() => setSelectedBatchTaskTypes((selected) => selected.length === agencyBatchTaskOptions.length ? [] : agencyBatchTaskOptions.map((option) => option.id))} className="text-[#145369] hover:underline dark:text-[#67c6df]">
                   {selectedBatchTaskTypes.length === agencyBatchTaskOptions.length ? '清空选择' : '全选任务'}
                 </button>
@@ -2071,7 +2068,7 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
                 {agencyBatchTaskOptions.map((option) => {
                   const checked = selectedBatchTaskTypes.includes(option.id)
                   return (
-                    <label key={option.id} className={cn('flex cursor-pointer gap-3 border p-3', checked ? 'border-[#145369] bg-blue-50' : 'border-slate-200 bg-white')}>
+                    <label key={option.id} className={cn('flex cursor-pointer gap-3 border p-3', checked ? 'border-[#145369] bg-[#e9f3f6] dark:border-[#67c6df] dark:bg-[#132b36]' : 'border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]')}>
                       <input
                         type="checkbox"
                         aria-label={`选择 ${option.label}`}
@@ -2080,21 +2077,21 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
                         className="mt-0.5"
                       />
                       <span className="min-w-0">
-                        <span className="flex items-center gap-2 text-sm font-medium text-slate-800">
+                        <span className={cn('flex items-center gap-2 text-sm font-medium', checked ? 'text-[#145369] dark:text-[#67c6df]' : 'text-slate-800 dark:text-slate-100')}>
                           {option.label}
-                          {option.requiresApproval && <span className="border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-normal text-amber-700">需审批</span>}
+                          {option.requiresApproval && <span className="border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-normal text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">需审批</span>}
                         </span>
-                        <span className="mt-1 block text-xs text-slate-500">范围：{option.scope}</span>
-                        <span className="mt-1 block text-xs leading-5 text-slate-600">{option.detail}</span>
+                        <span className="mt-1 block text-xs text-slate-500 dark:text-slate-300">范围：{option.scope}</span>
+                        <span className="mt-1 block text-xs leading-5 text-slate-600 dark:text-slate-300">{option.detail}</span>
                       </span>
                     </label>
                   )
                 })}
               </div>
-              <p className="border-l-2 border-[#145369] bg-blue-50 px-3 py-2 text-xs leading-5 text-slate-700">安全边界：创建阶段只生成本地预检任务。预检与审批通过后，采集、凭证建议、申报包和回执归档进入本地队列；批量结账会逐账套执行完整会计校验并立即结账。系统不会伪造税局或银行提交、扣款和回执结果。</p>
+              <p className="rounded-md border border-[#b7d5df] bg-[#e9f3f6] px-3 py-2 text-xs leading-5 text-[#145369] dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]">安全边界：创建阶段只生成本地预检任务。预检与审批通过后，采集、凭证建议、申报包和回执归档进入本地队列；批量结账会逐账套执行完整会计校验并立即结账。系统不会伪造税局或银行提交、扣款和回执结果。</p>
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
-              <button type="button" onClick={() => setShowBatchTaskDialog(false)} className="h-8 border border-slate-300 px-3 text-xs text-slate-700">取消</button>
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-[#26303d] px-4 py-3">
+              <button type="button" onClick={() => setShowBatchTaskDialog(false)} className="h-8 border border-slate-300 dark:border-[#344254] px-3 text-xs text-slate-700 dark:text-slate-300">取消</button>
               <button type="button" disabled={selectedBatchTaskTypes.length === 0} onClick={() => void handleCreateBatchTasks()} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:cursor-not-allowed disabled:bg-slate-400">创建本地预检任务</button>
             </div>
           </div>
@@ -2122,20 +2119,24 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
             <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600 dark:border-[#26303d] dark:bg-[#18202a] dark:text-slate-300">{detailMeta.boundary}</div>
         </DetailDrawer>
       )}
-      <div className="overflow-hidden rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+      <div className="overflow-hidden rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2 dark:border-[#26303d]">
           <div className="min-w-0">
             <h1 className="text-base font-semibold">{pageConfig.title}</h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">{pageConfig.description}</p>
-            {usesAgencyPreviewRows && <p className="mt-1 text-xs text-[#145369] dark:text-[#67c6df]">浏览器本地台账：列表与汇总读取本机保存的预览记录，可在当前模块继续维护。</p>}
+            {usesAgencyPreviewRows && <p className="mt-1 text-xs text-[#145369] dark:text-[#67c6df]">浏览器本地台账</p>}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             {kind==='batchOps'&&<label className="mr-2 min-w-0 text-xs">机构批量账期<input type="month" aria-label="机构批量账期" min="1900-01" max="9999-12" value={agencyPeriodLabel} onChange={event=>{const value=normalizeAgencyBatchPeriod(event.target.value);setBatchPeriod(value);setClosingTaskId('');try{localStorage.setItem('accounting-agency-batch-period-v1',value)}catch{setOperationNotice('机构账期已切换，本机选择未能保存。')}}} className="ml-2 h-8 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-[#344254] dark:bg-[#0e131a]"/></label>}
             <ToolButton icon={<RefreshCw className={cn('h-3.5 w-3.5', isLoadingRows && 'animate-spin')} />} label={toolbarMeta.refreshLabel} onClick={handleRefresh} />
             {toolbarMeta.importLabel && <ToolButton icon={<Upload className="h-3.5 w-3.5" />} label={toolbarMeta.importLabel} onClick={handleImport} />}
-            <ToolButton icon={<Download className="h-3.5 w-3.5" />} label={toolbarMeta.excelLabel} onClick={handleExportExcel} />
-            <ToolButton icon={<FileText className="h-3.5 w-3.5" />} label={toolbarMeta.pdfLabel} onClick={handleExportPdf} />
-            <ToolButton icon={<Printer className="h-3.5 w-3.5" />} label="打印" title={toolbarMeta.printLabel} onClick={() => void handlePrint()} />
+            <WorkspaceRulesButton>
+              <h3 className="font-semibold">{pageConfig.queueTitle}</h3>
+              <ol className="list-decimal space-y-1 pl-5">{pageConfig.queue.map(item => <li key={item}>{item}</li>)}</ol>
+              {pageConfig.notes.map(note => <p key={note}>{note}</p>)}
+              <Link to="/settings/audit-log" className="text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link>
+            </WorkspaceRulesButton>
+            <ExportSplitButton title={pageConfig.title} excelLabel={toolbarMeta.excelLabel} pdfLabel={toolbarMeta.pdfLabel} aria-label="更多导出与打印" onExcel={handleExportExcel} onPdf={handleExportPdf} onPrint={handlePrint} />
             <button
               type="button"
               onClick={handlePrimaryAction}
@@ -2159,7 +2160,7 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
               type="button"
               onClick={() => setActiveTab(tab)}
               className={cn(
-                'h-7 rounded-md px-3 text-xs font-medium transition-colors',
+                'h-7 rounded-md px-3 text-xs font-medium',
                 activeTab === tab ? 'bg-[#145369] text-white' : 'text-slate-600 hover:bg-white hover:text-[#145369] dark:text-slate-300 dark:hover:bg-[#222c3a] dark:hover:text-[#67c6df]'
               )}
             >
@@ -2169,14 +2170,14 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
         </div>
 
         {kind==='batchOps'&&activeTab==='批量结账'?<AgencyClosingWorkspace key={agencyPeriodLabel} period={agencyPeriodLabel} requestedTaskId={closingTaskId} onChanged={loadRemoteRows}/>:<>
-        <div className="grid grid-cols-2 border-b border-slate-200 lg:grid-cols-4 dark:border-[#26303d]">
+        <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-slate-200 px-4 py-1.5 text-xs dark:border-[#26303d]">
           {summary.map((item) => (
-            <div key={item.label} className="border-r border-slate-200 px-4 py-3 last:border-r-0 dark:border-[#26303d]">
-              <div className="text-xs text-slate-500 dark:text-slate-400">{item.label}</div>
-              <div className={cn('mt-1 text-xl font-semibold tabular-nums', toneClass(item.tone))}>{item.value}</div>
+            <div key={item.label} className="inline-flex items-baseline gap-1.5">
+              <dt className="text-slate-600 dark:text-slate-400">{item.label}</dt>
+              <dd className={cn('font-semibold tabular-nums', toneClass(item.tone))}>{item.value}</dd>
             </div>
           ))}
-        </div>
+        </dl>
 
         <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-[#26303d]">
           <div className="relative min-w-64 flex-1 sm:flex-none">
@@ -2196,7 +2197,7 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
           <span className="ml-auto text-xs text-slate-500 dark:text-slate-400">当前视图: {activeTab} · 显示 {pageStart}-{pageEnd} / {filteredRows.length} 条</span>
         </div>
 
-        <div className="grid min-h-[440px] min-w-0 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-h-[440px] min-w-0">
           <div className="flex min-w-0 flex-col">
             <div className="max-w-full overflow-auto">
               <table className="w-full min-w-[840px] border-collapse text-xs">
@@ -2290,7 +2291,7 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
               </table>
             </div>
             <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 text-xs text-slate-500 dark:border-[#26303d] dark:text-slate-400">
-              <span>机构级批量页面按当前筛选分页展示，导出按筛选全集生成。</span>
+              <span>导出全部筛选结果</span>
               <div className="flex items-center gap-2">
                 <span>第 {page} / {totalPages} 页</span>
                 <select
@@ -2322,28 +2323,6 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
               </div>
             </div>
           </div>
-
-          <aside className="min-w-0 border-l border-slate-200 bg-slate-50/60 dark:border-[#26303d] dark:bg-[#19212b]/60">
-            <div className="border-b border-slate-200 px-3 py-2 text-sm font-semibold dark:border-[#26303d]">{pageConfig.queueTitle}</div>
-            <div className="space-y-2 p-3">
-              {pageConfig.queue.map((item, index) => (
-                <div key={item} className="rounded-md border border-slate-200 bg-white p-2.5 text-xs text-slate-700 dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-200">
-                  <div className="mb-1 flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100">
-                    {index === 0 ? <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> : <CheckCircle2 className="h-3.5 w-3.5 text-[#145369] dark:text-[#67c6df]" />}
-                    {index + 1}. {pageConfig.queueTitle}
-                  </div>
-                  {item}
-                </div>
-              ))}
-            </div>
-
-            <div className="border-y border-slate-200 px-3 py-2 text-sm font-semibold dark:border-[#26303d]">模块说明</div>
-            <div className="space-y-2 p-3">
-              {pageConfig.notes.map((note) => (
-                <p key={note} className="text-xs leading-5 text-slate-600 dark:text-slate-400">{note}</p>
-              ))}
-            </div>
-          </aside>
         </div>
         </>}
       </div>
@@ -2937,7 +2916,7 @@ function buildAgencyPrintHtml(config: AgencyConfig, rows: AgencyRow[], exportedA
   <style>
     @page { size: A4 landscape; margin: 12mm; }
     body { margin: 0; color: #111827; font-family: "Noto Sans SC", "Microsoft YaHei", Arial, sans-serif; font-size: 12px; }
-    h1 { margin: 0 0 6px; text-align: center; font-size: 20px; }
+    h1 { margin: 0 0 6px; text-align: center; font-size: 24px; }
     .meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px 12px; margin-bottom: 10px; color: #475569; }
     table { width: 100%; border-collapse: collapse; table-layout: fixed; }
     th { background: #e8eef6; color: #1f2937; font-weight: 700; }

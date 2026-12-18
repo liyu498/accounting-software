@@ -1,4 +1,4 @@
-import { FileDown, FileSpreadsheet, Printer } from 'lucide-react'
+import { ExportSplitButton } from './ExportSplitButton'
 import { useRef, useState } from 'react'
 import { useCompanyStore } from '../../stores/companyStore'
 import { canUseExportSource, downloadNewExport, recordExportJob, type ExportResource } from '../../lib/exportJobs'
@@ -179,12 +179,5 @@ export function OperationalExportActions({ title, scopeKind = 'account', sourceR
     }
   }
 
-  const buttonClass = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:bg-[#e9f3f6]/50 hover:text-[#145369] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:bg-[#132b36] dark:hover:text-[#67c6df]'
-
-  return <div className="flex flex-wrap gap-2" aria-label={`${title}导出操作`}>
-    <button ref={triggerRef} type="button" disabled={disabled || busy !== null} onClick={() => void exportExcel()} className={buttonClass} title="导出当前筛选列表为 Excel"><FileSpreadsheet className="h-3.5 w-3.5" />导出Excel</button>
-    <button type="button" disabled={disabled || busy !== null} onClick={() => void exportPdf()} className={buttonClass} title="导出当前筛选列表为 PDF"><FileDown className="h-3.5 w-3.5" />导出PDF</button>
-    <button type="button" disabled={disabled || busy !== null} onClick={() => void printList()} className={buttonClass} title="打印当前筛选列表"><Printer className="h-3.5 w-3.5" />打印</button>
-    <span className="sr-only" role="status" aria-live="polite">{status}</span>
-  </div>
+  return <ExportSplitButton title={title} excelLabel="导出Excel" aria-label="更多导出与打印" excelRef={triggerRef} disabled={disabled || busy !== null} onExcel={exportExcel} onPdf={exportPdf} onPrint={printList} status={status} />
 }

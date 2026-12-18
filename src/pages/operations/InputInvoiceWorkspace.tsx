@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useNavigate } from 'react-router-dom'
 import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { DocumentDialog } from '../../components/operations/DocumentDialog'
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { InvoiceDocument } from '../../components/operations/InvoiceDocument'
 import { InvoiceLedgerTable } from '../../components/operations/InvoiceLedgerTable'
 import { RowActionMenu } from '../../components/ui/RowActionMenu'
@@ -403,13 +404,15 @@ export function InputInvoiceWorkspace() {
 
   return (
     <main className="min-w-0 text-slate-900 dark:text-slate-100">
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]" data-operational-export-root>
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
+      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]" data-operational-export-root>
+        <header className="flex flex-col gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-2">
             <ClipboardCheck className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
             <h1 className="text-base font-semibold">进项发票</h1>
+            <span className="min-w-0 break-words text-xs text-slate-600 dark:text-slate-400">{selectedCompany?.name}</span>
           </div>
           <div className="flex flex-wrap gap-2">
+            <WorkspaceRulesButton><p>票池记录复核并导入后仍为待认证。认证和抵扣变更可从发票的税务记录查看。</p></WorkspaceRulesButton>
             <OperationalExportActions sourceResource="invoices" title="进项发票清单" companyName={selectedCompany?.name} periodLabel={periodLabel} disabled={!ready} exportHeaders={['开票日期', '发票号码', '销售方', '不含税金额', '税额', '认证状态', '业务备注']} exportRows={visibleInvoices.map((invoice) => [invoice.invoiceDate, invoice.invoiceNo, invoice.sellerName || '待补销售方', invoice.amount, invoice.taxAmount, invoiceStatusLabel(invoice.status), invoice.remarks || ''])} onNotice={setNotice} />
             <button type="button" onClick={() => navigate('/ai/suggestions')} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"><Bot className="h-3.5 w-3.5" />AI 建议</button>
             <button type="button" onClick={() => void syncInvoicePool()} disabled={!writable || syncingInvoicePool} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:opacity-60 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><CloudDownload className="h-3.5 w-3.5" />{syncingInvoicePool ? '同步中...' : invoicePoolCursor ? '继续同步票池' : '同步票池'}</button>
@@ -419,19 +422,18 @@ export function InputInvoiceWorkspace() {
           </div>
         </header>
 
-        {ready && <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-slate-200 bg-slate-50/50 px-4 py-2 dark:border-[#26303d] dark:bg-[#19212b]/50">
-          <Metric label="进项发票" value={`${invoices.length} 张`} />
-          <Metric label="已复核票面税额" value={formatCurrency(metrics.taxAmount)} tone="text-emerald-700 dark:text-emerald-400" />
-          <Metric label="待认证" value={`${metrics.pending} 张`} tone="text-amber-700 dark:text-amber-400" />
-          <Metric label="异常票" value={`${metrics.exceptions} 张`} tone="text-rose-700 dark:text-rose-400" />
-        </div>}
-
-        <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-slate-200 px-3 py-1 dark:border-[#26303d]">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <select aria-label="进项发票账期" value={currentPeriod?.id || ''} onChange={event => setCurrentPeriod(event.target.value)} className="h-8 max-w-full rounded-md border border-slate-300 bg-white px-2 text-xs dark:border-[#344254] dark:bg-[#0e131a]"><option value="" disabled>选择账期</option>{periods.filter(period => period.company_id === companyId).map(period => <option key={period.id} value={period.id}>{period.period_year}-{String(period.period_month).padStart(2, '0')}{period.status === 'open' ? '' : ' · 已结账'}</option>)}</select>
-            <div className="inline-flex flex-wrap rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-[#344254] dark:bg-[#0e131a]">{tabs.map((tab) => <button key={tab.id} type="button" onClick={() => { setActiveTab(tab.id); setPage(1) }} className={`h-7 rounded px-2.5 text-xs font-medium ${activeTab === tab.id ? 'bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]' : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'}`}>{tab.label}</button>)}</div>
+            <div className="inline-flex flex-wrap rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-[#344254] dark:bg-[#0e131a]">{tabs.map((tab) => <button key={tab.id} type="button" onClick={() => { setActiveTab(tab.id); setPage(1) }} className={`h-7 rounded px-2.5 text-xs font-medium ${activeTab === tab.id ? 'bg-white text-[#145369] dark:bg-[#141b23] dark:text-[#67c6df]' : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'}`}>{tab.label}</button>)}</div>
+            <label className="relative block w-full sm:w-56"><Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" /><input type="search" aria-label="搜索进项发票" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1) }} placeholder="搜索发票号码、销方或备注" className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label>
           </div>
-          <label className="relative block w-full lg:w-72"><Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" /><input type="search" aria-label="搜索进项发票" value={keyword} onChange={(event) => { setKeyword(event.target.value); setPage(1) }} placeholder="搜索发票号码、销方或备注" className="h-8 w-full rounded-md border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label>
+          {ready && <dl className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+            <Metric label="进项发票" value={`${invoices.length} 张`} />
+            <Metric label="已复核票面税额" value={formatCurrency(metrics.taxAmount)} tone="text-emerald-700 dark:text-emerald-400" />
+            <Metric label="待认证" value={`${metrics.pending} 张`} tone="text-amber-700 dark:text-amber-400" />
+            <Metric label="异常票" value={`${metrics.exceptions} 张`} tone="text-rose-700 dark:text-rose-400" />
+          </dl>}
         </div>
 
         {readError && <p role="alert" className="p-4 text-xs text-red-700 dark:text-red-300">读取进项发票失败：{readError}</p>}
@@ -473,7 +475,7 @@ export function InputInvoiceWorkspace() {
 }
 
 function Metric({ label, value, tone = 'text-slate-900 dark:text-slate-100' }: { label: string; value: string; tone?: string }) {
-  return <div className="min-w-0 py-1"><p className="text-xs text-slate-500 dark:text-slate-400">{label}</p><p className={`mt-1 text-base font-semibold tabular-nums ${tone}`}>{value}</p></div>
+  return <div className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className="text-slate-600 dark:text-slate-400">{label}</dt><dd className={'break-words font-semibold tabular-nums ' + tone}>{value}</dd></div>
 }
 
 function InvoiceEditor({ draft, lineDrafts, editing, saving, notice, onChange, onLinesChange, onClose, onSubmit }: { draft: InvoiceDraft; lineDrafts: InvoiceLineDraft[]; editing: boolean; saving: boolean; notice: string | null; onChange: (draft: InvoiceDraft) => void; onLinesChange: (drafts: InvoiceLineDraft[]) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {

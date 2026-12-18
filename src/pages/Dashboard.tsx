@@ -209,19 +209,16 @@ export function Dashboard() {
   return (
     <main className="mx-auto max-w-[1440px] space-y-3">
       {/* Compact Header */}
-      <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-card dark:border-[#26303d] dark:bg-[#141b23] sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-[#26303d] sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">账套工作台</h1>
             {selectedCompany && (
-              <span className="truncate rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300">
+              <span className="min-w-0 truncate text-xs text-slate-600 dark:text-slate-300">
                 {selectedCompany.name} · {currentPeriodLabel || '未选账期'}
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            发票流水采集、AI 建议复核、凭证账簿与申报主链路概览。
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={handleRefreshProgress}>
@@ -251,36 +248,16 @@ export function Dashboard() {
         </div>
       )}
 
-      {/* Unified Horizontal Metrics Ribbon + 4-Step Pipeline */}
-      <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
-        <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 dark:divide-[#26303d] dark:border-[#26303d] md:grid-cols-3 md:divide-y-0 xl:grid-cols-6">
-          {stripMetrics.map((item) => (
-            <Link
-              key={item.label}
-              to={item.path}
-              className="group block px-4 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-[#19212b]"
-            >
-              <div className="text-[11px] font-medium text-slate-500 group-hover:text-[#145369] dark:text-slate-400 dark:group-hover:text-[#67c6df]">
-                {item.label}
-              </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="text-xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {item.value}
-                </span>
-                <span className="truncate text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                  {item.sub}
-                </span>
-              </div>
-            </Link>
-          ))}
-        </div>
-
-        <div className="grid gap-3 bg-slate-50/50 p-3 dark:bg-[#19212b]/50 md:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="本期业务进度" className="border-y border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
+        <ul className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]">
+          {stripMetrics.map(item => <li key={item.label}><Link to={item.path} className="flex flex-wrap items-baseline gap-1.5 text-slate-700 hover:text-[#145369] dark:text-slate-200 dark:hover:text-[#67c6df]"><span>{item.label}</span><strong className="tabular-nums">{item.value}</strong><span className="text-slate-600 dark:text-slate-400">{item.sub}</span></Link></li>)}
+        </ul>
+        <div className="grid divide-y divide-slate-200 bg-slate-50/50 dark:divide-[#26303d] dark:bg-[#18202a] md:grid-cols-2 xl:grid-cols-4 xl:divide-x xl:divide-y-0">
           {progress.map((item, index) => (
             <Link
               key={item.name}
               to={item.path}
-              className="rounded-md border border-slate-200 bg-white px-3 py-2.5 transition-colors hover:border-[#145369] dark:border-[#26303d] dark:bg-[#141b23] dark:hover:border-[#67c6df]"
+              className="min-w-0 px-3 py-2 hover:bg-slate-100 dark:hover:bg-[#1a232e]"
             >
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-800 dark:text-slate-100">
@@ -306,7 +283,7 @@ export function Dashboard() {
 
       {/* Main Content Split: Actionable Todos (Left 2/3) + Risk & Tax Calendar (Right 1/3) */}
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-[1fr_340px]">
-        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        <section className="min-w-0 border-y border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]">
             <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">本期待办事项</h2>
             <Link to="/notifications" className="text-[11px] font-medium text-[#145369] hover:underline dark:text-[#67c6df]">
@@ -354,24 +331,24 @@ export function Dashboard() {
         </section>
 
         <div className="space-y-3">
-          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+          <section className="min-w-0 border-y border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]">
               <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">结账前风险检查</h2>
               <Link to="/risk-check" className="text-[11px] font-medium text-[#145369] hover:underline dark:text-[#67c6df]">
                 详情
               </Link>
             </div>
-            <div className="space-y-2 p-3 text-xs">
+            <div className="divide-y divide-slate-200 px-3 text-xs dark:divide-[#26303d]">
               {risks.map((risk) => (
                 <div
                   key={risk.text}
                   className={cn(
-                    'flex items-start gap-2 rounded-md border px-3 py-2',
+                    'flex items-start gap-2 py-2',
                     risk.tone === 'red'
-                      ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300'
+                      ? 'text-rose-700 dark:text-rose-300'
                       : risk.tone === 'amber'
-                        ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300'
-                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300',
+                        ? 'text-amber-800 dark:text-amber-300'
+                        : 'text-emerald-700 dark:text-emerald-300',
                   )}
                 >
                   <risk.icon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -381,7 +358,7 @@ export function Dashboard() {
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+          <section className="min-w-0 border-y border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d]">
               <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100">本期税务日历</h2>
               <Link to="/tax/workspace" className="inline-flex items-center gap-1 text-[11px] font-medium text-[#145369] hover:underline dark:text-[#67c6df]">
@@ -398,7 +375,7 @@ export function Dashboard() {
                 taxCalendarRows.map((item) => (
                   <div
                     key={`${item.name}-${item.period}`}
-                    className="flex items-center justify-between rounded-md border border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-[#26303d] dark:bg-[#19212b]"
+                    className="flex items-center justify-between gap-2 border-b border-slate-200 px-1 py-2 last:border-0 dark:border-[#26303d]"
                   >
                     <div className="flex items-center gap-2.5">
                       <CalendarDays className="h-3.5 w-3.5 text-[#145369] dark:text-[#67c6df]" />

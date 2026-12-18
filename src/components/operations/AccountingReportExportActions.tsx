@@ -1,4 +1,4 @@
-import { FileDown, FileSpreadsheet, Printer } from 'lucide-react'
+import { ExportSplitButton } from './ExportSplitButton'
 import { useState } from 'react'
 import { canUseExportSource, downloadNewExport, recordExportJob, type ExportResource } from '../../lib/exportJobs'
 import {useCompanyStore} from '../../stores/companyStore'
@@ -140,12 +140,5 @@ export function AccountingReportExportActions(props: AccountingReportExportActio
       setBusy(null)
     }
   }
-  const buttonClass = 'inline-flex h-8 items-center gap-1 border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
-
-  return <div className="flex flex-wrap gap-2" aria-label={`${props.title}会计格式导出`}>
-    <button type="button" disabled={props.disabled || !permitted || busy !== null} onClick={() => void exportExcel()} className={buttonClass} title="按会计格式导出 Excel"><FileSpreadsheet className="h-3.5 w-3.5" />导出Excel</button>
-    <button type="button" disabled={props.disabled || !permitted || busy !== null} onClick={() => void exportPdf()} className={buttonClass} title="按会计格式导出 PDF"><FileDown className="h-3.5 w-3.5" />导出PDF</button>
-    <button type="button" disabled={props.disabled || !permitted || busy !== null} onClick={() => void printReport()} className={buttonClass} title="按会计格式打印"><Printer className="h-3.5 w-3.5" />打印</button>
-    <span className="sr-only" role="status" aria-live="polite">{status}</span>
-  </div>
+  return <ExportSplitButton title={props.title} excelLabel="导出Excel" aria-label="更多导出与打印" disabled={props.disabled || !permitted || busy !== null} onExcel={exportExcel} onPdf={exportPdf} onPrint={printReport} status={status} />
 }

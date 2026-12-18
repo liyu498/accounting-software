@@ -22,10 +22,11 @@ import {
   useRef,
   type FormEvent,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
 import { BankLedgerTable, BankTransactionDocument } from "../../components/operations/BankLedgerTable";
 import { DocumentDialog } from "../../components/operations/DocumentDialog";
+import { WorkspaceRulesButton } from "../../components/operations/WorkspaceRulesButton";
 import { RowActionMenu } from "../../components/ui/RowActionMenu";
 import { useScopedCollection } from "../../lib/useScopedCollection";
 import { validateBankCollection, validateScopedIds } from "../../lib/financialSourceValidation.js";
@@ -440,10 +441,10 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
   return (
     <main className="min-w-0 text-slate-900 dark:text-slate-100">
       <section
-        className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]"
+        className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]"
         data-operational-export-root
       >
-        <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
+        <header className="flex flex-col gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
           <div className="shrink-0">
             <div className="flex items-center gap-2">
               <Landmark className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
@@ -476,6 +477,10 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
               <ClipboardCheck className="h-3.5 w-3.5" />
               银行待复核 {stagedBankItems.length}
             </button>
+            <WorkspaceRulesButton>
+              <p>同步记录复核后才登记为正式流水。</p>
+              <p><Link to="/settings/bill-rules" className="text-[#145369] underline dark:text-[#67c6df]">流水匹配规则</Link><Link to="/settings/audit-log" className="ml-4 text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></p>
+            </WorkspaceRulesButton>
             <OperationalExportActions sourceResource="bank"
               title={view === 'bills' ? '银行账单清单' : '银行流水清单'}
               companyName={selectedCompany?.name}
@@ -526,7 +531,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
             </button>
           </div>
         </header>
-        {ready && <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-slate-200 bg-slate-50/50 px-4 py-2 dark:border-[#26303d] dark:bg-[#19212b]/50">
+        {ready && <dl className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-slate-200 px-3 py-1 text-xs dark:border-[#26303d]">
           <Metric
             label="本期收入"
             value={formatCurrency(metrics.income)}
@@ -555,7 +560,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
                 : undefined
             }
           />
-        </div>}
+        </dl>}
         <div className="grid gap-3 border-b border-slate-200 px-4 py-2.5 dark:border-[#26303d] xl:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="inline-flex w-fit flex-wrap rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-[#344254] dark:bg-[#0e131a]">
             {scopes.map((item) => (
@@ -566,7 +571,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
                   setScope(item.id);
                   setPage(1);
                 }}
-                className={`h-7 rounded px-2.5 text-xs font-medium ${scope === item.id ? "bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]" : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"}`}
+                className={`h-7 rounded px-2.5 text-xs font-medium ${scope === item.id ? "bg-white text-[#145369] dark:bg-[#141b23] dark:text-[#67c6df]" : "text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"}`}
               >
                 {item.label}
               </button>
@@ -641,7 +646,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
         )}
         {ready && (
           <>
-            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]"><span>{period} · {selectedCompany?.name}</span><select aria-label="银行账户筛选" value={accountFilter} onChange={event => { setAccountFilter(event.target.value); setPage(1); }} className="h-8 max-w-full border border-slate-300 bg-transparent px-2 dark:border-[#2e3a4a]"><option value="">全部账户</option>{[...new Map(records.map(row => [row.companyAccountId || 'legacy:' + row.accountName, row])).entries()].map(([id, row]) => { const account = accountSources.rows[0]?.accounts.find(account => account.id === id); return <option key={id} value={id}>{row.accountName} · {account ? '尾号 ' + account.account_number.slice(-4) : row.companyAccountId || '未关联'}</option>; })}</select><span className="ml-auto">单位：元</span></div>
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]"><select aria-label="银行账户筛选" value={accountFilter} onChange={event => { setAccountFilter(event.target.value); setPage(1); }} className="h-8 max-w-full border border-slate-300 bg-transparent px-2 dark:border-[#2e3a4a]"><option value="">全部账户</option>{[...new Map(records.map(row => [row.companyAccountId || 'legacy:' + row.accountName, row])).entries()].map(([id, row]) => { const account = accountSources.rows[0]?.accounts.find(account => account.id === id); return <option key={id} value={id}>{row.accountName} · {account ? '尾号 ' + account.account_number.slice(-4) : row.companyAccountId || '未关联'}</option>; })}</select><span className="ml-auto">单位：元</span></div>
             {accountSources.error && <p role="alert" className="px-3 py-2 text-xs">账户或科目读取失败，暂不可维护流水：{accountSources.error}<button type="button" onClick={() => void accountSources.refresh()} className="ml-2 underline">重试账户</button></p>}
             {accountSources.ready && !availableAccounts.length && <p className="px-3 py-2 text-xs">尚无已关联独立明细科目的启用银行账户。<button type="button" onClick={() => navigate('/settings/accounts')} className="ml-2 underline">账户登记</button></p>}
             <BankLedgerTable rows={pagination.rows} actions={actions} onView={setViewRecord} />
@@ -677,28 +682,8 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
   );
 }
 
-function Metric({
-  label,
-  value,
-  icon: Icon,
-  tone = "text-slate-900 dark:text-slate-100",
-}: {
-  label: string;
-  value: string;
-  icon: LucideIcon;
-  tone?: string;
-}) {
-  return (
-    <div className="min-w-0 py-1">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
-        <Icon className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
-      </div>
-      <p className={`mt-1 text-base font-semibold tabular-nums ${tone}`}>
-        {value}
-      </p>
-    </div>
-  );
+function Metric({ label, value, icon: Icon, tone = "text-slate-900 dark:text-slate-100" }: { label: string; value: string; icon: LucideIcon; tone?: string }) {
+  return <div className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400"><Icon className="h-3.5 w-3.5" />{label}</dt><dd className={'break-words font-semibold tabular-nums ' + tone}>{value}</dd></div>;
 }
 function Placeholder({ message }: { message: string }) {
   return (

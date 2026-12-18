@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { WorkspaceRulesButton } from './WorkspaceRulesButton'
 import type { TaxDeclarationTask } from '../../lib/api'
 import { receiptTime, taxCollectionLabel, taxPaymentLabel, taxStage, taxValidationLabel } from '../../lib/taxWorkflow.js'
 
@@ -19,6 +20,8 @@ export function TaxTaskDocument({ task }: { task: TaxDeclarationTask }) {
   </div>
 }
 
-export function TaxRules({ children }: { children?: ReactNode }) {
-  return <details className="border-t border-slate-200 px-4 py-2.5 text-xs dark:border-[#26303d]"><summary className="cursor-pointer text-slate-600 dark:text-slate-300">规则与日志</summary><div className={'mt-2 max-w-[75ch] space-y-2 leading-6 ' + taxMuted}><p>本地确认不等于税局提交。回执号码、归档状态、缴款状态和收取时间分别保留原始记录，缺失信息不推定为完成。金额来自本地事项登记，不代替法定申报表计算或税局回执。</p>{children}<p><Link to="/tax/workspace" className="text-[#145369] underline dark:text-[#67c6df]">申报工作台</Link><Link to="/settings/audit-log" className="ml-4 text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></p></div></details>
+export function TaxRules({ children, toolbar = false }: { children?: ReactNode; toolbar?: boolean }) {
+  const content = <><p>{toolbar ? '本地确认不等于税局提交。登记金额与回执以原始记录为准。' : '本地确认不等于税局提交。回执号码、归档状态、缴款状态和收取时间分别保留原始记录，缺失信息不推定为完成。金额来自本地事项登记，不代替法定申报表计算或税局回执。'}</p>{children}<p><Link to="/tax/workspace" className="text-[#145369] underline dark:text-[#67c6df]">申报工作台</Link><Link to="/settings/audit-log" className="ml-4 text-[#145369] underline dark:text-[#67c6df]">系统操作日志</Link></p></>;
+  if (toolbar) return <WorkspaceRulesButton title="规则与说明">{content}</WorkspaceRulesButton>;
+  return <details className="border-t border-slate-200 px-4 py-2.5 text-xs dark:border-[#26303d]"><summary className="cursor-pointer text-slate-600 dark:text-slate-300">规则与日志</summary><div className={'mt-2 max-w-[75ch] space-y-2 leading-6 ' + taxMuted}>{content}</div></details>
 }

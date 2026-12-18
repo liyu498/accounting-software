@@ -33,9 +33,6 @@ export function AgencyLayout() {
           <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
             代理机构工作台
           </span>
-          <span className="hidden rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300 sm:inline-flex">
-            跨客户批量管理
-          </span>
         </div>
       }
       subHeader={<ModuleSubNav />}
@@ -51,7 +48,7 @@ export function AgencyLayout() {
                 title={description}
                 onClick={closeMobile}
                 className={cn(
-                  'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+                  'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium',
                   active
                     ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                     : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#19212b] dark:hover:text-white',

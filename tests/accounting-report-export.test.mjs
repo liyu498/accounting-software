@@ -208,7 +208,15 @@ test("financial and ledger workspaces use the dedicated accounting exporter", ()
 
 test("all accounting export controls visibly enforce source permission", () => {
   const actions = readFileSync(join(root, "src/components/operations/AccountingReportExportActions.tsx"), "utf8");
-  const buttons = actions.match(/<button\b[^>]+disabled=\{[^}]+\}/g) || [];
-  assert.equal(buttons.length, 3);
-  for (const button of buttons) assert.match(button, /!permitted/);
+  const split = readFileSync(join(root, "src/components/operations/ExportSplitButton.tsx"), "utf8");
+  assert.match(actions, /<ExportSplitButton\b[^>]+disabled=\{props\.disabled \|\| !permitted \|\| busy !== null\}/);
+  for (const action of ["exportExcel", "exportPdf", "printReport"]) {
+    assert.match(actions, new RegExp("const " + action + "\\s*=[^\\n]*=>\\s*\\{\\s*if\\(props\\.disabled\\|\\|!permitted\\)return"));
+  }
+  const buttons = split.match(/<button\b[^>]+disabled=\{disabled\}/g) || [];
+  assert.equal(buttons.length, 2);
+  assert.match(buttons[0], /ref=\{excelRef\}/);
+  assert.match(buttons[1], /ref=\{trigger\}/);
+  assert.match(split, /const open = menuOpen && !disabled/);
+  assert.match(split, /\{open && createPortal\(<div[^>]+role="menu"/);
 });

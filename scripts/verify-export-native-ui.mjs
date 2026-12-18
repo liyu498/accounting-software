@@ -62,7 +62,7 @@ try{
   await dialog.getByRole('button',{name:'关闭窗口',exact:true}).click()
   const download2=page.waitForEvent('download');await root.getByRole('button',{name:'导出Excel',exact:true}).click();await(await download2).saveAs('output/playwright/export-native-current.xlsx')
   const current=(await gateway.request('get_export_jobs',{scopeKind:'account',companyId:'a',authToken:gateway.info.token})).find(r=>r.format==='Excel'&&r.artifact_state==='stored')
-  const pdfDownload=page.waitForEvent('download');await root.getByRole('button',{name:'导出PDF',exact:true}).click()
+  const pdfDownload=page.waitForEvent('download');await root.getByRole('button',{name:'更多导出与打印',exact:true}).click();await page.getByRole('menuitem',{name:'导出PDF',exact:true}).click()
   const pdfPath='output/playwright/export-native-generated.pdf';await(await pdfDownload).saveAs(pdfPath)
   const pdfBytes=fs.readFileSync(pdfPath),pdfSha=createHash('sha256').update(pdfBytes).digest('hex');assert.equal(pdfBytes.subarray(0,5).toString(),'%PDF-')
   const pdf=(await gateway.request('get_export_jobs',{scopeKind:'account',companyId:'a',authToken:gateway.info.token})).find(r=>r.artifact_sha256===pdfSha);assert.ok(pdf);assert.equal(pdf.format,'PDF')

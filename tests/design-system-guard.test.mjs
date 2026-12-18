@@ -92,14 +92,10 @@ test('Welcome page preserves unified DesktopShell and excludes unsupported fake 
 
 test('theme-switching tab and export buttons avoid transition-colors contrast lag', () => {
   assert.equal(read('src/components/ui/Button.tsx').includes('transition-colors'), false, 'Shared buttons must switch theme colors immediately')
-  const exportActions = read('src/components/operations/OperationalExportActions.tsx')
-  const buttonClassMatch = exportActions.match(/const buttonClass\s*=\s*(['"`])([\s\S]*?)\1/)
-  assert.ok(buttonClassMatch, 'OperationalExportActions.tsx must define buttonClass')
-  assert.equal(
-    buttonClassMatch[2].includes('transition-colors'),
-    false,
-    'OperationalExportActions buttonClass must not include transition-colors (causes dark-mode contrast lag)',
-  )
+  for (const name of ['OperationalExportActions', 'AccountingReportExportActions', 'ExportSplitButton']) {
+    const exportActions = read('src/components/operations/' + name + '.tsx')
+    assert.doesNotMatch(exportActions, /\btransition-colors\b/, name + ' must switch theme colors immediately')
+  }
 
   const workspaceTabs = read('src/components/layout/WorkspaceTabs.tsx')
   const tabRowMatch = workspaceTabs.match(/const active = tab\.key === key[\s\S]*?<\/nav>/)
@@ -228,6 +224,52 @@ test('collaboration contract docs and DesktopShell main landmark exist', () => {
 
   const desktopShell = read('src/components/layout/DesktopShell.tsx')
   assert.match(desktopShell, /<main\b[^>]*>\{children\}<\/main>/)
+})
+
+test('P4-A keeps compact shell landmarks and immediately switches theme colors', () => {
+  const desktop = read('src/components/layout/DesktopShell.tsx')
+  const tabs = read('src/components/layout/WorkspaceTabs.tsx')
+  const subnav = read('src/components/layout/ModuleSubNav.tsx')
+  for (const source of [desktop, tabs, subnav]) assert.doesNotMatch(source, /\btransition-colors\b/)
+  assert.match(desktop, /<main\b[^>]*>\{children\}<\/main>/)
+  assert.match(desktop, /<header\b[^>]*\bh-11\b/)
+  assert.match(tabs, /<nav\b[^>]*aria-label="已打开页面"/s)
+  assert.match(tabs, /aria-current=\{/)
+  assert.match(tabs, /●/)
+  assert.doesNotMatch(tabs, /\brounded-t-md\b/)
+  assert.match(subnav, /<nav\b[\s\S]*aria-label=\{group\.ariaLabel \?\? `\$\{group\.title\}子模块`\}/)
+  assert.match(subnav, /aria-current=\{/)
+})
+
+test('P4-A keeps the direct Excel action and groups PDF and print in an accessible menu', () => {
+  for (const name of ['OperationalExportActions', 'AccountingReportExportActions']) {
+    const source = read('src/components/operations/' + name + '.tsx')
+    assert.match(source, /<ExportSplitButton\b[\s\S]*excelLabel="导出Excel"/)
+    assert.match(source, /<ExportSplitButton\b[\s\S]*aria-label="更多导出与打印"/)
+  }
+  const split = read('src/components/operations/ExportSplitButton.tsx')
+  assert.match(split, /role="group"/)
+  assert.match(split, /aria-haspopup="menu" aria-expanded=\{/)
+  assert.match(split, /role="menu"/)
+  assert.equal([...split.matchAll(/role="menuitem"/g)].length, 2)
+  assert.match(split, /pdfLabel = '导出PDF'/)
+  assert.match(split, />打印<\/button>/)
+  assert.doesNotMatch(split, /\btransition-colors\b/)
+})
+
+test('P4-A facades avoid card shadows, four-box KPI grids and gray on colored backgrounds', () => {
+  const pages = ['Dashboard', 'agency/AgencyModulePage', 'operations/VoucherWorkspace',
+    'operations/InputInvoiceWorkspace', 'operations/OutputInvoiceWorkspace', 'operations/BankStatementWorkspace',
+    'tax/TaxWorkspace', 'tax/TaxReportWorkspace', 'operations/MatchingRuleWorkspace']
+  const tinted = /\bbg-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d+\b/
+  const gray = /\btext-(?:gray|slate|zinc|neutral|stone)-\d+\b/
+  for (const page of pages) {
+    const source = read('src/pages/' + page + '.tsx')
+    assert.doesNotMatch(source, /\bshadow-card\b/, page)
+    assert.doesNotMatch(source, /<dl\b[^>]*\bgrid-cols-4\b/s, page)
+    const violations = source.split('\n').flatMap((line, index) => tinted.test(line) && gray.test(line) ? [index + 1] : [])
+    assert.deepEqual(violations, [], page + ' gray-on-color')
+  }
 })
 
 test('agent authorization remains L1-only and rejected rules open disabled drafts only in training',()=>{

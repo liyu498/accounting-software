@@ -618,7 +618,7 @@ function SidebarNavLink({
       to={item.path}
       onClick={onClick}
       className={cn(
-        'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+        'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium',
         active
           ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
           : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#19212b] dark:hover:text-white',

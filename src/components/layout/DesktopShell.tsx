@@ -84,7 +84,7 @@ export function DesktopShell({
         )}
       >
         {/* Brand + Mode Segmented Control */}
-        <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-slate-200 px-3.5 dark:border-[#26303d]">
+        <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-slate-200 px-3.5 dark:border-[#26303d]">
           <Link
             to="/"
             onClick={() => setIsMobileMenuOpen(false)}
@@ -112,9 +112,9 @@ export function DesktopShell({
               to="/"
               onClick={() => setIsMobileMenuOpen(false)}
               className={cn(
-                'flex h-7 items-center justify-center rounded font-medium transition-colors',
+                'flex h-7 items-center justify-center rounded font-medium',
                 mode === 'agency'
-                  ? 'bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]'
+                  ? 'bg-white text-[#145369] ring-1 ring-inset ring-slate-200/80 dark:bg-[#141b23] dark:text-[#67c6df] dark:ring-[#26303d]'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200',
               )}
             >
@@ -124,9 +124,9 @@ export function DesktopShell({
               to={selectedCompany ? '/dashboard' : '/'}
               onClick={() => setIsMobileMenuOpen(false)}
               className={cn(
-                'flex h-7 items-center justify-center rounded font-medium transition-colors',
+                'flex h-7 items-center justify-center rounded font-medium',
                 mode === 'account'
-                  ? 'bg-white text-[#145369] shadow-card dark:bg-[#141b23] dark:text-[#67c6df]'
+                  ? 'bg-white text-[#145369] ring-1 ring-inset ring-slate-200/80 dark:bg-[#141b23] dark:text-[#67c6df] dark:ring-[#26303d]'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200',
               )}
             >
@@ -142,7 +142,7 @@ export function DesktopShell({
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="relative z-[60] flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 dark:border-[#26303d] dark:bg-[#141b23] sm:px-4">
+        <header className="relative z-[60] flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 dark:border-[#26303d] dark:bg-[#141b23] sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <button
               type="button"
@@ -159,7 +159,7 @@ export function DesktopShell({
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
-              className="hidden h-8 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-500 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-800 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-400 dark:hover:border-[#4c5f78] dark:hover:text-slate-200 md:inline-flex"
+              className="hidden h-8 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-500 hover:border-slate-300 hover:bg-white hover:text-slate-800 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-400 dark:hover:border-[#4c5f78] dark:hover:text-slate-200 md:inline-flex"
               title="全局搜索客户、账期或功能 (⌘K)"
             >
               <Search className="h-3.5 w-3.5" />
@@ -232,7 +232,7 @@ export function DesktopShell({
 
         <SystemRestoreNotice />
         {subHeader}
-        <main className="min-h-0 flex-1 overflow-auto p-3 lg:p-4">{children}</main>
+        <main className="min-h-0 flex-1 overflow-auto p-2.5 lg:p-3">{children}</main>
       </div>
 
       <CommandPalette open={commandOpen} onClose={() => setCommandOpen(false)} />
@@ -289,7 +289,7 @@ function ThemeToggle() {
                   setShowMenu(false)
                 }}
                 className={cn(
-                  'flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors',
+                  'flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs',
                   mode === option.value
                     ? 'bg-[#e9f3f6] font-medium text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                     : 'text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-[#222c3a]',

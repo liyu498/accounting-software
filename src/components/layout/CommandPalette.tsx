@@ -190,7 +190,7 @@ export function CommandPalette({
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={entry.onSelect}
                   className={cn(
-                    'flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-xs transition-colors',
+                    'flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-xs',
                     isActive
                       ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                       : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-[#1c2430]',

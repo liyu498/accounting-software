@@ -120,11 +120,11 @@ export function WorkspaceTabs({ labels }: { labels: Record<string, string> }) {
 
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50/80 px-3 dark:border-[#26303d] dark:bg-[#10151c] sm:px-4">
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50/90 px-3 dark:border-[#26303d] dark:bg-[#10151c] sm:px-4">
         <nav
           ref={tabListRef}
           aria-label="已打开页面"
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pt-1.5"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
         >
           {tabs.map((tab) => {
             const active = tab.key === key
@@ -132,10 +132,10 @@ export function WorkspaceTabs({ labels }: { labels: Record<string, string> }) {
               <div
                 key={tab.key}
                 className={cn(
-                  'group flex shrink-0 items-center rounded-t-md border-x border-t',
+                  'group flex h-7 shrink-0 items-center rounded-md',
                   active
-                    ? 'border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]'
-                    : 'border-transparent hover:bg-white/60 dark:hover:bg-[#19212b]',
+                    ? 'border border-slate-200/80 bg-white dark:border-[#26303d] dark:bg-[#18202a]'
+                    : 'hover:bg-white/60 dark:hover:bg-[#19212b]',
                 )}
               >
                 <button
@@ -143,9 +143,9 @@ export function WorkspaceTabs({ labels }: { labels: Record<string, string> }) {
                   aria-current={active ? 'page' : undefined}
                   onClick={() => navigate(tab.path)}
                   className={cn(
-                    'h-8 max-w-44 truncate px-2.5 text-xs font-medium',
+                    'h-6 max-w-44 truncate px-2.5 text-xs font-medium',
                     active
-                      ? 'text-[#145369] dark:text-[#7dd3fc]'
+                      ? 'text-[#145369] dark:text-[#67c6df]'
                       : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
                   )}
                 >
