@@ -22,6 +22,7 @@ try{
     if(preview){if(!localStorage.getItem('__auxSeed')){localStorage.setItem('__auxSeed','1');localStorage.setItem('accounting-preview-companies-v1',JSON.stringify([company,{...company,id:'company-b'}]));localStorage.setItem('accounting-preview-periods-v1',JSON.stringify([period]));localStorage.setItem('accounting-preview-account-code-data-v1',JSON.stringify(window.__auxAccounts));localStorage.setItem('accounting-preview-auxiliary-archive-v1',JSON.stringify({categories:[...window.__auxCategories,{...cat,id:'other-cat',company_id:'company-b'}],items:window.__auxItems,account_links:[],unknown:{keep:0}}))}return}
     window.__TAURI_INTERNALS__={invoke:async(command,args)=>{
       window.__auxCalls.push({command,args})
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if(command==='get_companies')return [company,{...company,id:'company-b',name:'隔离乙账套'}]
       if(['get_accounting_periods','ensure_periods'].includes(command))return [{...period,id:args.companyId==='company-b'?'period-b':period.id,company_id:args.companyId}]
       if(command==='get_account_codes')return structuredClone(window.__auxAccounts.filter(row=>row.company_id===args.companyId))

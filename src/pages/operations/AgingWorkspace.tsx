@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArrowRight, CalendarClock, RefreshCw, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -97,19 +98,18 @@ export function AgingWorkspace() {
     navigate('/settlement/' + record.settlementType + '?recordId=' + encodeURIComponent(record.id))
   }
   return <main className="min-w-0 text-slate-900 dark:text-slate-100">
-    <section className="min-w-0 rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+    <section className="min-w-0 rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
         <div>
           <h1 className="flex items-center gap-2 text-base font-semibold"><CalendarClock className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />往来账龄</h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">按核销台账登记日期与应收/应付未清余额测算往来账龄区间分布</p>
         </div>
-        <div className="flex flex-wrap gap-2"><AccountingReportExportActions sourceResource="reports" title={view === 'summary' ? '账龄分布汇总' : '未清单据明细'} companyName={company?.name} periodLabel={'当前余额 · 账龄计算日 ' + conditions.asOfDate} reportKind="management_statement" exportHeaders={exportHeaders} exportRows={exportRows} onNotice={setNotice} disabled={!ready || Boolean(formError)} /><button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"><RefreshCw className="h-3.5 w-3.5" />重新取数</button></div>
+        <div className="flex flex-wrap gap-2"><WorkspaceRulesButton><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-500 dark:text-slate-400"><p>当前未清余额覆盖本账套全部账期，按台账往来名称与应收/应付分别汇总，不是会计账面余额。账龄计算日只影响天数，不还原该日期的历史核销余额。</p><p>天数按核销台账登记日期测算，不代表发票开具日或合同到期日；超过关注阈值不代表合同逾期，未来登记日期单列。查询不会发起催收、付款或修改记录。</p>{!isTauri && <p>浏览器预览仅展示本地核销账龄。</p>}</div></WorkspaceRulesButton><AccountingReportExportActions sourceResource="reports" title={view === 'summary' ? '账龄分布汇总' : '未清单据明细'} companyName={company?.name} periodLabel={'当前余额 · 账龄计算日 ' + conditions.asOfDate} reportKind="management_statement" exportHeaders={exportHeaders} exportRows={exportRows} onNotice={setNotice} disabled={!ready || Boolean(formError)} /><button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-[#2d3a4b] dark:bg-[#19212b] dark:text-slate-200 dark:hover:bg-[#222c3a]"><RefreshCw className="h-3.5 w-3.5" />重新取数</button></div>
       </header>
       <form onSubmit={apply} className="flex flex-wrap items-end gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
         <label className="min-w-0 text-xs">账龄计算日<input aria-label="账龄计算日" type="date" value={draftDate} onChange={event => setDraftDate(event.target.value)} className={inputClass + ' mt-1 block'} required /></label>
         <label className="min-w-0 text-xs">关注阈值（天）<input aria-label="账龄关注阈值" type="number" min={0} max={36500} step={1} value={draftThreshold} onChange={event => setDraftThreshold(event.target.value)} className={inputClass + ' mt-1 block w-28'} required /></label>
         <button type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052]">应用条件</button>
-        <details className="ml-auto max-w-full text-xs"><summary className="cursor-pointer py-2 text-slate-600 dark:text-slate-300">规则与日志</summary><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-500 dark:text-slate-400"><p>当前未清余额覆盖本账套全部账期，按台账往来名称与应收/应付分别汇总，不是会计账面余额。账龄计算日只影响天数，不还原该日期的历史核销余额。</p><p>天数按核销台账登记日期测算，不代表发票开具日或合同到期日；超过关注阈值不代表合同逾期，未来登记日期单列。查询不会发起催收、付款或修改记录。</p>{!isTauri && <p>浏览器预览仅展示本地核销账龄。</p>}</div></details>
       </form>
       {formError && <p role="alert" className="px-4 py-2 text-xs text-red-700 dark:text-red-300">{formError}</p>}
       {notice && <p role="status" className="px-4 py-2 text-xs">{notice}</p>}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { DocumentActions, DocumentCompactRows, DocumentFeedback, DocumentHeader, DocumentIdentity, DocumentRules, DocumentSearch, DocumentSummary, DocumentWindows, documentCell, documentInput, documentMoney, documentStateText } from '../../components/operations/DocumentWorkspaceParts'
+import { DocumentActions, DocumentCompactRows, DocumentFeedback, DocumentHeader, DocumentIdentity, DocumentSearch, DocumentSummary, DocumentWindows, documentCell, documentInput, documentMoney, documentStateText } from '../../components/operations/DocumentWorkspaceParts'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
 import { documentLinked, documentMaterialsComplete, documentTaxRateLabel, sumDocumentMoney } from '../../lib/documentRecordWorkflow.js'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
@@ -31,7 +31,6 @@ export function DocumentRegisterWorkspace() {
           <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} />
         </div>
       </div>}
-      <DocumentRules state={state} />
     </section>
     <DocumentWindows state={state} />
   </main>

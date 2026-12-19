@@ -149,7 +149,7 @@ try {
   }
   await navigate('/aging')
   await page.getByRole('button', { name: '单据明细', exact: true }).click()
-  await content.locator('summary').filter({ hasText: '规则与日志' }).click()
+  await content.getByRole('button', { name: '规则与日志', exact: true }).click()
   await auditScene('aging-detail-rules')
   await page.evaluate(() => { window.__managementZeroAssets = true })
   await navigate('/reports/operating-status')

@@ -21,6 +21,7 @@ try{
     const subjects=['COGS','INV','PARENT','CHILD'].map(code=>({company_id:data.company.id,code,name:code==='COGS'?'自定义营业成本':code==='INV'?'原存货科目':code==='PARENT'?'成本父科目':'成本子科目',parent_code:code==='CHILD'?'PARENT':null,is_enabled:1,is_detail:1,level:1,account_type:'asset',normal_balance:'debit',has_auxiliary:0}))
     window.__TAURI_INTERNALS__={invoke:async(command,args)=>{
       window.__costCalls.push({command,args})
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if(command==='get_companies')return[data.company,{...data.company,id:'company-b',name:'隔离成本账套乙'}]
       if(['ensure_periods','get_accounting_periods'].includes(command))return[{...data.period,company_id:args.companyId}]
       if(command==='get_account_codes')return subjects.map(row=>({...row,company_id:args.companyId}))

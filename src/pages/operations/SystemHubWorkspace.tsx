@@ -419,7 +419,7 @@ export function NotificationCenterWorkspace() {
   return (
     <main className="min-w-0 text-slate-900 dark:text-slate-100">
       <section
-        className="rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]"
+        className="rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]"
         data-operational-export-root
       >
         <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
@@ -503,7 +503,7 @@ export function NotificationCenterWorkspace() {
                   setScope(item.id);
                   setPage(1);
                 }}
-                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#145369] bg-blue-50 text-[#0f4052] dark:border-sky-500 dark:bg-sky-950/30 dark:text-[#67c6df]" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
+                className={`h-8 border px-3 text-xs ${scope === item.id ? "border-[#145369] bg-[#e9f3f6] text-[#145369] dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]" : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}
               >
                 {item.label}
               </button>
@@ -803,7 +803,7 @@ export function SettingsOverviewWorkspace() {
 
   return (
     <main className="min-w-0 text-slate-900 dark:text-slate-100">
-      <section className="rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+      <section className="rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
         <header className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] lg:flex-row lg:items-center lg:justify-between">
           <div>
             <div className="flex items-center gap-2">

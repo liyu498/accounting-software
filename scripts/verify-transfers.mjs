@@ -30,6 +30,7 @@ try {
     const rows = args => [1, 2].map(index => ({ id: 'transfer' + index, company_id: window.__transferForeign ? 'foreign' : args.companyId, period: args.period, transfer_date: args.period + '-12', from_account: '同名账户', to_account: '同名账户', from_account_id: index === 2 ? null : 'a0', to_account_id: index === 2 ? null : 'a1', fee_subject_code: index === 2 ? null : 'FEE', amount: window.__transferBadMoney ? null : 0.29, fee: 0.01, serial_no: 'ZZ' + index, voucher_id: window.__transferLinked ? 'linked-voucher' : null, voucher_number: window.__transferLinked ? '记1' : null, status: '待确认', created_at: '', updated_at: '' }))
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       window.__transferCalls.push({ command, args })
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if (command === 'get_companies') return [data.company, { ...data.company, id: 'company-b', name: '其他模拟账套' }]
       if (['ensure_periods', 'get_accounting_periods'].includes(command)) return [{ ...data.period, id: 'transfer-october', company_id: args.companyId, period_month: 10, start_date: '2026-10-01', end_date: '2026-10-31', status: 'closed' }, { ...data.period, company_id: args.companyId }]
       if (command === 'get_company_accounts') {

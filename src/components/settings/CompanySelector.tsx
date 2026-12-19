@@ -132,7 +132,7 @@ export function CompanySelector() {
           aria-expanded={companyOpen}
           aria-haspopup="listbox"
           className={cn(
-            'inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 transition-colors hover:border-slate-300 hover:bg-white dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-100 dark:hover:border-[#4c5f78]',
+            'inline-flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 hover:border-slate-300 hover:bg-white dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-100 dark:hover:border-[#4c5f78]',
             companyOpen && 'border-[#145369] bg-white ring-2 ring-[#145369]/15 dark:border-[#67c6df] dark:ring-[#67c6df]/20',
           )}
         >
@@ -178,7 +178,7 @@ export function CompanySelector() {
                       aria-selected={selected}
                       onClick={() => handleSelectCompany(company.id)}
                       className={cn(
-                        'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors',
+                        'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left',
                         selected
                           ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                           : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-[#222c3a]',
@@ -244,7 +244,7 @@ export function CompanySelector() {
           }}
           aria-expanded={periodOpen}
           className={cn(
-            'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium tabular-nums text-slate-900 transition-colors hover:border-slate-300 hover:bg-white dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-100 dark:hover:border-[#4c5f78]',
+            'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 text-xs font-medium tabular-nums text-slate-900 hover:border-slate-300 hover:bg-white dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-100 dark:hover:border-[#4c5f78]',
             periodOpen && 'border-[#145369] bg-white ring-2 ring-[#145369]/15 dark:border-[#67c6df] dark:ring-[#67c6df]/20',
           )}
         >

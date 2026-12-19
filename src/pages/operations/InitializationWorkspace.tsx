@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import {
   BadgeCheck,
   Calculator,
@@ -591,6 +592,7 @@ function FinancialInitialBalanceWorkspace() {
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3 dark:border-[#2e3a4a]">
         <h1 className="flex items-center gap-2 text-sm font-semibold"><Landmark className="h-4 w-4" />期初余额</h1>
         <div className="flex flex-wrap gap-2">
+          <WorkspaceRulesButton><p className="pt-2 leading-5">仅维护账套启用期间的末级科目期初。登记金额尚未写入正式账簿；借贷平衡，辅助及已登记外币分配核对一致后才能确认。已有外币分配须先单独移除；删除草稿同步移除辅助分配，不删除凭证。</p>{context?.finalized_at && <p className="pt-1">确认人：{context.finalized_by || "未记录"} · {context.finalized_at}</p>}</WorkspaceRulesButton>
           <AccountingReportExportActions sourceResource="tax" title={finalized ? "期初余额（已确认）" : "期初余额草稿"} companyName={companyName} periodLabel={periodLabel} reportKind="ledger" exportHeaders={exported.headers} exportRows={exported.rows} disabled={!context || loading || Boolean(busy) || problems.length > 0} onNotice={setNotice} />
           <Link to="/settings/initial-balances?view=foreign" className={button}>外币期初</Link>
           <button type="button" className={button} disabled={loading || Boolean(busy)} onClick={() => { setNotice(""); void refresh(); }}><RefreshCw className="h-3.5 w-3.5" />刷新</button>
@@ -603,7 +605,6 @@ function FinancialInitialBalanceWorkspace() {
         <span className="min-w-0 break-words">{companyName || "未选择账套"} · {periodLabel || "未选择账期"} · 单位：元</span>
         <span>{context ? finalized ? "已确认" : context.period_status !== "open" ? "已结账" : "未确认" : loading ? "读取中" : "未读取"}</span>
       </div>
-      <details className="border-b border-slate-200 px-3 py-2 text-xs dark:border-[#2e3a4a]"><summary className="cursor-pointer text-slate-600 dark:text-slate-400">规则与日志</summary><p className="pt-2 leading-5">仅维护账套启用期间的末级科目期初。登记金额尚未写入正式账簿；借贷平衡，辅助及已登记外币分配核对一致后才能确认。已有外币分配须先单独移除；删除草稿同步移除辅助分配，不删除凭证。</p>{context?.finalized_at && <p className="pt-1">确认人：{context.finalized_by || "未记录"} · {context.finalized_at}</p>}</details>
       {company && (!company.enable_year || !company.enable_month) && <p className="border-b border-slate-200 p-3 text-xs text-amber-900 dark:border-[#2e3a4a] dark:text-amber-200">旧账套尚未明确启用期间。删除最后一笔期初前，请先在 <Link to="/settings/company-info" className="text-sky-700 underline dark:text-[#67c6df]">企业资料</Link> 中确认启用期间。</p>}
       {context && context.opening_period_id !== periodId && <p className="border-b border-slate-200 p-3 text-xs text-amber-900 dark:border-[#2e3a4a] dark:text-amber-200">当前不是启用期间，请切换至 {context.opening_period_label} 维护期初。</p>}
       {!isTauri && <p className="px-3 pt-3 text-xs text-slate-600 dark:text-slate-400">浏览器预览资料，不写入桌面账簿。</p>}

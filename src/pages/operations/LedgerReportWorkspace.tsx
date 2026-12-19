@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { BookOpenCheck, Filter, RefreshCw, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -115,10 +116,11 @@ function LedgerReportWorkspace({ view }: { view: LedgerView }) {
   const changeFilter = <K extends keyof LedgerFilters,>(key: K, value: LedgerFilters[K]) => setDraft(current => ({ ...current, filters: { ...current.filters, [key]: value } }))
 
   return <main className="min-w-0 text-slate-900 dark:text-slate-100">
-    <section className="min-w-0 rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]" data-operational-export-root>
+    <section className="min-w-0 rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]" data-operational-export-root>
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
         <h1 className="flex items-center gap-2 text-base font-semibold"><BookOpenCheck className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />{title}</h1>
         <div className="flex flex-wrap gap-2">
+          <WorkspaceRulesButton><div className="space-y-1 py-2 leading-5"><p>账簿页仅查询当前账套与账期；取数和筛选不会修改凭证或账期状态。</p><p>区间发生额按月累计，期初取首月、期末及本年累计取末月。合计仅汇总末级科目，不重复累加父级。</p><p>多栏账按实际来源科目分析，未选列的来源并入其他科目。借方分析与贷方分析分别保留原方向和红字金额。</p></div></WorkspaceRulesButton>
           <AccountingReportExportActions sourceResource="ledger" title={title} companyName={company?.name} periodLabel={rangeLabel} accountingStandard={accountingStandardLabels[company?.accounting_system || '']} reportKind="ledger" exportHeaders={exportTable.headers} exportRows={exportTable.rows} headerGroups={exportTable.headerGroups} disabled={loading || frames.length === 0} onNotice={setNotice} />
           <button type="button" onClick={() => void refresh()} disabled={loading} className={buttonClass}><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />重新取数</button>
         </div>
@@ -145,7 +147,6 @@ function LedgerReportWorkspace({ view }: { view: LedgerView }) {
           <button type="button" onClick={() => { const next = initialQuery(); setDraft(next); setQuery(next); setPage(1); setKeyword('') }} className={buttonClass}>重置</button>
         </div>
       </form>}
-      <details className="border-b border-slate-200 px-4 py-2 text-xs text-slate-500 dark:border-[#26303d] dark:text-slate-400"><summary className="cursor-pointer">规则与日志</summary><div className="space-y-1 py-2 leading-5"><p>账簿页仅查询当前账套与账期；取数和筛选不会修改凭证或账期状态。</p><p>区间发生额按月累计，期初取首月、期末及本年累计取末月。合计仅汇总末级科目，不重复累加父级。</p><p>多栏账按实际来源科目分析，未选列的来源并入其他科目。借方分析与贷方分析分别保留原方向和红字金额。</p></div></details>
       {notice && <p role="status" className="border-b border-amber-200 px-4 py-2 text-xs text-amber-800 dark:border-[#26303d] dark:text-amber-300">{notice}</p>}
       {view === 'multiColumn' && <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-3 text-xs dark:border-[#26303d]">
         <label className="w-72 max-w-full"><span>分析科目</span><VoucherAccountCombobox value={rootCode} options={general.map(item => ({ code: item.account_code, name: item.account_name }))} label="多栏账分析科目" compact onChange={code => { setRootCode(code); setPage(1) }} /></label>

@@ -72,7 +72,7 @@ export function AgencyClosingWorkspace({period,requestedTaskId,onChanged}:{perio
     navigate(path)
   }
   const companies=(report?.companies||[]).filter(c=>!query.trim()||[c.company_name,c.company_code,...c.checks.map(v=>v.detail)].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  return <section data-operational-export-root aria-label="逐企业结账财务预检" className="min-w-0 rounded-lg border border-slate-200/90 bg-white text-slate-900 shadow-card dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
+  return <section data-operational-export-root aria-label="逐企业结账财务预检" className="min-w-0 rounded-lg border border-slate-200/90 bg-white text-slate-900 dark:border-[#26303d] dark:bg-[#141b23] dark:text-slate-100">
     <header className={'flex min-w-0 flex-wrap items-center justify-between gap-3 border-b p-4 '+border}>
       <div className="min-w-0"><h2 className="text-sm font-semibold">结账财务预检</h2><p className={'mt-1 text-xs '+muted}>{period||'未选择账期'} · {data?labels[data.task.status]:'未选择任务'}</p></div>
       <div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新结账财务预检" title="刷新实际来源与任务" className={button+' w-8 px-0'} disabled={busy} onClick={()=>void refresh()}><RefreshCw className="h-4 w-4"/></button><button type="button" className={button} disabled={!writable||!period} onClick={()=>void create()}><Plus className="h-4 w-4"/>新建结账任务</button><button type="button" className={button} disabled={!data} onClick={()=>setRules(true)}><ScrollText className="h-4 w-4"/>规则与日志</button></div>
@@ -92,7 +92,7 @@ export function AgencyClosingWorkspace({period,requestedTaskId,onChanged}:{perio
     {taskId&&state.loading?<p className={'p-6 text-xs '+muted}>正在核对各企业账簿…</p>:!taskId&&tasks.ready?<p className={'p-6 text-xs '+muted}>本期暂无结账任务。</p>:null}
     {data&&actions&&<>
       {data.task.status==='processing'&&<p role="status" className={'border-b p-4 text-xs '+border}>{data.running?'本进程正在执行此任务，请刷新核对逐户进度。':'本进程当前没有运行此任务。可核对后续办未完成企业，已提交企业不会重复结账。'}</p>}
-      <dl className={'grid grid-cols-2 divide-x divide-slate-200 border-b dark:divide-[#26303d] sm:grid-cols-4 '+border}>{[['本次预检通过',actions.passing+' 户'],['本次阻断',actions.blocked+' 户'],['保存版本',data.snapshot?'第 '+data.snapshot.version+' 版':'未保存'],['预检依据',!data.snapshot?'尚未预检':data.fresh?'与当前来源一致':'历史记录，当前来源已变化']].map(([label,value])=><div key={label} className="min-w-0 p-4"><dt className={'text-xs '+muted}>{label}</dt><dd className="mt-2 break-words text-sm font-semibold">{value}</dd></div>)}</dl>
+      <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-xs dark:border-[#26303d]">{[['本次预检通过',actions.passing+' 户'],['本次阻断',actions.blocked+' 户'],['保存版本',data.snapshot?'第 '+data.snapshot.version+' 版':'未保存'],['预检依据',!data.snapshot?'尚未预检':data.fresh?'与当前来源一致':'历史记录，当前来源已变化']].map(([label,value])=><div key={label} className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className={'text-xs '+muted}>{label}</dt><dd className="break-words font-semibold tabular-nums">{value}</dd></div>)}</dl>
       {data.snapshot&&<p className={'px-4 pt-3 text-xs [overflow-wrap:anywhere] '+muted}>第{data.snapshot.version}版 · {data.snapshot.checked_by} · {data.snapshot.checked_at}</p>}
       {!data.snapshot&&data.task.status==='prechecked'&&<p role="alert" className="p-4 text-xs text-amber-800 dark:text-amber-200">旧任务只有通用准备状态，没有逐企业财务预检。须重新预检和审批。</p>}
       <div className={'flex min-w-0 flex-wrap items-center justify-between gap-3 border-b p-4 '+border}>

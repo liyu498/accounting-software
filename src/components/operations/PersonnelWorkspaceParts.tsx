@@ -19,7 +19,7 @@ export function PersonnelHeader({ title, context, actions }: { title: string; co
   </>
 }
 export function PersonnelSummary({ items, ready }: { items: Array<[string, string | number]>; ready: boolean }) {
-  return <dl className="grid grid-cols-2 border-b border-slate-200 sm:grid-cols-4 dark:border-[#26303d]">{items.map(([label, value]) => <div key={label} className="min-w-0 border-r border-slate-200 px-3 py-3 last:border-r-0 dark:border-[#26303d]"><dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt><dd className="mt-1 break-all text-base font-semibold tabular-nums">{ready ? value : '—'}</dd></div>)}</dl>
+  return <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-xs dark:border-[#26303d]">{items.map(([label, value]) => <div key={label} className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt><dd className="break-words font-semibold tabular-nums">{ready ? value : '—'}</dd></div>)}</dl>
 }
 export function PersonnelSearch({ value, onChange, label = '搜索人员' }: { value: string; onChange: (value: string) => void; label?: string }) {
   return <label className="relative min-w-0 flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-slate-500" /><input aria-label={label} value={value} onChange={event => onChange(event.target.value)} placeholder="编码 / 姓名 / 部门" className={personnelInput + ' pl-8'} /></label>

@@ -35,6 +35,7 @@ try {
     }
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       window.__orderCalls.push({ command, args })
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if (command === 'get_companies') return [data.company, { ...data.company, id: 'company-b', name: '其他模拟账套' }]
       if (['ensure_periods', 'get_accounting_periods'].includes(command)) return [{ ...data.period, id: 'order-october', company_id: args.companyId, period_month: 10, start_date: '2026-10-01', end_date: '2026-10-31', status: 'closed' }, { ...data.period, company_id: args.companyId }]
       if (command === 'get_business_orders') {

@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArrowLeft, BadgeCheck, Copy, FileDown, FilePenLine, FileText, MessageSquarePlus, Printer, RotateCcw, Trash2, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -270,7 +271,7 @@ export function VoucherDetailWorkspace() {
   }
 
   return <main className="min-w-0 text-slate-900 dark:text-slate-100">
-    <section className="voucher-sheet mx-auto max-w-[1160px] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+    <section className="voucher-sheet mx-auto max-w-[1160px] overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
       <header className="flex flex-col gap-2.5 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-[#26303d] dark:bg-[#19212b] xl:flex-row xl:items-center xl:justify-between">
         <div className="flex items-center gap-2">
           <FileText className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />
@@ -282,6 +283,7 @@ export function VoucherDetailWorkspace() {
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
+          {voucher && <WorkspaceRulesButton><div className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800"><h2 className="text-sm font-semibold">操作留痕</h2><span className="text-xs text-slate-500 dark:text-slate-400">批注和凭证生命周期操作均按时间留痕</span></div><div className="divide-y divide-slate-100 dark:divide-slate-800">{logs.map((log) => <div key={log.id} className="grid gap-2 px-4 py-3 text-xs sm:grid-cols-[10rem_minmax(0,1fr)_8rem]"><p className={`font-medium ${log.operation_type === 'ANNOTATION' ? 'text-sky-700 dark:text-[#67c6df]' : ''}`}>{operationLabel(log)}</p><p className="break-words text-slate-600 dark:text-slate-300">{log.after_data || log.before_data || '未保留可展示的变更摘要'}</p><p className="text-slate-500 dark:text-slate-400">{formatDateTime(log.created_at)}</p></div>)}{logs.length === 0 && <Placeholder message="当前凭证没有可展示的操作日志或批注。" />}</div></WorkspaceRulesButton>}
           <button type="button" onClick={() => navigate('/vouchers')} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><ArrowLeft className="h-3.5 w-3.5" />返回清单</button>
           {voucher && <button type="button" disabled={printBusy !== null} onClick={printVoucher} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><Printer className="h-3.5 w-3.5" />打印凭证</button>}
           {voucher && <button type="button" disabled={printBusy !== null} onClick={() => void exportVoucherPdf()} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><FileDown className="h-3.5 w-3.5" />导出凭证PDF</button>}
@@ -350,7 +352,6 @@ export function VoucherDetailWorkspace() {
           <span>制单人：{voucher.created_by || '未记录'}</span><span>制单时间：{formatDateTime(voucher.created_at)}</span><span>审核人：{voucher.approved_by || '未审核'}</span><span>审核时间：{formatDateTime(voucher.approved_at)}</span>
         </div>
 
-        <details><summary className="cursor-pointer px-4 py-3 text-xs font-medium">规则与日志</summary><div className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800"><h2 className="text-sm font-semibold">操作留痕</h2><span className="text-xs text-slate-500 dark:text-slate-400">批注和凭证生命周期操作均按时间留痕</span></div><div className="divide-y divide-slate-100 dark:divide-slate-800">{logs.map((log) => <div key={log.id} className="grid gap-2 px-4 py-3 text-xs sm:grid-cols-[10rem_minmax(0,1fr)_8rem]"><p className={`font-medium ${log.operation_type === 'ANNOTATION' ? 'text-sky-700 dark:text-[#67c6df]' : ''}`}>{operationLabel(log)}</p><p className="break-words text-slate-600 dark:text-slate-300">{log.after_data || log.before_data || '未保留可展示的变更摘要'}</p><p className="text-slate-500 dark:text-slate-400">{formatDateTime(log.created_at)}</p></div>)}{logs.length === 0 && <Placeholder message="当前凭证没有可展示的操作日志或批注。" />}</div></details>
         {!isTauri && <details className="border-t border-slate-200 px-4 py-2 text-xs dark:border-[#2e3a4a]"><summary className="cursor-pointer text-slate-500 dark:text-slate-400">运行环境</summary><p className="py-2 text-slate-600 dark:text-slate-300">浏览器预览的凭证操作仅写入本机预览数据；不会提交税局、银行或其他外部系统。</p></details>}
       </>}
     </section>

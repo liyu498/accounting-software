@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import {
   BarChart3,
   CircleAlert,
@@ -349,7 +350,7 @@ function statementReportKind(
 }
 
 function panelClassName() {
-  return 'rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]'
+  return 'rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]'
 }
 
 function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
@@ -1067,6 +1068,11 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <WorkspaceRulesButton><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-500 dark:text-slate-400">
+            <p>{reportDescription}</p><p>数据来源：{definition.source}</p>
+            <p>报表页仅查询当前账套与账期；重新取数、查看报表和导出准备均不修改凭证或账期状态。</p>
+            {accountingExport.reportKind === 'management_statement' && <p>当前页面为内部管理分析，不作为法定报送表。</p>}
+          </div></WorkspaceRulesButton>
             {snapshotType && (
               <>
                 <button
@@ -1128,11 +1134,6 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
             {(['current', 'comparative'] as const).map(amountPeriod => <button key={amountPeriod} type="button" aria-pressed={equityAmountPeriod === amountPeriod} onClick={() => setEquityAmountPeriod(amountPeriod)} disabled={amountPeriod === 'comparative' && !equityChangeStatement.has_comparative_period} className={`rounded px-3 ${equityAmountPeriod === amountPeriod ? 'bg-[#145369] text-white' : 'hover:bg-slate-100 dark:hover:bg-[#222c3a]'} disabled:opacity-50`}>{amountPeriod === 'current' ? '本年金额' : '上年金额'}</button>)}
           </div>}
           <input type="search" aria-label="查找报表项目" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="查找项目 / 行次" className="h-8 w-44 max-w-full rounded-md border border-slate-300 bg-white px-2.5 dark:border-[#344254] dark:bg-[#0e131a]" />
-          <details className="ml-auto max-w-full"><summary className="cursor-pointer py-1.5 text-slate-600 dark:text-slate-300">规则与日志</summary><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-500 dark:text-slate-400">
-            <p>{reportDescription}</p><p>数据来源：{definition.source}</p>
-            <p>报表页仅查询当前账套与账期；重新取数、查看报表和导出准备均不修改凭证或账期状态。</p>
-            {accountingExport.reportKind === 'management_statement' && <p>当前页面为内部管理分析，不作为法定报送表。</p>}
-          </div></details>
         </div>
         {notice && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-200">

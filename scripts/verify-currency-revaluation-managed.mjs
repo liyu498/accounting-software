@@ -43,6 +43,7 @@ try{
     }
     window.__TAURI_INTERNALS__={invoke:async(command,args)=>{
       window.__managedCalls.push({command,args})
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if(command==='get_companies')return[company,{...company,id:'b',code:'MANAGED-B',name:'隔离账套乙'}]
       if(['get_accounting_periods','ensure_periods'].includes(command))return f.before.book.source.periods.map(p=>args.companyId==='a'?p:{...p,id:p.id+'-b',company_id:'b'})
       if(command==='get_account_codes')return f.before.book.source.accounts

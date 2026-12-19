@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArchiveRestore, ArrowLeft, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -115,6 +116,7 @@ export function VoucherRecycleWorkspace() {
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]">
         <h1 className="flex items-center gap-2 text-base font-semibold"><ArchiveRestore className="h-4 w-4" />凭证回收箱</h1>
         <div className="flex flex-wrap gap-2">
+          <WorkspaceRulesButton><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-600 dark:text-slate-300"><p>恢复操作只会取消软删除标记并恢复到原有凭证状态，不会审核、反审核、重编号或自动修改分录。</p><p>恢复受原账期状态及恢复权限约束。本页不提供永久删除。</p></div></WorkspaceRulesButton>
           <OperationalExportActions sourceResource="vouchers" title="凭证回收箱清单" companyName={selectedCompany?.name} exportHeaders={exportHeaders} exportRows={exportRows} onNotice={setNotice} disabled={!ready || restoringId !== null} />
           <button type="button" disabled={loading || restoringId !== null} onClick={() => void refresh()} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-medium disabled:opacity-50 dark:border-[#2e3a4a]"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
           <button type="button" onClick={() => navigate("/vouchers")} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-medium dark:border-[#2e3a4a]"><ArrowLeft className="h-3.5 w-3.5" />会计凭证</button>
@@ -123,7 +125,6 @@ export function VoucherRecycleWorkspace() {
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]">
         <span className="min-w-0 break-words">{selectedCompany?.name || "未选择账套"} · 全部账期</span>
         {ready && <span>回收凭证 {vouchers.length} 张</span>}
-        <details className="ml-auto max-w-full"><summary className="cursor-pointer py-1.5">规则与日志</summary><div className="max-w-prose space-y-2 py-2 leading-5 text-slate-600 dark:text-slate-300"><p>恢复操作只会取消软删除标记并恢复到原有凭证状态，不会审核、反审核、重编号或自动修改分录。</p><p>恢复受原账期状态及恢复权限约束。本页不提供永久删除。</p></div></details>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 p-3 text-xs dark:border-[#26303d]">
         <div className="flex flex-wrap" role="group" aria-label="回收范围">{([["all", "全部"], ["recent", "近 7 天"], ["attachments", "含附件"], ["older", "超过 30 天"]] as const).map(([id, label]) => <button key={id} type="button" aria-pressed={scope === id} onClick={() => { setScope(id); setPage(1); }} className={"h-8 border-b-2 px-3 font-medium " + (scope === id ? "border-[#145369] text-[#145369] dark:border-[#67c6df] dark:text-[#67c6df]" : "border-transparent text-slate-600 dark:text-slate-300")}>{label}</button>)}</div>

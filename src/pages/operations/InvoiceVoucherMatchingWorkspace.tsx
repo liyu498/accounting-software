@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { Eye, Link2, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -92,8 +93,9 @@ export function InvoiceVoucherMatchingWorkspace() {
   const invoiceChoice = (invoice: Invoice) => <button type="button" aria-pressed={selectedId === invoice.id} aria-label={'复核发票 ' + invoice.invoiceNo} onClick={() => choose(invoice)} className="break-all text-left font-mono text-[#145369] hover:underline dark:text-[#67c6df]">{invoice.invoiceNo}</button>
   const cell = 'break-words border-b border-slate-200 px-2.5 py-2 align-top dark:border-[#26303d]'
   return <main className="min-w-0 text-slate-900 dark:text-slate-100">
-    <section data-operational-export-root className="min-w-0 rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+    <section data-operational-export-root className="min-w-0 rounded-lg border border-slate-200/90 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]"><h1 className="flex items-center gap-2 text-base font-semibold"><Link2 className="h-4 w-4 text-[#145369] dark:text-[#67c6df]" />票据凭证匹配</h1><div className="flex flex-wrap gap-2">
+        <WorkspaceRulesButton><p className="py-2 text-slate-500 dark:text-slate-400">仅已复核且未关联的发票可关联同账期草稿凭证；已审核、已红冲和已删除凭证不可作为新目标。金额差异保留，不代表完成凭证审核或税务认证。</p>{!isTauri && <p className="py-2">浏览器预览的关联操作仅更新本机预览数据；不会提交税局、银行或其他外部系统。</p>}{notice && <p className="py-2">{notice}</p>}</WorkspaceRulesButton>
         <OperationalExportActions sourceResource="invoices" title="票据凭证匹配清单" companyName={company?.name} periodLabel={periodLabel} disabled={!ready} exportHeaders={['发票号', '开票日期', '往来单位', '价税合计', '目标凭证', '凭证金额', '金额差异', '处理状态']} exportRows={visible.map(row => { const voucher = byId.get(row.voucherId); return [row.invoiceNo, row.invoiceDate, (row.invoiceType === 'input' ? row.sellerName : row.buyerName) || '未提供', row.totalAmount, voucher?.voucher_number || row.voucherId || '未关联', voucher ? voucher.total_debit : '未关联', voucher ? Math.abs(moneyDifference(row.totalAmount, voucher.total_debit)) : '未关联', state(row)] })} onNotice={setNotice} />
         <button type="button" disabled={loading || matching} onClick={() => { setSelectedId(''); setVoucherId(''); void refresh() }} className={toolClass}><RefreshCw className="h-3.5 w-3.5" />刷新候选</button>
       </div></header>
@@ -117,7 +119,6 @@ export function InvoiceVoucherMatchingWorkspace() {
           </div>
         </section>}
       </>}
-      <details className="border-t border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]"><summary className="cursor-pointer py-1 text-slate-600 dark:text-slate-300">规则与日志</summary><p className="py-2 text-slate-500 dark:text-slate-400">仅已复核且未关联的发票可关联同账期草稿凭证；已审核、已红冲和已删除凭证不可作为新目标。金额差异保留，不代表完成凭证审核或税务认证。</p>{!isTauri && <p className="py-2">浏览器预览的关联操作仅更新本机预览数据；不会提交税局、银行或其他外部系统。</p>}{notice && <p className="py-2">{notice}</p>}</details>
     </section>
     {viewInvoice && viewInvoice.companyId === companyId && viewInvoice.periodId === period?.id && <InvoiceDocument invoice={viewInvoice} onClose={() => setViewInvoice(null)} />}
   </main>

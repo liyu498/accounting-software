@@ -105,7 +105,7 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
       <p className="flex-1 text-sm text-gray-700">{toast.message}</p>
       <button
         onClick={() => onRemove(toast.id)}
-        className="text-gray-400 hover:text-gray-600 transition-colors"
+        className="text-gray-400 hover:text-gray-600"
         aria-label="关闭提示"
       >
         <X className="w-4 h-4" />

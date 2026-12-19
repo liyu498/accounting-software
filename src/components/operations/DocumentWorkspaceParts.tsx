@@ -1,3 +1,4 @@
+import { WorkspaceRulesButton } from './WorkspaceRulesButton'
 import { FilePenLine, FilePlus2, Plus, RefreshCw, Search } from 'lucide-react'
 import { useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -20,6 +21,7 @@ export function DocumentHeader({ state, title, exportHeaders, exportRows, export
     <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-3 dark:border-[#26303d]">
       <div className="min-w-0"><h1 className="text-base font-semibold">{title}</h1><p className="mt-1 break-words text-xs text-slate-600 dark:text-slate-400">{[state.company?.name, state.period, state.currentPeriod?.status === 'closed' ? '已结账' : ''].filter(Boolean).join(' · ')}</p><nav aria-label="单据关联业务" className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">{[['/attachments', '附件中心']].map(([path, name]) => <Link key={path} to={path} className="text-[#145369] hover:underline dark:text-[#67c6df]">{name}</Link>)}{state.mode === 'register' && <Link to="/tax/stamp" className="text-[#145369] hover:underline dark:text-[#67c6df]">印花税登记</Link>}{state.mode === 'receipt' && <><Link to="/bank" className="text-[#145369] hover:underline dark:text-[#67c6df]">银行流水</Link><Link to="/bank/reconciliation" className="text-[#145369] hover:underline dark:text-[#67c6df]">银行对账</Link></>}</nav></div>
       <div className="flex min-w-0 flex-wrap gap-2">
+        <DocumentRules state={state} />
         <OperationalExportActions sourceResource="settings" title={title} companyName={state.company?.name} periodLabel={state.period} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={exportColumnFormats} disabled={!state.ready} onNotice={state.setNotice} />
         <button type="button" onClick={() => void state.refresh()} disabled={state.saving} className={documentButton}><RefreshCw className="h-3.5 w-3.5" />刷新</button>
         <button type="button" onClick={() => state.openEditor(null)} disabled={!state.writable || state.saving} className={documentButton + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'}><Plus className="h-3.5 w-3.5" />{state.mode === 'expense' ? '新增报销单' : state.mode === 'receipt' ? '登记票据' : '登记单据'}</button>
@@ -28,7 +30,7 @@ export function DocumentHeader({ state, title, exportHeaders, exportRows, export
   </>
 }
 export function DocumentSummary({ state, items }: { state: DocumentWorkspace; items: Array<[string, string | number]> }) {
-  return <dl className="grid grid-cols-2 border-b border-slate-200 sm:grid-cols-4 dark:border-[#26303d]">{items.map(([label, value]) => <div key={label} className="min-w-0 border-r border-slate-200 p-3 last:border-r-0 dark:border-[#26303d]"><dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt><dd className="mt-1 break-all text-base font-semibold tabular-nums">{state.ready ? value : '—'}</dd></div>)}</dl>
+  return <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-xs dark:border-[#26303d]">{items.map(([label, value]) => <div key={label} className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className="text-xs text-slate-600 dark:text-slate-400">{label}</dt><dd className="break-words font-semibold tabular-nums">{state.ready ? value : '—'}</dd></div>)}</dl>
 }
 export function DocumentSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return <label className="relative min-w-0 flex-1"><Search className="absolute left-2 top-2.5 h-4 w-4 text-slate-500" /><input aria-label="搜索单据" placeholder="编号 / 类别 / 往来方 / 经办人" value={value} onChange={event => onChange(event.target.value)} className={documentInput + ' pl-8'} /></label>
@@ -51,7 +53,7 @@ export function DocumentCompactRows({ rows, state }: { rows: DocumentRecord[]; s
   return <div className="divide-y divide-slate-200 @[55rem]:hidden dark:divide-[#26303d]">{rows.map(row => <article key={row.id} className="min-w-0 p-3 text-xs"><div className="flex items-start justify-between gap-3"><h2 className="font-normal"><DocumentIdentity row={row} state={state} /></h2><strong className="break-all text-right tabular-nums">{documentMoney(row.amount)}</strong></div><dl className="mt-3 grid grid-cols-2 gap-4">{[['业务类型', row.businessType], [partnerLabel, row.partner || '未登记'], ['经办人登记', row.owner || '未登记'], ['资料状态登记', row.attachmentStatus]].map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-slate-600 dark:text-slate-400">{label}</dt><dd className="mt-1 break-words">{value}</dd></div>)}</dl><div className="mt-4 flex flex-wrap items-center justify-between gap-2"><span>{documentStateText(row)}</span><DocumentActions row={row} state={state} /></div></article>)}</div>
 }
 export function DocumentRules({ state }: { state: DocumentWorkspace }) {
-  return <details className="border-t border-slate-200 p-3 text-xs dark:border-[#26303d]"><summary className="cursor-pointer">规则与日志</summary><p className="mt-2 leading-6 text-slate-600 dark:text-slate-400">资料状态和经办人均为人工登记，不替代文件原件或审批签名。保存不自动生成或过账凭证，不发起付款；已结账或已关联凭证的单据只读。{state.mode === 'receipt' ? '票面金额不代表银行到账，当前未登记承兑、背书或到期兑付。' : state.mode === 'expense' ? '报销登记不代表审批通过或款项已支付。' : '印花税目和税率为登记资料，未填写不代表不适用或零税率。'}</p></details>
+  return <WorkspaceRulesButton><p className="mt-2 leading-6 text-slate-600 dark:text-slate-400">资料状态和经办人均为人工登记，不替代文件原件或审批签名。保存不自动生成或过账凭证，不发起付款；已结账或已关联凭证的单据只读。{state.mode === 'receipt' ? '票面金额不代表银行到账，当前未登记承兑、背书或到期兑付。' : state.mode === 'expense' ? '报销登记不代表审批通过或款项已支付。' : '印花税目和税率为登记资料，未填写不代表不适用或零税率。'}</p></WorkspaceRulesButton>
 }
 export function DocumentWindows({ state }: { state: DocumentWorkspace }) {
   const row = state.viewing

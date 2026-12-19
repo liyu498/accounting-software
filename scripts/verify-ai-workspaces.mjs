@@ -43,6 +43,7 @@ try {
     }
     window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       window.__aiCalls.push({ command, args })
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if (command === 'get_agent_action_policies') return data.approvalPolicies
       if (command === 'get_agent_l1_auto_allow_policies') {
         if(window.__aiL1ReadFail)throw Error('模拟 L1 策略读取失败')

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { DocumentActions, DocumentCompactRows, DocumentFeedback, DocumentHeader, DocumentIdentity, DocumentRules, DocumentSearch, DocumentSummary, DocumentWindows, documentCell, documentInput, documentMoney, documentStateText } from '../../components/operations/DocumentWorkspaceParts'
+import { DocumentActions, DocumentCompactRows, DocumentFeedback, DocumentHeader, DocumentIdentity, DocumentSearch, DocumentSummary, DocumentWindows, documentCell, documentInput, documentMoney, documentStateText } from '../../components/operations/DocumentWorkspaceParts'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
 import { documentLinked, documentMaterialsComplete, documentReceiptKind, sumDocumentMoney } from '../../lib/documentRecordWorkflow.js'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
@@ -30,7 +30,6 @@ function DocumentBusinessWorkspace({ mode }: { mode: 'receipt' | 'expense' }) {
         {!filtered.length && <p className="p-6 text-center text-sm">当前范围没有{mode === 'receipt' ? '票据' : '报销单'}记录。</p>}
         <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} />
       </div>}
-      <DocumentRules state={state} />
     </section>
     <DocumentWindows state={state} />
   </main>

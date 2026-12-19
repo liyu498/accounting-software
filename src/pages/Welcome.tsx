@@ -1160,7 +1160,7 @@ export function Welcome() {
                 to={item.path}
                 onClick={closeMobile}
                 className={cn(
-                  'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium transition-colors',
+                  'flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs font-medium',
                   active
                     ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                     : 'text-slate-700 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#19212b] dark:hover:text-white',
@@ -1191,7 +1191,7 @@ export function Welcome() {
           aria-label="导入企业档案"
         />
 
-        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
           {/* Compact Page Header + Inline Summary Pills */}
           <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d] xl:flex-row xl:items-center xl:justify-between">
             <div className="flex flex-wrap items-center gap-3">
@@ -1249,7 +1249,7 @@ export function Welcome() {
                     type="button"
                     onClick={() => setAccountView('progress')}
                     className={cn(
-                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      'h-7 rounded px-2.5 font-medium',
                       accountView === 'progress'
                         ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-300',
@@ -1261,7 +1261,7 @@ export function Welcome() {
                     type="button"
                     onClick={() => setAccountView('archive')}
                     className={cn(
-                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      'h-7 rounded px-2.5 font-medium',
                       accountView === 'archive'
                         ? 'bg-[#e9f3f6] text-[#145369] dark:bg-[#132b36] dark:text-[#67c6df]'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-300',
@@ -1276,7 +1276,7 @@ export function Welcome() {
                     type="button"
                     onClick={() => setStatusFilter('normal')}
                     className={cn(
-                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      'h-7 rounded px-2.5 font-medium',
                       statusFilter === 'normal'
                         ? 'bg-slate-100 text-slate-900 dark:bg-[#1c2430] dark:text-white'
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
@@ -1288,7 +1288,7 @@ export function Welcome() {
                     type="button"
                     onClick={() => setStatusFilter('disabled')}
                     className={cn(
-                      'h-7 rounded px-2.5 font-medium transition-colors',
+                      'h-7 rounded px-2.5 font-medium',
                       statusFilter === 'disabled'
                         ? 'bg-slate-100 text-slate-900 dark:bg-[#1c2430] dark:text-white'
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400',
@@ -1317,7 +1317,7 @@ export function Welcome() {
                   aria-expanded={showAdvancedFilters}
                   onClick={() => setShowAdvancedFilters((open) => !open)}
                   className={cn(
-                    'inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors',
+                    'inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium',
                     showAdvancedFilters || activeFilterCount > 0
                       ? 'border-[#145369] bg-[#e9f3f6] text-[#145369] dark:border-[#67c6df] dark:bg-[#132b36] dark:text-[#67c6df]'
                       : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200',
@@ -1431,7 +1431,7 @@ export function Welcome() {
                       accountPage.rows.map((company) => {
                         const progress = companyProgress[company.id]
                         return (
-                          <tr key={company.id} className="transition-colors hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
+                          <tr key={company.id} className="hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
                             <td className="px-3 py-2.5 align-middle">
                               <input
                                 type="checkbox"
@@ -1446,7 +1446,7 @@ export function Welcome() {
                                   type="button"
                                   onClick={() => handleMemoCompany(company)}
                                   className={cn(
-                                    'flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] transition-colors',
+                                    'flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px]',
                                     companyMemos[company.id]
                                       ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300'
                                       : 'text-slate-400 hover:bg-slate-100 hover:text-[#145369] dark:hover:bg-[#222c3a]',
@@ -1613,7 +1613,7 @@ export function Welcome() {
                       </tr>
                     ) : (
                       accountPage.rows.map((company) => (
-                        <tr key={company.id} className="transition-colors hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
+                        <tr key={company.id} className="hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
                           <td className="px-3 py-2.5 align-middle">
                             <input type="checkbox" aria-label={`选择账套 ${company.name}`} checked={selectedRows.has(company.id)} onChange={() => toggleRow(company.id)} />
                           </td>

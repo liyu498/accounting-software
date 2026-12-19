@@ -108,7 +108,7 @@ export function LoginPage() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-[#f4f7fa] p-4 text-slate-900 dark:bg-[#0b0f14] dark:text-slate-100">
-      <section className="w-full max-w-sm overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+      <section className="w-full max-w-sm overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23]">
         <header className="border-b border-slate-200 bg-slate-50/70 px-6 py-5 dark:border-[#26303d] dark:bg-[#19212b]">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-md bg-[#145369] text-sm font-semibold text-white dark:bg-[#1e738e]">

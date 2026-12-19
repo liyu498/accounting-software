@@ -57,6 +57,7 @@ try {
     }
     if (!data.preview) window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       window.__templateCalls.push({ command, args })
+      if (command === 'get_trial_balance') return { items: [], total_opening_debit: 0, total_opening_credit: 0, total_period_debit: 0, total_period_credit: 0, total_cumulative_debit: 0, total_cumulative_credit: 0, total_closing_debit: 0, total_closing_credit: 0, is_balanced: true }
       if (command === 'get_companies') return [data.company, { ...data.company, id: 'company-b', name: '隔离账套乙' }]
       if (['get_accounting_periods', 'ensure_periods'].includes(command)) return [{ ...data.period, company_id: args.companyId, id: args.companyId === 'company-b' ? 'period-b' : data.period.id }]
       if (command === 'get_common_digests') { if (window.__templateReadFail) throw new Error('模拟读取失败'); return structuredClone(window.__templateDigests.filter(row => row.company_id === args.companyId)) }

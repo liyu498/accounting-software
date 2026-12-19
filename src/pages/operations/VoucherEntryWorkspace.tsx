@@ -20,6 +20,7 @@ import {
 import { VoucherAmountCell } from "../../components/operations/VoucherAmountCell";
 import { VoucherSheetTable } from "../../components/operations/VoucherSheetTable";
 import { VoucherAccountCombobox } from "../../components/operations/VoucherAccountCombobox";
+import { VoucherReferencePanel } from "../../components/operations/VoucherReferencePanel";
 import { balanceVoucherEntry, evaluateVoucherAmount, negateVoucherAmount, voucherEntryTotals } from "../../lib/voucherAmountExpression.js";
 import { clearWorkspaceDraft, closeWorkspace, readWorkspaceDraft, saveWorkspaceDraft, workspaceKey, workspacePath, workspaceScope } from "../../lib/workspaceSession.js";
 import { useAuthStore } from "../../stores/authStore";
@@ -122,7 +123,7 @@ import {
 } from "../../stores/businessTagStore";
 import { useCompanyStore } from "../../stores/companyStore";
 import { useCurrencyStore } from "../../stores/currencyStore";
-import { usePeriodStore } from "../../stores/periodStore";
+import { usePeriodStore, type TrialBalanceResult } from "../../stores/periodStore";
 import {
   useTemplateStore,
   type VoucherTemplateType,
@@ -374,9 +375,7 @@ function voucherEntryPayload(entry: EntryDraft & { amount: number }) {
   };
 }
 
-function panelClassName() {
-  return "rounded-lg border border-slate-200/90 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]";
-}
+const voucherKeys = [['Enter / Tab', '下一格'], ['=', '补平'], ['Space', '换向'], ['//', '复制摘要'], ['~', '红字'], ['⌘ / Ctrl+S', '保存'], ['F12', '保存并新增']];
 
 function tagColorClassName(colorName: string, selected: boolean) {
   if (!selected)
@@ -572,6 +571,18 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     Record<string, AccountAuxiliarySetup | null>
   >({});
   const [pendingAttachments, setPendingAttachments] = useState<File[]>([]);
+  const [splitView, setSplitView] = useState(false);
+  const [balanceSnapshot, setBalanceSnapshot] = useState<{ scope: string; rows: TrialBalanceResult["items"] } | null>(null);
+  const balanceScope = JSON.stringify([userId, selectedCompanyId, currentPeriodId]);
+  useEffect(() => {
+    if (!currentPeriodId || !selectedCompanyId || period?.company_id !== selectedCompanyId) return;
+    let current = true;
+    void invoke<TrialBalanceResult>('get_trial_balance', { periodId: currentPeriodId }).then(result => {
+      if (current) setBalanceSnapshot({ scope: balanceScope, rows: Array.isArray(result?.items) ? result.items : [] });
+    }).catch(() => { if (current) setBalanceSnapshot(null); });
+    return () => { current = false; };
+  }, [balanceScope, selectedCompanyId, currentPeriodId, period?.company_id]);
+  useEffect(() => setSplitView(false), [sessionKey]);
   const formRef = useRef<HTMLFormElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const templateTypes = (isTauri ? storedTemplateTypes : previewTemplateTypes).filter(row => row.company_id === selectedCompanyId);
@@ -1123,6 +1134,39 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     catch { return { debit: 0, credit: 0, difference: 0, balanced: false, invalid: true }; }
   }, [draft.entries]);
   const visibleEntries: EntryDraft[] = useMemo(() => padVoucherEntryRows(draft.entries), [draft.entries]);
+  const accountBalances = useMemo(() => {
+    const projected = new Map<string, { cents: number; changed: boolean; overdrawn: boolean }>();
+    if (balanceSnapshot?.scope !== balanceScope) return projected;
+    const changes = new Map<string, number>();
+    const invalid = new Set<string>();
+    const subjects = new Map(accounts.map(account => [account.code, account]));
+    const cents = (value: number) => Math.sign(value) * Math.round(Math.abs(value) * 100);
+    for (const entry of draft.entries) {
+      if (!entry.accountCode || !entry.amount) continue;
+      try {
+        const amount = Number(evaluateVoucherAmount(entry.amount));
+        if (!Number.isFinite(amount)) throw new Error('Invalid voucher amount');
+        changes.set(entry.accountCode, (changes.get(entry.accountCode) || 0) + cents(amount) * (entry.direction === 'debit' ? 1 : -1));
+      } catch { invalid.add(entry.accountCode); }
+    }
+    for (const row of balanceSnapshot.rows) {
+      if (!Number.isFinite(row.closing_debit) || !Number.isFinite(row.closing_credit)) continue;
+      const delta = invalid.has(row.account_code) ? 0 : changes.get(row.account_code) || 0;
+      const net = cents(row.closing_debit) - cents(row.closing_credit) + delta;
+      const subject = subjects.get(row.account_code);
+      const asset = /^(1001|1002)/.test(row.account_code) || ((subject?.account_type ?? row.account_type) === 'asset' && subject?.normal_balance !== 'credit');
+      projected.set(row.account_code, { cents: net, changed: delta !== 0, overdrawn: delta !== 0 && net < 0 && asset });
+    }
+    return projected;
+  }, [accounts, balanceScope, balanceSnapshot, draft.entries]);
+  const balanceHint = (code: string) => {
+    const row = accountBalances.get(code);
+    if (!row) return null;
+    return <div className="break-words px-2 pb-1 text-[11px] leading-4 tabular-nums">
+      <span className="text-slate-600 dark:text-slate-300">{row.changed ? '预计余额' : '余额'} {currency(Math.abs(row.cents) / 100)} ({row.cents === 0 ? '平' : row.cents > 0 ? '借' : '贷'})</span>
+      {row.overdrawn && <span className="ml-1 text-amber-800 dark:text-amber-300">预计借方余额为负，请核对</span>}
+    </div>;
+  };
   const updateEntry = (index: number, patch: Partial<EntryDraft>) => {
     if (Object.entries(patch).every(([field, value]) => draft.entries[index]?.[field] === value)) return;
     setDirty(true);
@@ -1795,9 +1839,35 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
     }
   };
 
+  const references: React.ComponentProps<typeof VoucherReferencePanel>["references"] = [];
+  if (sourceInvoice) references.push({ title: '来源发票 ' + sourceInvoice.invoiceNo, fields: [
+    ['开票日期', sourceInvoice.invoiceDate], ['销方', sourceInvoice.sellerName], ['销方税号', sourceInvoice.sellerTaxId],
+    ['购方', sourceInvoice.buyerName], ['购方税号', sourceInvoice.buyerTaxId], ['价税合计', currency(sourceInvoice.totalAmount)],
+  ] });
+  if (sourceBankTransaction) references.push({ title: '银行流水 ' + sourceBankTransaction.serialNo, fields: [
+    ['交易日期', sourceBankTransaction.transactionDate], ['往来方', sourceBankTransaction.counterparty],
+    ['收入', currency(sourceBankTransaction.incomeAmount)], ['支出', currency(sourceBankTransaction.expenseAmount)],
+  ] });
+  if (sourceAutomationJob) references.push({ title: 'AI 凭证建议 ' + (sourceAutomationJob.suggestionNo || sourceAutomationJob.id), fields: [
+    ['来源模块', sourceAutomationJob.sourceModule], ['建议依据', sourceAutomationJob.resultSummary],
+    ['借方科目', sourceAutomationJob.debitSubject], ['贷方科目', sourceAutomationJob.creditSubject],
+    ['建议金额', sourceAutomationJob.suggestionAmount === null ? null : currency(sourceAutomationJob.suggestionAmount)],
+  ] });
+  if (sourceBusinessRecord) {
+    const source = businessSourcePresentation(sourceBusinessRecord);
+    references.push({ title: source.title, fields: [['单据明细', source.detail], ['金额', currency(source.amount)]] });
+  }
+  const referenceCount = references.length + pendingAttachments.length + (loadedVoucher?.attachment_count || 0);
+  const savedAttachments = loadedVoucher && <VoucherElectronicAttachments
+    companyId={selectedCompanyId || ''}
+    period={periodLabel}
+    voucherId={loadedVoucher.id}
+    copySources={location.state?.attachmentCopySources || []}
+  />;
+
   return (
     <main className="min-w-0 text-slate-900 dark:text-slate-100">
-      <section className="voucher-sheet mx-auto max-w-[1160px] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-card dark:border-[#26303d] dark:bg-[#141b23]">
+      <section className={`voucher-sheet mx-auto min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-[#26303d] dark:bg-[#141b23] ${splitView ? 'max-w-[1540px]' : 'max-w-[1160px]'}`}>
         {/* Top Action Toolbar */}
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-[#26303d] dark:bg-[#19212b]">
           <div className="flex flex-wrap items-center gap-2">
@@ -1851,6 +1921,9 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" aria-pressed={splitView} aria-controls={splitView ? 'voucher-reference-panel' : undefined} onClick={() => setSplitView(value => !value)} className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium ${splitView ? 'border-[#b7d5df] bg-[#e9f3f6] text-[#145369] dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#18202a]'}`}>
+              <Paperclip aria-hidden className="h-3.5 w-3.5" />单据对照{referenceCount > 0 && <span aria-hidden className="tabular-nums">{referenceCount}</span>}
+            </button>
             <button
               type="button"
               aria-label="金额计算器"
@@ -1921,7 +1994,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           </div>
         )}
 
-        {mode === "create" && sourceInvoice && (
+        {!splitView && mode === "create" && sourceInvoice && (
           <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-2">
               <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
@@ -1933,7 +2006,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
             <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">保存后关联发票，请核对科目后人工审核</span>
           </div>
         )}
-        {mode === "create" && sourceAutomationJob && (
+        {!splitView && mode === "create" && sourceAutomationJob && (
           <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-2">
               <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
@@ -1943,7 +2016,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
             <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">保存后回写建议关联，仍需人工审核</span>
           </div>
         )}
-        {mode === "create" && sourceBankTransaction && (
+        {!splitView && mode === "create" && sourceBankTransaction && (
           <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-2">
               <CircleAlert className="h-4 w-4 shrink-0 text-[#145369] dark:text-[#67c6df]" />
@@ -1953,7 +2026,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
             <span className="shrink-0 text-[11px] text-sky-700 dark:text-[#67c6df]">请补充对方科目，保存后关联流水</span>
           </div>
         )}
-        {mode === "create" && sourceBusinessRecord && (() => {
+        {!splitView && mode === "create" && sourceBusinessRecord && (() => {
           const presentation = businessSourcePresentation(sourceBusinessRecord);
           return (
             <div className="flex flex-col gap-2 border-b border-sky-200 bg-[#e9f3f6]/70 px-4 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-[#132b36]/30 dark:text-sky-100 sm:flex-row sm:items-center sm:justify-between">
@@ -1992,7 +2065,9 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
         {loading ? (
           <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">正在读取凭证录入范围...</div>
         ) : (
-          <form ref={formRef} onSubmit={(event) => void save(event)} onChangeCapture={() => setDirty(true)} onKeyDown={advanceEntry}>
+          <div className={splitView ? 'grid min-w-0 gap-3 p-3 xl:grid-cols-[360px_minmax(0,1fr)] xl:items-start' : 'min-w-0'}>
+          {splitView && <VoucherReferencePanel references={references} pending={pendingAttachments} savedAttachments={savedAttachments} addAttachment={() => attachmentInputRef.current?.click()} disabled={saving} />}
+          <form ref={formRef} className={splitView ? '@container min-w-0 rounded-lg border border-slate-200 dark:border-[#26303d]' : '@container min-w-0'} onSubmit={(event) => void save(event)} onChangeCapture={() => setDirty(true)} onKeyDown={advanceEntry}>
             <fieldset disabled={saving} className="contents" aria-label="会计凭证编辑内容">
               {/* Classic Chinese Voucher Paper Header */}
               <div className="px-5 pt-5 pb-3">
@@ -2079,7 +2154,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
               </div>
 
               {/* Desktop Voucher Grid */}
-              <div className="hidden px-5 pb-3 md:block">
+              <div className={`hidden px-5 pb-3 ${splitView ? '@[45rem]:block' : 'md:block'}`}>
                 <VoucherSheetTable debit={totals.debit} credit={totals.credit}>
                   {visibleEntries.map((entry, index) => (
                     <Fragment key={index}>
@@ -2115,6 +2190,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                             options={enabledAccounts}
                             onChange={(code) => changeAccount(index, code)}
                           />
+                          {balanceHint(entry.accountCode)}
                         </td>
                         {(['debit', 'credit'] as const).map((direction) => (
                           <td key={direction} className="p-0">
@@ -2156,7 +2232,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
               </div>
 
               {/* Mobile Voucher Entries */}
-              <div className="space-y-3 p-3 md:hidden">
+              <div className={`space-y-3 p-3 ${splitView ? '@[45rem]:hidden' : 'md:hidden'}`}>
                 {draft.entries.map((entry, index) => (
                   <article key={index} className="rounded-md border border-slate-200 p-3 dark:border-[#26303d]">
                     <div className="flex items-center justify-between">
@@ -2167,6 +2243,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                       <label className="text-xs text-slate-600 dark:text-slate-300">
                         会计科目
                         <VoucherAccountCombobox compact label={`分录 ${index + 1} 会计科目`} value={entry.accountCode} accountName={entry.accountName} options={enabledAccounts} onChange={(code) => changeAccount(index, code)} />
+                        {balanceHint(entry.accountCode)}
                       </label>
                       <div className="grid grid-cols-2 gap-2.5">
                         <label className="text-xs text-slate-600 dark:text-slate-300">
@@ -2237,9 +2314,13 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                   </span>
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  制单：{loadedVoucher ? loadedVoucher.created_by || "未记录" : "当前操作员"} · 快捷键：= 补平 · Space 换向 · ~ 红字
+                  制单：{loadedVoucher ? loadedVoucher.created_by || "未记录" : "当前操作员"}
                 </div>
               </div>
+
+              <ul aria-label="录入快捷键" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-slate-200 px-5 py-2 text-[11px] text-slate-600 dark:border-[#26303d] dark:text-slate-300">
+                {voucherKeys.map(([key, action]) => <li key={key} className="inline-flex items-center gap-1 whitespace-nowrap"><kbd className="rounded border border-slate-200 bg-slate-50 px-1 font-mono text-slate-800 dark:border-[#344254] dark:bg-[#18202a] dark:text-slate-100">{key}</kbd>{action}</li>)}
+              </ul>
 
               {/* Secondary Collapsible Sections (Below the Sheet) */}
               <div className="divide-y divide-slate-200 border-t border-slate-200 bg-slate-50/50 dark:divide-[#26303d] dark:border-[#26303d] dark:bg-[#19212b]/40">
@@ -2274,14 +2355,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
                   </dl>
                 </details>
 
-                {loadedVoucher && (
-                  <VoucherElectronicAttachments
-                    companyId={selectedCompanyId || ''}
-                    period={periodLabel}
-                    voucherId={loadedVoucher.id}
-                    copySources={location.state?.attachmentCopySources || []}
-                  />
-                )}
+                {!splitView && savedAttachments}
 
                 <details className="px-5 py-2">
                   <summary className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -2418,6 +2492,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
               </footer>
             </fieldset>
           </form>
+          </div>
         )}
       </section>
       {(showShortcuts || showCalculator) && <>

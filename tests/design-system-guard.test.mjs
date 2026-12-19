@@ -257,19 +257,47 @@ test('P4-A keeps the direct Excel action and groups PDF and print in an accessib
   assert.doesNotMatch(split, /\btransition-colors\b/)
 })
 
-test('P4-A facades avoid card shadows, four-box KPI grids and gray on colored backgrounds', () => {
-  const pages = ['Dashboard', 'agency/AgencyModulePage', 'operations/VoucherWorkspace',
-    'operations/InputInvoiceWorkspace', 'operations/OutputInvoiceWorkspace', 'operations/BankStatementWorkspace',
-    'tax/TaxWorkspace', 'tax/TaxReportWorkspace', 'operations/MatchingRuleWorkspace']
+test('workspaces use inline summaries and toolbar rules with immediate, contrasting surfaces', () => {
   const tinted = /\bbg-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d+\b/
   const gray = /\btext-(?:gray|slate|zinc|neutral|stone)-\d+\b/
-  for (const page of pages) {
-    const source = read('src/pages/' + page + '.tsx')
-    assert.doesNotMatch(source, /\bshadow-card\b/, page)
-    assert.doesNotMatch(source, /<dl\b[^>]*\bgrid-cols-4\b/s, page)
+  const jsx = (node, tag) => ts.isJsxElement(node) && node.openingElement.tagName.getText() === tag
+  for (const file of [...walkTsxFiles('src/pages'), ...walkTsxFiles('src/components')]) {
+    const source = read(file)
+    if (file.startsWith('src/pages/')) assert.doesNotMatch(source, /\bshadow-card\b/, file)
+    assert.doesNotMatch(source, /\btransition-colors\b/, file)
     const violations = source.split('\n').flatMap((line, index) => tinted.test(line) && gray.test(line) ? [index + 1] : [])
-    assert.deepEqual(violations, [], page + ' gray-on-color')
+    assert.deepEqual(violations, [], file + ' gray-on-color')
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const inspect = node => {
+      const at = () => file + ':' + (tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1)
+      if (jsx(node, 'details')) {
+        const summary = node.children.find(child => jsx(child, 'summary'))
+        assert.notEqual(summary?.children.map(child => child.getText(tree)).join('').trim(), '规则与日志', at())
+      }
+      if (jsx(node, 'dl') && /\bgrid-cols-4\b/.test(node.openingElement.getText(tree))) {
+        let detailContext = false
+        for (let parent = node.parent; parent; parent = parent.parent) {
+          if (jsx(parent, 'DocumentDialog')) detailContext = true
+          if (jsx(parent, 'details') && parent.children.some(child => jsx(child, 'summary') && child.getText(tree).includes('补充信息（来源参考号、总摘要与制单记录）'))) detailContext = true
+        }
+        const stocktakeAudit = file.endsWith('/InventoryStocktakeWorkspace.tsx')
+          && ['登记人', '最近修改人', '确认人', '作废人'].every(label => node.getText(tree).includes("'" + label + "'"))
+        assert.ok(detailContext || stocktakeAudit, at() + ' four-box overview')
+      }
+      ts.forEachChild(node, inspect)
+    }
+    inspect(tree)
   }
+})
+
+test('voucher entry keeps the functional attachment and entry disclosures', () => {
+  assert.match(read('src/pages/operations/VoucherWorkspace.tsx'), /<summary\b[^>]*>\{voucher\.entries\.length\} 条分录/)
+  assert.match(read('src/pages/operations/VoucherRecycleWorkspace.tsx'), /<details\b[\s\S]*?<summary\b[^>]*>[^<]*分录/)
+  assert.match(read('src/components/operations/VoucherElectronicAttachments.tsx'), /<summary\b[^>]*>\s*电子附件/)
+  const entry = read('src/pages/operations/VoucherEntryWorkspace.tsx')
+  assert.match(entry, /\[splitView, setSplitView\] = useState\(false\)/)
+  assert.match(entry, /aria-pressed=\{splitView\}/)
+  assert.match(entry, /<kbd\b/)
 })
 
 test('agent authorization remains L1-only and rejected rules open disabled drafts only in training',()=>{
