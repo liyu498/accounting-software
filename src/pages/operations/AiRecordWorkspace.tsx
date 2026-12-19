@@ -9,12 +9,15 @@ import type { RawAttachmentRecord } from '../../lib/api'
 import { DocumentDialog } from '../../components/operations/DocumentDialog'
 import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
+import { useLedgerSelection, type LedgerSelection } from '../../components/operations/LedgerRuleBatch'
 import { VoucherAccountCombobox } from '../../components/operations/VoucherAccountCombobox'
 import { VoucherReadOnlyAmount, VoucherSheetTable } from '../../components/operations/VoucherSheetTable'
-import { automationApi, type AutomationJob, type AiProviderConfig } from '../../lib/api'
+import { automationApi, invoiceApi, type AutomationJob, type AiProviderConfig } from '../../lib/api'
 import { assertAiCurrent, canRunAiRecognition, exactAiAmount, readAiWorkspace, readRecognitionRuns, recognitionTypes, validateAiJobs, matchingAiOriginals } from '../../lib/aiOperationsWorkflow.js'
 import { automationJobConfidenceLabel, automationJobRiskLabel, automationJobStatusLabel, automationJobTypeLabel, automationJobFailureCategories, automationJobFailureCategoryLabel, automationJobFailureNextStep } from '../../lib/automationJob.js'
 import { validateAiVoucherSuggestion } from '../../lib/aiVoucherSuggestionWorkflow.js'
+import { batchScopeGuard, buildBatchAiEntries, createBatchDraft, defaultBatchWord, eligibleAiBatchJob, failureMessage, readBatchWords, readRuleAuxiliary, readRuleSources, ruleSuggestionOrigin, validateRuleSuggestionOrigin, writeRuleBatchAudit } from '../../lib/ruleBatchVoucher'
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
 import { buildVoucherSourcePath } from '../../lib/voucherSourceWorkflow.js'
 import { invoke, isTauri } from '../../lib/tauri'
@@ -78,6 +81,13 @@ export function AiRecordWorkspace({ view }: { view: View }) {
   const scoped = jobs.filter(job => view === 'queue' || (view === 'recognition' ? isRecognition(job) : isSuggestion(job)))
   const filtered = scoped.filter(job => (failureCategory === 'all' || job.failureCategory === failureCategory) && (status === 'all' || job.status === status) && [job.id, job.sourceModule, job.sourceFile, job.sourceId, job.suggestionNo, job.resultSummary, job.reviewer, job.debitSubject, job.creditSubject].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const paged = paginateOperationalRows<AutomationJob>(filtered, page, pageSize)
+  const suggestScope = { ...scope, endDate: current?.end_date || '' }
+  const batch = useLedgerSelection({
+    key: JSON.stringify([key, page, pageSize, query, status, failureCategory]),
+    rows: view === 'suggestions' ? paged.rows : [], enabled: editable,
+    eligible: job => eligibleAiBatchJob(job, suggestScope), label: job => job.suggestionNo || job.id,
+  })
+  const batchRunning = useRef(false)
   const open = (value: Popup) => { epoch.current++; setPopup(value); setError(''); setAck(false); setChosenProvider(''); setReviewCategory(value.job?.failureCategory || ''); if (value.kind === 'job' || value.kind === 'suggestion') setDraft(freshDraft()) }
   const close = () => { if (!busy) { epoch.current++; setPopup(null); setError('') } }
   const providerEdit = (provider: AiProviderConfig | null) => {
@@ -85,6 +95,59 @@ export function AiRecordWorkspace({ view }: { view: View }) {
     setProviderDraft(provider ? { id: provider.id, providerName: provider.providerName, endpoint: provider.endpoint, model: provider.model, credentialEnv: provider.credentialEnv, timeoutSeconds: String(provider.timeoutSeconds), maxFileBytes: String(provider.maxFileBytes), isEnabled: provider.isEnabled } : freshProvider())
   }
   const readFresh = () => readAiWorkspace(scope, automationApi, invoke)
+  const generateBatchDrafts = async () => {
+    if (view !== 'suggestions' || !editable || !batch.selected.length || batchRunning.current) return
+    const stamp = collection.captureScope(), revision = epoch.current
+    const active = batchScopeGuard(suggestScope, () => collection.isCurrent(stamp) && epoch.current === revision)
+    const selected = batch.selected
+    batchRunning.current = true
+    try {
+      if (!await confirmAction({ title: '批量生成凭证草稿', message: `为 ${selected.length} 条已确认建议生成并回填本地草稿，不自动审核或过账。` }) || !active()) return
+      setBusy(true); setError('')
+      const [fresh, words] = await Promise.all([readFresh(), readBatchWords(companyId)])
+      if (!active()) return
+      const word = defaultBatchWord(words)
+      if (!word) throw Error('当前账套没有启用的凭证字')
+      const validCodes = new Set(fresh.subjects.map(row => row.code))
+      const codes = selected.flatMap(row => [row.debitSubject, row.creditSubject].filter(code => code && validCodes.has(code)))
+      const auxiliary = await readRuleAuxiliary(suggestScope, codes, active)
+      if (!active()) return
+      const modes = [...new Set(selected.map(ruleSuggestionOrigin).filter(Boolean))]
+      const sourceRows = new Map(await Promise.all(modes.map(async mode => [mode, await readRuleSources(mode, suggestScope)] as const)))
+      if (!active()) return
+      let success = 0
+      const failures: string[] = []
+      for (const job of selected) {
+        if (!active()) return
+        try {
+          const actual = fresh.jobs.find(row => row.id === job.id)
+          assertAiCurrent(job, actual)
+          const { prefill, entries } = buildBatchAiEntries(actual, suggestScope, fresh.accounts, auxiliary)
+          const origin = ruleSuggestionOrigin(actual)
+          if (origin) validateRuleSuggestionOrigin(actual, origin, sourceRows.get(origin)?.find(row => row.id === actual.sourceId))
+          const saved = await createBatchDraft(suggestScope, word, {
+            voucherDate: suggestScope.endDate, summary: prefill.summary, reference: prefill.referenceNumber, entries, aiId: job.id,
+            bankId: origin === 'bank_transaction' ? actual.sourceId : undefined,
+          })
+          if (origin && origin !== 'bank_transaction') {
+            if (!active()) return
+            const linked = await invoiceApi.matchToVoucher(actual.sourceId, saved.id, companyId)
+            if (!linked.success) throw Error(`已生成草稿 ${saved.voucher_number}，原发票未关联，请手工挂接：${linked.error || '关联失败'}`)
+          }
+          success++
+        } catch (error) { failures.push(`${job.suggestionNo || job.id}：${failureMessage(error)}`) }
+      }
+      if (!active()) return
+      try { await writeRuleBatchAudit(suggestScope, 'AI建议批量生成草稿', success, failures) }
+      catch (error) { failures.push('批次审计：' + failureMessage(error)) }
+      if (active()) {
+        batch.clear(); setNotice(`批量生成凭证草稿：成功 ${success} 条，异常 ${failures.length} 条。${failures.join('；')} 可在「会计凭证」查看结果。`)
+        await collection.refresh()
+      }
+    } catch (error) {
+      if (active()) setNotice('批量制证失败：' + failureMessage(error))
+    } finally { batchRunning.current = false; if (active()) setBusy(false) }
+  }
   const applySuggestion = async (job: AutomationJob) => {
     const stamp = collection.captureScope(), revision = epoch.current; setBusy(true); setError('')
     try {
@@ -140,7 +203,7 @@ export function AiRecordWorkspace({ view }: { view: View }) {
             const { document, ...raw } = latest[0]; expectedRun = raw
           }
           if (isSuggestion(actual)) validateAiVoucherSuggestion({ job: actual, accounts: fresh.subjects, companyId, periodLabel: period, requireConfirmed: false })
-          const result = await automationApi.updateAutomationJobStatus({ id: actual.id, companyId, status: popup.decision, failureCategory: popup.decision === 'failed' ? reviewCategory || undefined : undefined, expectedJob: actual, expectedRun })
+          const result = await automationApi.updateAutomationJobStatus({ id: actual.id, companyId, status: popup.decision, failureCategory: popup.decision === 'failed' ? reviewCategory || undefined : undefined, expectedJob: actual, expectedRun, ...(view === 'suggestions' ? { isCurrent: active } : {}) })
           if (!result.success || !result.data) throw new Error(result.error || '人工复核保存失败')
         receiptReceived = true
           validateAiJobs([result.data], scope)
@@ -169,7 +232,11 @@ export function AiRecordWorkspace({ view }: { view: View }) {
     <div className="flex min-w-0 flex-wrap items-end gap-3 py-3"><Field label={view === 'suggestions' ? '建议号、摘要或科目' : '任务、来源或文件'} className="flex-1"><input aria-label="搜索AI记录" className={field} value={query} onChange={event => { setQuery(event.target.value); setPage(1) }} /></Field><Field label="处理状态" className="w-36"><select className={field} value={status} onChange={event => { setStatus(event.target.value); setPage(1) }}><option value="all">全部状态</option>{[...new Set(scoped.map(job => job.status))].map(value => <option key={value as string} value={value as string}>{automationJobStatusLabel(value)}</option>)}</select></Field><Field label="失败分类" className="w-36"><select aria-label="失败分类" className={field} value={failureCategory} onChange={event => { setFailureCategory(event.target.value); setPage(1) }}><option value="all">全部分类</option>{automationJobFailureCategories.map(value => <option key={value} value={value}>{automationJobFailureCategoryLabel(value)}</option>)}</select></Field><span className={'pb-2 text-xs ' + muted}>{collection.ready ? filtered.length + ' 条' : '—'}</span></div>
     {view === 'queue' && <AgentApprovalPanel key={key} companyId={companyId} companyName={company?.name} period={period} />}
     {notice && <p role="status" className="mb-3 break-words text-xs">{notice}</p>}{collection.error && <p role="alert" className="py-4 text-sm text-red-700 dark:text-red-300">{collection.error}</p>}
-    {!current ? <p className="py-8 text-sm">请选择账套和账期。</p> : collection.loading ? <p role="status" className="py-8 text-sm">读取AI来源记录…</p> : collection.ready && <><AiRegister view={view} jobs={paged.rows} actions={actions} accountName={accountName} /><OperationalPagination page={paged} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} /></>}
+    {view === 'suggestions' && batch.selected.length > 0 && <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+      <button type="button" className={button} disabled={!editable} onClick={() => void generateBatchDrafts()}><FilePlus2 aria-hidden="true" className="h-4 w-4" />批量生成凭证草稿（{batch.selected.length}）</button>
+      <button type="button" className={button} disabled={busy} onClick={batch.clear}>清除选择</button>
+    </div>}
+    {!current ? <p className="py-8 text-sm">请选择账套和账期。</p> : collection.loading ? <p role="status" className="py-8 text-sm">读取AI来源记录…</p> : collection.ready && <><AiRegister view={view} jobs={paged.rows} actions={actions} accountName={accountName} selection={view === 'suggestions' ? batch : undefined} /><OperationalPagination page={paged} onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1) }} /></>}
     {viewing && !popup && <DetailDrawer title={isSuggestion(viewing) ? '凭证建议复核单' : isRecognition(viewing) ? '识别结果复核单' : '任务来源记录'} subtitle={`${company?.name || '未选择账套'} · ${period || '未选择账期'}`} onClose={() => { if (!busy) setViewing(null) }} busy={busy || Boolean(originalPreview)} widthClass="max-w-3xl" footer={<>
       {isSuggestion(viewing) && viewing.status === 'confirmed' && !viewing.generatedVoucherId && <button className={primary} disabled={!editable} onClick={() => void applySuggestion(viewing)}>带入凭证草稿</button>}{isSuggestion(viewing) && viewing.status === 'waiting_confirmation' && <button className={primary} disabled={!editable} onClick={() => open({ kind: 'review', job: viewing, decision: 'confirmed' })}><Check className="h-4 w-4" />确认建议</button>}{isRecognition(viewing) && viewing.status === 'pending_review' && <><button className={button} disabled={!editable || !runs.ready || !runs.rows.length} onClick={() => open({ kind: 'review', job: viewing, decision: 'failed' })}><X className="h-4 w-4" />需重查</button><button className={primary} disabled={!editable || !runs.ready || !runs.rows.length} onClick={() => open({ kind: 'review', job: viewing, decision: 'completed' })}><Check className="h-4 w-4" />人工复核通过</button></>}
     </>}><div className="space-y-4 p-4">
@@ -188,10 +255,10 @@ export function AiRecordWorkspace({ view }: { view: View }) {
   </div>
 }
 
-function AiRegister({ view, jobs, actions, accountName }: { view: View; jobs: AutomationJob[]; actions: (job: AutomationJob) => ReactNode; accountName: (code: string | null) => string }) {
+function AiRegister({ view, jobs, actions, accountName, selection }: { view: View; jobs: AutomationJob[]; actions: (job: AutomationJob) => ReactNode; accountName: (code: string | null) => string; selection?: LedgerSelection<AutomationJob> }) {
   const headings = view === 'queue' ? ['任务类型 / 编号', '来源资料', '执行状态', '风险', '登记 / 更新', '操作'] : view === 'recognition' ? ['文件 / 任务', '原识别置信度', '当前复核状态', '原结果摘要', '操作'] : ['建议号 / 来源', '借贷科目', '建议金额', '人工确认 / 凭证', '操作']
   const values = (job: AutomationJob): ReactNode[] => view === 'queue' ? [<><strong>{automationJobTypeLabel(job.jobType)}</strong><p className={'mt-1 break-all ' + muted}>{job.id}</p></>, <>{job.sourceModule}<p className={'mt-1 ' + muted}>{job.sourceFile ? fileName(job.sourceFile) : job.sourceId || '未登记文件或标识'}</p></>, automationJobStatusLabel(job.status), automationJobRiskLabel(job.riskLevel), <>{job.createdBy || '登记人未知'}<p className={'mt-1 ' + muted}>{job.updatedAt || '时间未记录'}</p></>, actions(job)] : view === 'recognition' ? [<><strong>{fileName(job.sourceFile)}</strong><p className={'mt-1 break-all ' + muted}>{automationJobTypeLabel(job.jobType)} · {job.id}</p></>, automationJobConfidenceLabel(job), <>{automationJobStatusLabel(job.status)}<p className={'mt-1 ' + muted}>{job.reviewer || '未人工复核'} · {automationJobRiskLabel(job.riskLevel)}</p></>, job.resultSummary || '未返回识别摘要', actions(job)] : [<><strong>{job.suggestionNo || job.id}</strong><p className={'mt-1 ' + muted}>{job.sourceModule} · {job.resultSummary || '未登记摘要'}</p></>, <><p>借 · {job.debitSubject || '未登记'} · {accountName(job.debitSubject)}</p><p className="mt-1">贷 · {job.creditSubject || '未登记'} · {accountName(job.creditSubject)}</p></>, <span className={'font-mono ' + (job.suggestionAmount < 0 ? 'text-red-700 dark:text-red-300' : '')}>{money(job.suggestionAmount)}</span>, <>{automationJobStatusLabel(job.status)}<p className={'mt-1 ' + muted}>{job.generatedVoucherNumber || job.reviewer || '尚未确认'}</p></>, actions(job)]
-  return <><table aria-label={titles[view] + '台账'} className={'hidden w-full table-fixed border-y text-left text-xs xl:table ' + border}><colgroup>{(view === 'queue' ? ['20%', '26%', '12%', '8%', '22%', '12%'] : ['25%', '26%', '14%', '23%', '12%']).map((width, index) => <col key={index} style={{ width }} />)}</colgroup><thead className="bg-slate-50/90 text-slate-600 dark:bg-[#18202a] dark:text-slate-300"><tr>{headings.map(heading => <th key={heading} className={cell + ' font-medium'}>{heading}</th>)}</tr></thead><tbody>{jobs.map(job => <tr key={job.id} className="hover:bg-slate-50/70 dark:hover:bg-[#1d2633]">{values(job).map((value, index) => <td key={index} className={cell}>{value}</td>)}</tr>)}</tbody></table><div className={'border-y xl:hidden ' + border}>{jobs.map(job => <article key={job.id} className={'border-b py-3 text-xs last:border-0 ' + border}><div className="flex min-w-0 items-start justify-between gap-2"><h2 className="min-w-0 break-words text-sm font-semibold [overflow-wrap:anywhere]">{view === 'suggestions' ? job.suggestionNo || job.id : view === 'recognition' ? fileName(job.sourceFile) : automationJobTypeLabel(job.jobType)}</h2>{actions(job)}</div><dl className="mt-3 grid min-w-0 grid-cols-2 gap-3">{headings.slice(0,-1).map((heading,index)=><Info key={heading} label={heading} value={values(job)[index]} />)}</dl></article>)}</div>{!jobs.length && <p className={'py-8 text-sm ' + muted}>当前筛选没有记录。</p>}</>
+  return <><table aria-label={titles[view] + '台账'} className={'hidden w-full table-fixed border-y text-left text-xs xl:table ' + border}><colgroup>{selection && <col className="w-8" />}{(view === 'queue' ? ['20%', '26%', '12%', '8%', '22%', '12%'] : ['25%', '26%', '14%', '23%', '12%']).map((width, index) => <col key={index} style={{ width }} />)}</colgroup><thead className="bg-slate-50/90 text-slate-600 dark:bg-[#18202a] dark:text-slate-300"><tr>{selection && <th scope="col" className={cell}>{selection.header}</th>}{headings.map(heading => <th key={heading} className={cell + ' font-medium'}>{heading}</th>)}</tr></thead><tbody>{jobs.map(job => <tr key={job.id} className="hover:bg-slate-50/70 dark:hover:bg-[#1d2633]">{selection && <td className={cell}>{selection.cell(job)}</td>}{values(job).map((value, index) => <td key={index} className={cell}>{value}</td>)}</tr>)}</tbody></table><div className={'border-y xl:hidden ' + border}>{jobs.map(job => <article key={job.id} className={'border-b py-3 text-xs last:border-0 ' + border}><div className="flex min-w-0 items-start justify-between gap-2"><h2 className="min-w-0 break-words text-sm font-semibold [overflow-wrap:anywhere]">{selection && <span className="mr-2 inline-block">{selection.cell(job)}</span>}{view === 'suggestions' ? job.suggestionNo || job.id : view === 'recognition' ? fileName(job.sourceFile) : automationJobTypeLabel(job.jobType)}</h2>{actions(job)}</div><dl className="mt-3 grid min-w-0 grid-cols-2 gap-3">{headings.slice(0,-1).map((heading,index)=><Info key={heading} label={heading} value={values(job)[index]} />)}</dl></article>)}</div>{!jobs.length && <p className={'py-8 text-sm ' + muted}>当前筛选没有记录。</p>}</>
 }
 function JobDefinition({ job, accounts, compact = false }: { job: AutomationJob; accounts: any[]; compact?: boolean }) {
   return <div className="min-w-0"><dl className="grid min-w-0 gap-3 text-xs sm:grid-cols-2">{[['任务ID', job.id], ['原始类型', job.jobType], ['所属期', job.period || '未登记'], ['来源模块', job.sourceModule], ['来源标识', job.sourceId || '未登记'], ['原文件路径', job.sourceFile || '未登记'], ['原状态', job.status], ['原风险', job.riskLevel], ['原置信度', job.confidence === null ? '未提供' : String(job.confidence)], ['建议号', job.suggestionNo || '未登记'], ['复核人', job.reviewer || '未人工复核'], ['登记人', job.createdBy || '未记录'], ['登记时间', job.createdAt || '未记录'], ['失败分类', job.failureCategory ? automationJobFailureCategoryLabel(job.failureCategory) : '未分类'], ['更新时间', job.updatedAt || '未记录'], ['凭证ID', job.generatedVoucherId || '未关联'], ['凭证号', job.generatedVoucherNumber || '未关联']].filter(([label]) => !compact || ['来源模块', '来源标识', '原文件路径', '原风险', '原置信度', '复核人'].includes(String(label))).map(([label, value]) => <Info key={label} label={label} value={value} />)}</dl><p className="mt-4 whitespace-pre-wrap break-words text-sm">{job.resultSummary || '没有原始说明'}</p>{isSuggestion(job) && job.suggestionAmount !== null && <div className="mt-4"><div className="hidden md:block"><VoucherSheetTable debit={job.suggestionAmount ?? 0} credit={job.suggestionAmount ?? 0} actions={false}>{['debit', 'credit'].map((direction, index) => { const code = direction === 'debit' ? job.debitSubject : job.creditSubject; return <tr key={direction} className={'h-14 border-b align-top ' + border}><td className="p-2">{index + 1}</td><td className="break-words p-2">{job.resultSummary || ''}</td><td className="break-words p-2">{code || '未登记'} · {accounts.find(row => row.code === code)?.name || '当前科目不可用'}</td><td className="border-x border-slate-300 dark:border-[#344254]">{direction === 'debit' && job.suggestionAmount !== null && <VoucherReadOnlyAmount value={job.suggestionAmount} />}</td><td>{direction === 'credit' && job.suggestionAmount !== null && <VoucherReadOnlyAmount value={job.suggestionAmount} />}</td></tr> })}</VoucherSheetTable></div><dl className="space-y-3 text-xs md:hidden"><Info label="借方科目" value={job.debitSubject || '未登记'} /><Info label="贷方科目" value={job.creditSubject || '未登记'} /><Info label="建议金额" value={money(job.suggestionAmount)} /></dl></div>}</div>

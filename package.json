@@ -36,6 +36,7 @@
     "verify:management-reports": "node scripts/verify-management-reports.mjs",
     "verify:source-documents": "node scripts/verify-source-documents.mjs",
     "verify:batch-import": "node scripts/verify-p5a-batch-import.mjs",
+    "verify:rule-batch": "node scripts/verify-p5b-rule-voucher-batch.mjs",
     "verify:reconciliation": "node scripts/verify-reconciliation.mjs",
     "verify:bank-accounts": "node scripts/verify-bank-accounts.mjs",
     "verify:personnel": "node scripts/verify-personnel.mjs",

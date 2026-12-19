@@ -26,6 +26,7 @@ const typeLabels = {
   document_recognition: "单据识别",
   payroll_recognition: "薪酬资料识别",
   voucher_suggestion: "凭证建议",
+  rule_matching: "本地规则匹配",
 };
 
 const riskLabels = {

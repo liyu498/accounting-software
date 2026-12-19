@@ -1,5 +1,7 @@
 import { invoke } from "../tauri";
 import { automationJobSnapshot, aiProviderSnapshot } from "../aiOperationsWorkflow.js";
+import { ruleSuggestionFingerprint, ruleSuggestionKind } from '../ruleBatchEvidence.js';
+import { approvalsApi } from './approvals';
 import type { ApiResponse } from './shared';
 
 export interface AutomationJob {
@@ -776,8 +778,27 @@ export const automationApi = {
     riskLevel?: string;
     expectedJob?: AutomationJob;
     expectedRun?: Record<string, unknown>;
+    isCurrent?: () => boolean;
   }): Promise<ApiResponse<AutomationJob>> => {
     try {
+      const job = input.expectedJob;
+      const kind = ruleSuggestionKind(job?.suggestionNo);
+      if (kind && input.status === 'confirmed') {
+        const checkScope = () => { if (input.isCurrent && !input.isCurrent()) throw Error('操作范围已变化'); };
+        if (job.id !== input.id || job.companyId !== input.companyId || !job.period || job.jobType !== 'voucher_suggestion') throw Error('建议来源不一致');
+        if (input.resultSummary !== undefined && input.resultSummary !== job.resultSummary) throw Error('确认时不能改写待审批建议摘要');
+        checkScope();
+        const automatic = kind === 'AUTO' ? await approvalsApi.getL1AutoAllowPolicies(input.companyId) : null;
+        if (!automatic?.success || !automatic.data?.some(policy => policy.actionCode === 'suggest_voucher_draft' && policy.enabled)) {
+          checkScope();
+          const fingerprint = await ruleSuggestionFingerprint(job);
+          const approvals = await approvalsApi.getRecords({ companyId: input.companyId, period: job.period, actionCode: 'suggest_voucher_draft', status: 'approved' });
+          if (!approvals.success || !approvals.data?.some(record => record.targetIds.includes(job.id) && record.snapshotFingerprint === fingerprint)) {
+            throw Error(approvals.error || '此规则建议须先在 AI 任务队列的待审批面板批准，再确认建议');
+          }
+        }
+      }
+      if (input.isCurrent && !input.isCurrent()) throw Error('操作范围已变化');
       const result = (await invoke("update_automation_job_status", {
         input: {
           id: input.id,

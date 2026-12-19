@@ -9,6 +9,7 @@ import { RowActionMenu } from '../../components/ui/RowActionMenu'
 import { DocumentDialog } from '../../components/operations/DocumentDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { BatchImportButton, StructuredBatchImportDialog } from '../../components/operations/StructuredBatchImportDialog'
+import { useLedgerRuleBatch } from '../../components/operations/LedgerRuleBatch'
 import { useScopedCollection } from '../../lib/useScopedCollection'
 import { validateInvoiceCollection, validateInvoiceLines } from '../../lib/financialSourceValidation.js'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
@@ -150,6 +151,11 @@ export function OutputInvoiceWorkspace() {
     })
   }, [activeTab, invoices, keyword])
   const pagination = useMemo(() => paginateOperationalRows(visibleInvoices, page, pageSize), [page, pageSize, visibleInvoices])
+  const ruleBatch = useLedgerRuleBatch({
+    mode: 'output_invoice', scope: { companyId: selectedCompanyId || '', periodId: currentPeriod?.id || '', period: periodLabel, endDate: currentPeriod?.end_date || '' },
+    rows: pagination.rows, enabled: Boolean(selectedCompanyId && writable && !saving),
+    selectionKey: JSON.stringify([queryScope, activeTab, page, pageSize, keyword]), onNotice: setNotice, refresh,
+  })
 
   const metrics = useMemo(() => ({
     amount: invoices.reduce((total, invoice) => total + invoice.amount, 0),
@@ -291,6 +297,7 @@ export function OutputInvoiceWorkspace() {
             <button type="button" onClick={() => navigate('/ai/suggestions')} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"><Bot className="h-3.5 w-3.5" />AI 建议</button>
             <button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
             <BatchImportButton disabled={!selectedCompanyId || !writable} onClick={() => setBatchScope(captureScope())} />
+            {ruleBatch.controls}
             <button type="button" onClick={openCreate} disabled={!writable} className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"><FilePlus2 className="h-3.5 w-3.5" />登记销项票</button>
           </div>
         </header>
@@ -315,13 +322,14 @@ export function OutputInvoiceWorkspace() {
         {!companyId && <Placeholder message="请选择账套后查看或登记销项发票。" />}
         {companyId && loading && <Placeholder message="正在读取销项发票..." />}
         {ready && <>
-          <InvoiceLedgerTable rows={pagination.rows} type="output" status={invoice => <StatusBadge status={invoice.status} />} actions={actions} onView={setViewInvoice} />
+          <InvoiceLedgerTable rows={pagination.rows} type="output" selection={ruleBatch.selection} status={invoice => <StatusBadge status={invoice.status} />} actions={actions} onView={setViewInvoice} />
           {visibleInvoices.length === 0 && <Placeholder message="当前范围没有销项发票。" />}
           <OperationalPagination page={pagination} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
         </>}
       </section>
 
       {viewInvoice && viewInvoice.companyId === companyId && viewInvoice.periodId === currentPeriod?.id && <InvoiceDocument invoice={viewInvoice} onClose={() => setViewInvoice(null)} />}
+      {ruleBatch.dialog}
       {batchScope && selectedCompanyId && currentPeriod && isCurrent(batchScope) && <StructuredBatchImportDialog
         mode="output_invoice" companyId={selectedCompanyId} periodId={currentPeriod.id} periodLabel={periodLabel}
         isCurrent={() => writable && isCurrent(batchScope)} onClose={closeBatch}

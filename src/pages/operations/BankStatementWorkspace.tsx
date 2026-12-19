@@ -29,6 +29,7 @@ import { BankLedgerTable, BankTransactionDocument } from "../../components/opera
 import { DocumentDialog } from "../../components/operations/DocumentDialog";
 import { WorkspaceRulesButton } from "../../components/operations/WorkspaceRulesButton";
 import { BatchImportButton, StructuredBatchImportDialog } from "../../components/operations/StructuredBatchImportDialog";
+import { useLedgerRuleBatch } from "../../components/operations/LedgerRuleBatch";
 import { RowActionMenu } from "../../components/ui/RowActionMenu";
 import { useScopedCollection } from "../../lib/useScopedCollection";
 import { validateBankCollection, validateScopedIds } from "../../lib/financialSourceValidation.js";
@@ -309,6 +310,11 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
     () => paginateOperationalRows(filteredRecords, page, pageSize),
     [filteredRecords, page, pageSize],
   );
+  const ruleBatch = useLedgerRuleBatch({
+    mode: 'bank_transaction', scope: { companyId: selectedCompanyId || '', periodId: currentPeriod?.id || '', period, endDate: currentPeriod?.end_date || '' },
+    rows: pagination.rows, enabled: Boolean(selectedCompanyId && writable && !saving),
+    selectionKey: JSON.stringify([queryScope, view, scope, page, pageSize, accountFilter, keyword]), onNotice: setNotice, refresh,
+  });
 
   const metrics = useMemo(
     () => ({
@@ -526,6 +532,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
               title={accountSources.ready && !availableAccounts.length ? '请先在设置 > 企业账户启用并映射银行账户' : undefined}
               onClick={() => setBatchScope(captureScope())}
             />
+            {ruleBatch.controls}
             <button
               type="button"
               onClick={openCreate}
@@ -655,7 +662,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
             <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]"><select aria-label="银行账户筛选" value={accountFilter} onChange={event => { setAccountFilter(event.target.value); setPage(1); }} className="h-8 max-w-full border border-slate-300 bg-transparent px-2 dark:border-[#2e3a4a]"><option value="">全部账户</option>{[...new Map(records.map(row => [row.companyAccountId || 'legacy:' + row.accountName, row])).entries()].map(([id, row]) => { const account = accountSources.rows[0]?.accounts.find(account => account.id === id); return <option key={id} value={id}>{row.accountName} · {account ? '尾号 ' + account.account_number.slice(-4) : row.companyAccountId || '未关联'}</option>; })}</select><span className="ml-auto">单位：元</span></div>
             {accountSources.error && <p role="alert" className="px-3 py-2 text-xs">账户或科目读取失败，暂不可维护流水：{accountSources.error}<button type="button" onClick={() => void accountSources.refresh()} className="ml-2 underline">重试账户</button></p>}
             {accountSources.ready && !availableAccounts.length && <p className="px-3 py-2 text-xs">尚无已关联独立明细科目的启用银行账户。<Link to="/settings/accounts" className="ml-2 underline">前往设置 &gt; 企业账户</Link></p>}
-            <BankLedgerTable rows={pagination.rows} actions={actions} onView={setViewRecord} />
+            <BankLedgerTable rows={pagination.rows} selection={ruleBatch.selection} actions={actions} onView={setViewRecord} />
             {filteredRecords.length === 0 && (
               <Placeholder message="当前筛选没有银行流水。" />
             )}
@@ -671,6 +678,7 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
         )}
       </section>
       {viewRecord && viewRecord.companyId === companyId && viewRecord.period === period && <BankTransactionDocument row={viewRecord} onClose={() => setViewRecord(null)} />}
+      {ruleBatch.dialog}
       {batchScope && selectedCompanyId && currentPeriod && isCurrent(batchScope) && <StructuredBatchImportDialog
         mode="bank_transaction" companyId={selectedCompanyId} periodId={currentPeriod.id} periodLabel={period}
         accounts={availableAccounts} existingSerials={existingSerials}
