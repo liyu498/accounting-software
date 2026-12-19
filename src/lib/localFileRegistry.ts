@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { assertLocalFileWithinLimit, MAX_LOCAL_ATTACHMENT_FILE_BYTES, MAX_STRUCTURED_IMPORT_FILE_BYTES } from './fileLimits'
 import { cloneVoucherAttachmentAssociations, filterVoucherAttachments } from './voucherAttachmentWorkflow.js'
+import { prepareImportTable, readStructuredImportFile } from './structuredBatchImportWorkflow.js'
 import { currentActorName } from '../stores/authStore'
 import { invoke, isTauri } from './tauri'
 
@@ -208,31 +209,16 @@ function compactImportCell(value: unknown) {
   return String(value ?? '').trim()
 }
 
-function parseCsvRows(text: string) {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.split(',').map((cell) => cell.trim()))
-    .filter((row) => row.some(Boolean))
-}
-
 export async function parseLocalImportFile(file: File) {
   assertLocalFileWithinLimit(file, MAX_STRUCTURED_IMPORT_FILE_BYTES, '导入文件')
   const name = file.name.toLowerCase()
   try {
-    const rows = name.endsWith('.xlsx')
-      ? (await (await import('read-excel-file/browser')).readSheet(file)).map((row) => row.map(compactImportCell))
-      : name.endsWith('.csv')
-        ? parseCsvRows(await file.text())
-        : []
-    if (rows.length === 0) return { headers: [], rows: [], validationNote: '该格式仅登记文件元数据，需在目标模块完成字段映射。' }
-    const headerIndex = rows.findIndex((row) => row.filter(Boolean).length >= 3)
-    const safeHeaderIndex = headerIndex >= 0 ? headerIndex : 0
-    const header = rows[safeHeaderIndex] || []
-    const dataRows = rows.slice(safeHeaderIndex + 1).filter((row) => {
-      const firstCell = row.find(Boolean) || ''
-      return row.filter(Boolean).length >= 2 && !/^(制表说明|边界说明|本页小计|合计)/.test(firstCell)
-    })
-    return { headers: header.map((cell) => cell.slice(0, 80)), rows: dataRows.map((row) => row.map((cell) => cell.slice(0, 200))), validationNote: `已识别表头并读取 ${dataRows.length} 条候选数据行，尚未写入账套。` }
+    if (!/\.(xlsx|csv)$/.test(name)) return { headers: [], rows: [], validationNote: '该格式仅登记文件元数据，需在目标模块完成字段映射。' }
+    const decoded = await readStructuredImportFile(file)
+    if (!decoded.rows.length) return { headers: [], rows: [], validationNote: '文件未包含可预览的表格行。' }
+    const table = prepareImportTable(decoded.rows)
+    const rows = table.data.map(row => row.values.map(value => compactImportCell(value).slice(0, 200)))
+    return { headers: table.headers.map((cell: string) => cell.slice(0, 80)), rows, validationNote: `已识别表头并读取 ${rows.length} 条候选数据行，尚未写入账套。` }
   } catch {
     return { headers: [], rows: [], validationNote: '无法读取表格结构，需在目标模块完成格式校验。' }
   }
@@ -257,7 +243,7 @@ function fallbackFingerprint(file: File) {
   return `meta-${(hash >>> 0).toString(16).padStart(8, '0')}`
 }
 
-async function fileChecksum(file: File) {
+export async function fileChecksum(file: File) {
   if (!globalThis.crypto?.subtle) return fallbackFingerprint(file)
   const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer())
   return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('')
@@ -279,10 +265,20 @@ export function listLocalVoucherAttachments(scope: LocalFileScope, voucherId: st
   return filterVoucherAttachments(listLocalAttachmentRecords(scope), voucherId) as LocalAttachmentRecord[]
 }
 
-export async function recordLocalImportJob(input: Omit<LocalImportJob, 'id' | 'fileName' | 'fileSize' | 'fileFormat' | 'checksum' | 'status' | 'rowCount' | 'columnPreview' | 'previewRows' | 'validationNote' | 'operator' | 'createdAt'> & { file: File }) {
+export async function recordLocalImportJob(input: Omit<LocalImportJob, 'id' | 'fileName' | 'fileSize' | 'fileFormat' | 'checksum' | 'status' | 'rowCount' | 'columnPreview' | 'previewRows' | 'validationNote' | 'operator' | 'createdAt'> & {
+  file: File
+  prepared?: { checksum: string; headers: string[]; rows: { values: unknown[] }[] }
+  isCurrent?: () => boolean
+}) {
   assertLocalFileWithinLimit(input.file, MAX_STRUCTURED_IMPORT_FILE_BYTES, '导入文件')
-  const inspection = await inspectImportFile(input.file)
-  const checksum = await fileChecksum(input.file)
+  const inspection = input.prepared ? {
+    rowCount: input.prepared.rows.length,
+    columnPreview: input.prepared.headers.slice(0, 12).map(cell => cell.slice(0, 40)),
+    previewRows: input.prepared.rows.slice(0, 5).map(row => row.values.slice(0, 12).map(cell => compactImportCell(cell).slice(0, 80))),
+    validationNote: '已完成字段映射和逐行预检，等待批次写入结果。',
+  } : await inspectImportFile(input.file)
+  const checksum = input.prepared?.checksum ?? await fileChecksum(input.file)
+  if (input.isCurrent && !input.isCurrent()) throw new DOMException('当前操作范围已变化', 'AbortError')
   if (isTauri) {
     const record = await invoke<RawLocalFileRecord>('create_local_file_record', {
       input: {
@@ -396,8 +392,10 @@ export async function updateLocalImportJobValidation(id: string, companyId: stri
   })
 }
 
-export async function updateLocalImportJobCommit(id: string, companyId: string, successCount: number, failedCount: number, failureRows: LocalImportFailure[] = []) {
-  const validationNote = `已人工确认并写入本地账套：成功 ${successCount} 行，失败 ${failedCount} 行；未调用税局、银行或发票外部系统。`
+export async function updateLocalImportJobCommit(id: string, companyId: string, successCount: number, failedCount: number, failureRows: LocalImportFailure[] = [], duplicateCount?: number) {
+  const duplicateNote = duplicateCount === undefined ? '' : `，重复跳过 ${duplicateCount} 行`
+  const storedFailures = duplicateCount === undefined ? failureRows.slice(0, 20) : failureRows
+  const validationNote = `已人工确认并写入本地账套：成功 ${successCount} 行，失败 ${failedCount} 行${duplicateNote}；未调用税局、银行或发票外部系统。`
   if (isTauri) {
     const record = await invoke<RawLocalFileRecord>('update_local_file_record', {
       input: {
@@ -407,7 +405,7 @@ export async function updateLocalImportJobCommit(id: string, companyId: string, 
         validation_note: validationNote,
         written_row_count: successCount,
         failed_row_count: failedCount,
-        failure_rows: JSON.stringify(failureRows.slice(0, 20)),
+        failure_rows: JSON.stringify(storedFailures),
       },
     })
     emitRegistryChange()
@@ -417,7 +415,7 @@ export async function updateLocalImportJobCommit(id: string, companyId: string, 
     status: '已写入',
     writtenRowCount: successCount,
     failedRowCount: failedCount,
-    failureRows: failureRows.slice(0, 20),
+    failureRows: storedFailures,
     validationNote,
   })
 }

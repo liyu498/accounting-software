@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { OperationalExportActions } from "../../components/operations/OperationalExportActions";
 import { OperationalPagination } from "../../components/operations/OperationalPagination";
+import { ImportFailuresDialog } from "../../components/operations/ImportFailuresDialog";
 import { cn } from "../../lib/utils";
 import {
   loadBrowserPreviewOpenPeriod,
@@ -121,33 +122,6 @@ function StatusPill({
   );
 }
 
-function Metric({
-  label,
-  value,
-  tone = "blue",
-}: {
-  label: string;
-  value: string;
-  tone?: "blue" | "green" | "amber" | "slate";
-}) {
-  const color =
-    tone === "green"
-      ? "text-emerald-700 dark:text-emerald-300"
-      : tone === "amber"
-        ? "text-amber-700 dark:text-amber-300"
-        : tone === "slate"
-          ? "text-slate-700 dark:text-slate-200"
-          : "text-[#145369] dark:text-[#67c6df]";
-  return (
-    <div className="border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-[#141b23]">
-      <div className="text-xs text-slate-500 dark:text-slate-400">{label}</div>
-      <div className={cn("mt-1 text-lg font-semibold tabular-nums", color)}>
-        {value}
-      </div>
-    </div>
-  );
-}
-
 function WorkspaceHeader({
   icon,
   title,
@@ -218,13 +192,18 @@ function ImportRowActions({
   job,
   onValidate,
   onRemove,
+  onFailures,
 }: {
   job: LocalImportJob;
   onValidate: (job: LocalImportJob) => void;
   onRemove: (job: LocalImportJob) => void;
+  onFailures: (job: LocalImportJob) => void;
 }) {
   return (
     <div className="flex flex-wrap justify-end gap-2">
+      {job.failureRows?.length > 0 && <button type="button" onClick={() => onFailures(job)} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 px-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:text-slate-200 dark:hover:bg-[#18202a]">
+        <FileSearch aria-hidden="true" className="h-3.5 w-3.5" />失败详情
+      </button>}
       <button
         type="button"
         disabled={job.status !== "待确认"}
@@ -256,6 +235,8 @@ export function ImportHistoryWorkspace() {
   const [notice, setNotice] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [failureJobId, setFailureJobId] = useState<string | null>(null);
+  const failureJob = jobs.find(job => job.id === failureJobId && job.companyId === scope.companyId && job.period === scope.period);
 
   const filteredJobs = useMemo(() => {
     const normalized = keyword.trim().toLowerCase();
@@ -455,24 +436,12 @@ export function ImportHistoryWorkspace() {
           accept=".xlsx,.csv,.pdf,.ofd"
         />
         {notice && <Notice>{notice}</Notice>}
-        <div className="grid grid-cols-2 gap-2 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-4">
-          <Metric label="导入批次" value={`${jobs.length} 个`} />
-          <Metric
-            label="待人工校验"
-            value={`${metrics.pending} 个`}
-            tone="amber"
-          />
-          <Metric
-            label="已校验"
-            value={`${metrics.verified} 个`}
-            tone="green"
-          />
-          <Metric
-            label="已写入行数"
-            value={`${metrics.written} 行`}
-            tone="slate"
-          />
-        </div>
+        <dl className="flex flex-wrap gap-x-5 gap-y-1 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]">
+          <div className="flex gap-1"><dt>导入批次</dt><dd className="font-semibold tabular-nums">{jobs.length} 个</dd></div>
+          <div className="flex gap-1"><dt>待人工校验</dt><dd className="font-semibold tabular-nums">{metrics.pending} 个</dd></div>
+          <div className="flex gap-1"><dt>已校验</dt><dd className="font-semibold tabular-nums">{metrics.verified} 个</dd></div>
+          <div className="flex gap-1"><dt>已写入行数</dt><dd className="font-semibold tabular-nums">{metrics.written} 行</dd></div>
+        </dl>
         <div className="grid gap-2 border-b border-slate-200 p-3 dark:border-slate-800 lg:grid-cols-[minmax(0,1fr)_160px_150px]">
           <input
             value={keyword}
@@ -568,6 +537,7 @@ export function ImportHistoryWorkspace() {
                         job={job}
                         onValidate={validateJob}
                         onRemove={removeJob}
+                        onFailures={job => setFailureJobId(job.id)}
                       />
                     </td>
                   </tr>
@@ -610,6 +580,7 @@ export function ImportHistoryWorkspace() {
                     job={job}
                     onValidate={validateJob}
                     onRemove={removeJob}
+                    onFailures={job => setFailureJobId(job.id)}
                   />
                 </div>
               </article>
@@ -625,6 +596,7 @@ export function ImportHistoryWorkspace() {
           }}
         />
       </section>
+      {failureJob && <ImportFailuresDialog key={failureJob.id} job={failureJob} onClose={() => setFailureJobId(null)} />}
     </main>
   );
 }

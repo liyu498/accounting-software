@@ -62,6 +62,7 @@ const isTauriEnv =
   ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
 
 export const isTauri = isTauriEnv;
+export const BANK_SERIAL_CONFLICT_MESSAGE = '流水号在本账套历史期间已存在';
 
 const EMPTY_RESULTS: Record<string, unknown> = {
   get_companies: [],
@@ -553,6 +554,7 @@ type BrowserBankTransaction = {
   company_id: string;
   period: string;
   account_name: string;
+  company_account_id?: string | null;
   serial_no: string;
   transaction_date: string;
   counterparty: string | null;
@@ -2067,13 +2069,13 @@ async function browserInvoke<T>(
       ) as T;
   }
   if (cmd === "create_bank_transaction" || cmd === "update_bank_transaction") {
-    const existing = data.bankTransactions.find(
-      (record) => record.id === asPreviewText(input.id),
-    );
+    const existing = cmd === "update_bank_transaction" ? data.bankTransactions.find(
+      (record) => record.id === asPreviewText(input.id) && record.company_id === asPreviewText(input.company_id),
+    ) : undefined;
     if (cmd === "update_bank_transaction" && !existing) {
       throw new Error("未找到可编辑的银行流水");
     }
-    if (existing?.voucher_id) {
+    if (existing?.voucher_id || existing?.status === "已生成凭证") {
       throw new Error("已生成凭证的流水不可修改");
     }
     const companyId = asPreviewText(
@@ -2088,16 +2090,24 @@ async function browserInvoke<T>(
       input.expense_amount,
       existing?.expense_amount || 0,
     );
+    const serialNo = asPreviewText(input.serial_no, existing?.serial_no || "").trim();
+    const balance = input.balance == null ? null : asPreviewNumber(input.balance, NaN);
     if (
       !asPreviewText(input.account_name, existing?.account_name || "") ||
-      !asPreviewText(input.serial_no, existing?.serial_no || "") ||
+      !serialNo ||
       !asPreviewText(
         input.transaction_date,
         existing?.transaction_date || "",
       ) ||
-      incomeAmount > 0 === expenseAmount > 0
+      incomeAmount < 0 || expenseAmount < 0 ||
+      (incomeAmount > 0) === (expenseAmount > 0)
     ) {
       throw new Error("流水信息不完整，且收入和支出必须二选一并大于零");
+    }
+    if (balance !== null && (!Number.isFinite(balance) || balance < 0)) throw new Error("账户余额不能为负数或无效");
+    if (data.bankTransactions.some(record => record.company_id === companyId &&
+      record.serial_no.trim() === serialNo && record.id !== existing?.id)) {
+      throw new Error(BANK_SERIAL_CONFLICT_MESSAGE);
     }
     const record: BrowserBankTransaction = {
       id: existing?.id || browserAgencyId("bank-transaction"),
@@ -2107,7 +2117,8 @@ async function browserInvoke<T>(
         input.account_name,
         existing?.account_name || "",
       ),
-      serial_no: asPreviewText(input.serial_no, existing?.serial_no || ""),
+      company_account_id: asPreviewText(input.company_account_id, existing?.company_account_id || "") || null,
+      serial_no: serialNo,
       transaction_date: asPreviewText(
         input.transaction_date,
         existing?.transaction_date || "",
@@ -2117,10 +2128,7 @@ async function browserInvoke<T>(
       summary: asPreviewText(input.summary, existing?.summary || "") || null,
       income_amount: incomeAmount,
       expense_amount: expenseAmount,
-      balance:
-        input.balance === undefined
-          ? existing?.balance || null
-          : asPreviewNumber(input.balance),
+      balance,
       receipt_status: asPreviewText(
         input.receipt_status,
         existing?.receipt_status || "待上传",
@@ -4405,6 +4413,10 @@ export const invoke: InvokeFn = isTauriEnv
           : await realInvoke<T>(cmd);
         return result;
       } catch (error) {
+        if ((cmd === 'create_bank_transaction' || cmd === 'update_bank_transaction') &&
+          /UNIQUE constraint failed:\s*bank_transactions\.company_id,\s*bank_transactions\.serial_no/i.test(String(error))) {
+          throw new Error(BANK_SERIAL_CONFLICT_MESSAGE);
+        }
         console.error(`[tauri.ts] Invoke '${cmd}' failed:`, error);
         throw error;
       }

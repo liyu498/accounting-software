@@ -35,6 +35,7 @@
     "verify:counterparty-books": "node scripts/verify-counterparty-books.mjs",
     "verify:management-reports": "node scripts/verify-management-reports.mjs",
     "verify:source-documents": "node scripts/verify-source-documents.mjs",
+    "verify:batch-import": "node scripts/verify-p5a-batch-import.mjs",
     "verify:reconciliation": "node scripts/verify-reconciliation.mjs",
     "verify:bank-accounts": "node scripts/verify-bank-accounts.mjs",
     "verify:personnel": "node scripts/verify-personnel.mjs",

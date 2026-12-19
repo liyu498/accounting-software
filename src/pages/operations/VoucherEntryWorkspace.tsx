@@ -730,7 +730,9 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
           setSourceBusinessRecord(null);
           setDraft({
             ...emptyDraft(),
-            voucherDate: prefill.voucherDate,
+            voucherDate: invoice.invoiceType === 'input' && invoice.periodId === currentPeriodId && period
+              && !prefill.voucherDate.startsWith(periodLabel)
+              ? period.end_date : prefill.voucherDate,
             voucherNumber,
             summary: prefill.summary,
             referenceNumber: prefill.referenceNumber,

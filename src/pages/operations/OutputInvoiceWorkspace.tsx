@@ -8,6 +8,7 @@ import { InvoiceLedgerTable } from '../../components/operations/InvoiceLedgerTab
 import { RowActionMenu } from '../../components/ui/RowActionMenu'
 import { DocumentDialog } from '../../components/operations/DocumentDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
+import { BatchImportButton, StructuredBatchImportDialog } from '../../components/operations/StructuredBatchImportDialog'
 import { useScopedCollection } from '../../lib/useScopedCollection'
 import { validateInvoiceCollection, validateInvoiceLines } from '../../lib/financialSourceValidation.js'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
@@ -127,6 +128,8 @@ export function OutputInvoiceWorkspace() {
     return validateInvoiceCollection(result.data || [], { companyId, periodId: currentPeriod.id, type: 'output' })
   }, Boolean(companyId && currentPeriod))
   const writable = ready && currentPeriod?.status === 'open'
+  const [batchScope, setBatchScope] = useState<ReturnType<typeof captureScope> | null>(null)
+  const closeBatch = useCallback(() => setBatchScope(null), [])
   useEffect(() => {
     editRequest.current += 1; setShowEditor(false); setEditingInvoice(null); setViewInvoice(null)
     setPage(1); setNotice(null); setSaving(false)
@@ -287,6 +290,7 @@ export function OutputInvoiceWorkspace() {
             <OperationalExportActions sourceResource="invoices" title="销项发票清单" companyName={selectedCompany?.name} periodLabel={periodLabel} disabled={!ready} exportHeaders={['开票日期', '发票号码', '购方名称', '不含税收入', '销项税额', '复核状态', '关联凭证']} exportRows={visibleInvoices.map((invoice) => [invoice.invoiceDate, invoice.invoiceNo, invoice.buyerName || '待补购方', invoice.amount, invoice.taxAmount, statusLabel(invoice.status), invoice.voucherId || '未关联'])} onNotice={setNotice} />
             <button type="button" onClick={() => navigate('/ai/suggestions')} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-[#145369] hover:text-[#145369] dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:border-[#67c6df] dark:hover:text-[#67c6df]"><Bot className="h-3.5 w-3.5" />AI 建议</button>
             <button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
+            <BatchImportButton disabled={!selectedCompanyId || !writable} onClick={() => setBatchScope(captureScope())} />
             <button type="button" onClick={openCreate} disabled={!writable} className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"><FilePlus2 className="h-3.5 w-3.5" />登记销项票</button>
           </div>
         </header>
@@ -318,6 +322,11 @@ export function OutputInvoiceWorkspace() {
       </section>
 
       {viewInvoice && viewInvoice.companyId === companyId && viewInvoice.periodId === currentPeriod?.id && <InvoiceDocument invoice={viewInvoice} onClose={() => setViewInvoice(null)} />}
+      {batchScope && selectedCompanyId && currentPeriod && isCurrent(batchScope) && <StructuredBatchImportDialog
+        mode="output_invoice" companyId={selectedCompanyId} periodId={currentPeriod.id} periodLabel={periodLabel}
+        isCurrent={() => writable && isCurrent(batchScope)} onClose={closeBatch}
+        onComplete={message => { closeBatch(); setNotice(message); void refresh() }}
+      />}
       {showEditor && editorScope === queryScope && <OutputInvoiceEditor draft={draft} lineDrafts={lineDrafts} editing={Boolean(editingInvoice)} saving={saving} notice={notice} onChange={setDraft} onLinesChange={setLineDrafts} onClose={() => setShowEditor(false)} onSubmit={saveInvoice} />}
     </main>
   )

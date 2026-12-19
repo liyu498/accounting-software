@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { DocumentDialog } from '../../components/operations/DocumentDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
+import { BatchImportButton, StructuredBatchImportDialog } from '../../components/operations/StructuredBatchImportDialog'
 import { InvoiceDocument } from '../../components/operations/InvoiceDocument'
 import { InvoiceLedgerTable } from '../../components/operations/InvoiceLedgerTable'
 import { RowActionMenu } from '../../components/ui/RowActionMenu'
@@ -148,6 +149,8 @@ export function InputInvoiceWorkspace() {
     return validateScopedIds(result.data || [], companyId)
   }, Boolean(companyId && currentPeriod))
   const writable = ready && currentPeriod?.status === 'open'
+  const [batchScope, setBatchScope] = useState<ReturnType<typeof captureScope> | null>(null)
+  const closeBatch = useCallback(() => setBatchScope(null), [])
   useEffect(() => {
     editRequest.current += 1; taxRequest.current += 1
     setShowEditor(false); setEditingInvoice(null); setViewInvoice(null); setTaxHistoryInvoice(null)
@@ -420,6 +423,7 @@ export function InputInvoiceWorkspace() {
             <button type="button" onClick={() => void syncInvoicePool()} disabled={!writable || syncingInvoicePool} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:opacity-60 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><CloudDownload className="h-3.5 w-3.5" />{syncingInvoicePool ? '同步中...' : invoicePoolCursor ? '继续同步票池' : '同步票池'}</button>
             <button type="button" onClick={() => setShowStagedInvoices((value) => !value)} className="inline-flex h-8 items-center gap-1 rounded-md border border-amber-300 bg-amber-50/70 px-2.5 text-xs font-medium text-amber-800 hover:bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"><ClipboardCheck className="h-3.5 w-3.5" />票池待复核 {stagedInvoices.length}</button>
             <button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"><RefreshCw className="h-3.5 w-3.5" />刷新</button>
+            <BatchImportButton disabled={!selectedCompanyId || !writable} onClick={() => setBatchScope(captureScope())} />
             <button type="button" onClick={openCreate} disabled={!writable} className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50 dark:bg-[#1e738e] dark:hover:bg-[#2487a6]"><FilePlus2 className="h-3.5 w-3.5" />登记进项票</button>
           </div>
         </header>
@@ -470,6 +474,11 @@ export function InputInvoiceWorkspace() {
       </section>
 
       {viewInvoice && viewInvoice.companyId === companyId && viewInvoice.periodId === currentPeriod?.id && <InvoiceDocument invoice={viewInvoice} onClose={() => setViewInvoice(null)} />}
+      {batchScope && selectedCompanyId && currentPeriod && isCurrent(batchScope) && <StructuredBatchImportDialog
+        mode="input_invoice" companyId={selectedCompanyId} periodId={currentPeriod.id} periodLabel={periodLabel}
+        isCurrent={() => writable && isCurrent(batchScope)} onClose={closeBatch}
+        onComplete={message => { closeBatch(); setNotice(message); void refresh() }}
+      />}
       {showEditor && editorScope === queryScope && <InvoiceEditor draft={draft} lineDrafts={lineDrafts} editing={Boolean(editingInvoice)} saving={saving} notice={notice} onChange={setDraft} onLinesChange={setLineDrafts} onClose={() => setShowEditor(false)} onSubmit={saveInvoice} />}
       {taxHistoryInvoice && <TaxHistoryDialog invoice={taxHistoryInvoice} events={taxEvents} loading={taxEventsLoading} error={taxError} notice={notice} writable={writable} onRetry={() => void openTaxHistory(taxHistoryInvoice)} defaultPeriod={periodLabel} onClose={() => { taxRequest.current += 1; setTaxHistoryInvoice(null) }} onSave={saveTaxEvent} />}
     </main>
