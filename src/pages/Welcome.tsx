@@ -6,6 +6,7 @@ import {
   CheckSquare,
   ChevronDown,
   CloudDownload,
+  ClipboardList,
   Download,
   KeyRound,
   Notebook,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react'
 import { DesktopShell } from '../components/layout/DesktopShell'
 import { ChinaRegionSelect } from '../components/forms/ChinaRegionSelect'
+import { AgencyPipelineDispatchDialog, type AgencyDispatchTarget } from '../components/operations/AgencyPipelineDispatchDialog'
 import { DocumentDialog } from '../components/operations/DocumentDialog'
 import { OperationalPagination } from '../components/operations/OperationalPagination'
 import { Button } from '../components/ui/Button'
@@ -23,6 +25,8 @@ import { DetailDrawer } from '../components/ui/DetailDrawer'
 import { RowActionMenu, type RowActionItem } from '../components/ui/RowActionMenu'
 import { useWarningToast } from '../components/ui/Toast'
 import { agencyApi, automationApi, companyMemoApi, type AdapterAuthorization, type AgencyCompanyProgress } from '../lib/api'
+import { agencyPipelineFilters, buildAgencyRolePipeline, type classifyAgencyRolePipeline } from '../lib/agencyRolePipelineWorkflow.js'
+import { previewPeriodLabel } from '../lib/browserPreviewPeriod'
 import { assertCompanyProfileCurrent, companyProfileDraft, companyProfileInput, validateCompanyProfileContext } from '../lib/companyProfileWorkflow.js'
 import {
   buildEnableYearOptions,
@@ -42,7 +46,7 @@ import { paginateOperationalRows } from '../lib/operationalPagination'
 import { invoke, isTauri } from '../lib/tauri'
 import { cn } from '../lib/utils'
 import { exportRowsToXlsx } from '../lib/xlsxExport'
-import { currentActorName } from '../stores/authStore'
+import { currentActorName, useAuthStore } from '../stores/authStore'
 import { useCompanyStore, type Company } from '../stores/companyStore'
 import { usePeriodStore } from '../stores/periodStore'
 
@@ -399,6 +403,8 @@ export function Welcome() {
   const [memoDraft, setMemoDraft] = useState({ content: '', reminderDate: '' })
   const [statusFilter, setStatusFilter] = useState<'normal' | 'disabled'>('normal')
   const [accountView, setAccountView] = useState<'progress' | 'archive'>('progress')
+  const [pipelineFilter, setPipelineFilter] = useState('all')
+  const [dispatchTargets, setDispatchTargets] = useState<AgencyDispatchTarget[]>([])
   const [companyProgress, setCompanyProgress] = useState<Record<string, AgencyCompanyProgress>>({})
   const [companyProgressError, setCompanyProgressError] = useState<string | null>(null)
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set())
@@ -412,6 +418,7 @@ export function Welcome() {
   const [companyEditError, setCompanyEditError] = useState('')
   const [companySaveUncertain, setCompanySaveUncertain] = useState(false)
   const companyEditorRequest = useRef(0)
+  const companyEntryRequest = useRef(0)
   const originalAuthorization = useRef<CompanyForm | null>(null)
   const originalAuthorizationRows = useRef<AdapterAuthorization[] | null>(null)
   const [operationNotice, setOperationNotice] = useState<string | null>(null)
@@ -435,6 +442,7 @@ export function Welcome() {
     originalAuthorizationRows.current = null
   }
   useEffect(() => () => { companyEditorRequest.current++ }, [])
+  useEffect(() => () => { companyEntryRequest.current++ }, [])
 
   useEffect(() => {
     fetchCompanies().catch((err) => console.error('[Welcome] fetchCompanies failed:', err))
@@ -538,7 +546,7 @@ export function Welcome() {
     ],
   )
 
-  const rows = useMemo(() => {
+  const filteredAccounts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return allRows.filter((row) => {
       const statusMatch = statusFilter === 'disabled' ? row.status === '停用' : row.status !== '停用'
@@ -565,14 +573,24 @@ export function Welcome() {
     })
   }, [accountFilters, allRows, searchQuery, statusFilter])
 
-  const accountPage = useMemo(
-    () => paginateOperationalRows(rows, accountPageNumber, accountPageSize),
-    [accountPageNumber, accountPageSize, rows],
-  )
+  const pipeline = useMemo(() => buildAgencyRolePipeline(filteredAccounts
+    .filter(row => row.status !== '停用' && companyProgress[row.id]).map(row => companyProgress[row.id])), [filteredAccounts, companyProgress])
+  const pipelineById = useMemo(() => new Map<string, ReturnType<typeof classifyAgencyRolePipeline>>(
+    pipeline.rows.map((row: ReturnType<typeof classifyAgencyRolePipeline>) => [row.companyId, row])), [pipeline])
+  const showPipeline = accountView === 'progress' && statusFilter === 'normal'
+  const rows = showPipeline && pipelineFilter !== 'all' ? filteredAccounts.filter(row => pipelineById.get(row.id)?.main.key === pipelineFilter) : filteredAccounts
+  const accountPage = paginateOperationalRows(rows, accountPageNumber, accountPageSize)
+  const dispatchRows = showPipeline ? rows.filter(row => selectedRows.has(row.id) && pipelineById.has(row.id)) : []
+  const openDispatch = (targets: AccountRow[]) => {
+    setDispatchTargets(targets.flatMap(row => {
+      const phase = pipelineById.get(row.id)
+      return phase ? [{ companyId: row.id, name: row.name, period: phase.period, role: phase.main.key }] : []
+    }))
+  }
 
   useEffect(() => {
     setAccountPageNumber(1)
-  }, [accountFilters, searchQuery, statusFilter])
+  }, [accountFilters, searchQuery, statusFilter, accountView, pipelineFilter])
 
   const activeFilterCount = useMemo(
     () => Object.values(accountFilters).filter((value) => value.trim().length > 0).length,
@@ -641,12 +659,28 @@ export function Welcome() {
     })
   }
 
-  const handleSelectCompany = async (companyId: string) => {
+  const handleSelectCompany = async (companyId: string, targetPath = '/dashboard') => {
+    const request = ++companyEntryRequest.current
+    const actor = useAuthStore.getState().user?.id
+    const current = () => request === companyEntryRequest.current && actor === useAuthStore.getState().user?.id &&
+      useCompanyStore.getState().selectedCompanyId === companyId
     recordWelcomeAudit('进入账套', `账套-${companyId}`)
     selectCompany(companyId)
     await fetchPeriods(companyId)
+    if (!current()) return
+    const { periods, periodReadError, setCurrentPeriod } = usePeriodStore.getState()
+    const scoped = periods.filter(row => row.company_id === companyId)
+    const preferred = companyProgress[companyId]?.period
+    const active = scoped.filter(row => row.status === 'open').sort((a, b) => b.start_date.localeCompare(a.start_date))
+    const target = active.find(row => previewPeriodLabel(row) === preferred) ?? active[0] ??
+      scoped.find(row => previewPeriodLabel(row) === preferred) ?? scoped.find(row => row.id === usePeriodStore.getState().currentPeriodId)
+    if (target) setCurrentPeriod(target.id)
+    else if (targetPath !== '/dashboard' || periodReadError) {
+      setOperationNotice('未读取到该账套的有效会计期间，请核对账期后重试。')
+      return
+    }
     await fetchVoucherWords(companyId)
-    navigate('/dashboard')
+    if (current()) navigate(targetPath)
   }
 
   const handleCreateCompany = async (shouldContinue = false) => {
@@ -1094,14 +1128,14 @@ export function Welcome() {
     warningToast('税务授权校验已记录到本地队列')
   }
 
-  const allChecked = rows.length > 0 && rows.every((row) => selectedRows.has(row.id))
+  const allChecked = accountPage.rows.length > 0 && accountPage.rows.every((row) => selectedRows.has(row.id))
 
   const toggleAllRows = () => {
-    if (allChecked) {
-      setSelectedRows(new Set())
-      return
-    }
-    setSelectedRows(new Set(rows.map((row) => row.id)))
+    setSelectedRows(previous => {
+      const next = new Set(previous)
+      for (const row of accountPage.rows) allChecked ? next.delete(row.id) : next.add(row.id)
+      return next
+    })
   }
 
   const toggleRow = (id: string) => {
@@ -1114,6 +1148,7 @@ export function Welcome() {
   }
 
   const buildRowActions = (company: AccountRow): RowActionItem[] => [
+    ...(showPipeline && pipelineById.has(company.id) ? [{ id: 'pipeline', label: '岗位催办/派工', onClick: () => openDispatch([company]) }] : []),
     { id: 'collect', label: '创建采集预检', onClick: () => void handleCollect(company) },
     { id: 'memo', label: '客户备忘录', onClick: () => handleMemoCompany(company) },
     { id: 'edit', label: '编辑企业档案', onClick: () => void handleEditCompany(company) },
@@ -1376,7 +1411,7 @@ export function Welcome() {
           </div>
 
           {operationNotice && (
-            <div className="border-b border-sky-200 bg-sky-50/70 px-4 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
+            <div role="status" className="border-b border-sky-200 bg-sky-50/70 px-4 py-2 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/30 dark:text-sky-200">
               {operationNotice}
             </div>
           )}
@@ -1390,19 +1425,35 @@ export function Welcome() {
           {/* Progress View Table */}
           {accountView === 'progress' && (
             <>
+              {showPipeline && <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-[#26303d]">
+                <div role="group" aria-label="四岗流水线筛选" className="flex min-w-0 flex-wrap gap-1">
+                  {agencyPipelineFilters.map(({ key, filter }) => (
+                    <button key={key} type="button" aria-pressed={pipelineFilter === key}
+                      onClick={() => { setPipelineFilter(key); setSelectedRows(new Set()) }}
+                      className={cn('inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs', pipelineFilter === key
+                        ? 'border-[#b7d5df] bg-[#e9f3f6] font-medium text-[#145369] dark:border-[#265363] dark:bg-[#132b36] dark:text-[#67c6df]'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200')}>
+                      {filter}<span className="tabular-nums">{key === 'all' ? filteredAccounts.length : pipeline.counts[key]}</span>
+                    </button>
+                  ))}
+                </div>
+                <Button size="sm" variant="outline" disabled={!dispatchRows.length} onClick={() => openDispatch(dispatchRows)}>
+                  <ClipboardList className="h-3.5 w-3.5"/>批量岗位派工{dispatchRows.length ? `（${dispatchRows.length}）` : ''}
+                </Button>
+              </div>}
               <div className="hidden overflow-x-auto xl:block">
                 <table className="w-full table-fixed text-left text-xs">
                   <colgroup>
                     <col className="w-[3%]" />
-                    <col className="w-[24%]" />
-                    <col className="w-[9%]" />
+                    <col className="w-[23%]" />
                     <col className="w-[8%]" />
-                    <col className="w-[12%]" />
-                    <col className="w-[11%]" />
+                    <col className="w-[8%]" />
                     <col className="w-[11%]" />
                     <col className="w-[10%]" />
+                    <col className="w-[10%]" />
+                    <col className="w-[10%]" />
                     <col className="w-[6%]" />
-                    <col className="w-[6%]" />
+                    <col className="w-[11%]" />
                   </colgroup>
                   <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-[#26303d] dark:bg-[#18202a] dark:text-slate-300">
                     <tr>
@@ -1430,6 +1481,7 @@ export function Welcome() {
                     ) : (
                       accountPage.rows.map((company) => {
                         const progress = companyProgress[company.id]
+                        const phase = showPipeline ? pipelineById.get(company.id) : undefined
                         return (
                           <tr key={company.id} className="hover:bg-slate-50/90 dark:hover:bg-[#1d2633]">
                             <td className="px-3 py-2.5 align-middle">
@@ -1469,6 +1521,7 @@ export function Welcome() {
                                   </div>
                                 </div>
                               </div>
+                              {phase && <PipelineStatus phase={phase}/>}
                             </td>
                             <td className="px-2 py-2.5 align-middle">
                               <span className="inline-flex rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-600 dark:border-[#344254] dark:bg-[#19212b] dark:text-slate-300">
@@ -1493,8 +1546,9 @@ export function Welcome() {
                             <td className="px-2 py-2.5 align-middle">
                               <RiskCount value={progress?.riskCount || 0} />
                             </td>
-                            <td className="px-3 py-2.5 align-middle">
-                              <div className="flex items-center justify-end gap-1.5">
+                            <td className="px-2 py-2.5 align-middle">
+                              <div className="flex flex-wrap items-center justify-end gap-1">
+                                {phase && <button type="button" onClick={() => void handleSelectCompany(company.id, phase.main.path)} className="shrink-0 text-xs font-medium text-[#145369] hover:underline dark:text-[#67c6df]">{phase.main.action}</button>}
                                 <button
                                   type="button"
                                   onClick={() => void handleSelectCompany(company.id)}
@@ -1514,8 +1568,10 @@ export function Welcome() {
               </div>
 
               <div className="divide-y divide-slate-100 dark:divide-[#222c38] xl:hidden">
+                {accountPage.rows.length === 0 && <p className="px-4 py-8 text-center text-xs text-slate-600 dark:text-slate-300">当前筛选范围暂无客户账套。</p>}
                 {accountPage.rows.map((company) => {
                   const progress = companyProgress[company.id]
+                  const phase = showPipeline ? pipelineById.get(company.id) : undefined
                   return (
                     <article key={company.id} className="p-3">
                       <div className="flex items-start justify-between gap-3">
@@ -1537,6 +1593,7 @@ export function Welcome() {
                         </label>
                         <RiskCount value={progress?.riskCount || 0} />
                       </div>
+                      {phase && <PipelineStatus phase={phase}/>}
                       <dl className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                         <div>
                           <dt className="text-slate-500">资料采集</dt>
@@ -1557,7 +1614,8 @@ export function Welcome() {
                       </dl>
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="text-slate-500">更新 {formatProgressTime(progress?.latestActivityAt)}</span>
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                          {phase && <button type="button" onClick={() => void handleSelectCompany(company.id, phase.main.path)} className="font-medium text-[#145369] hover:underline dark:text-[#67c6df]">{phase.main.action}</button>}
                           <button type="button" onClick={() => void handleSelectCompany(company.id)} className="font-medium text-[#145369] dark:text-[#67c6df]">
                             进入账套
                           </button>
@@ -1701,6 +1759,12 @@ export function Welcome() {
             }}
           />
         </section>
+
+        {!!dispatchTargets.length && <AgencyPipelineDispatchDialog targets={dispatchTargets} onClose={(message, written = []) => {
+          setDispatchTargets([])
+          if (message) setOperationNotice(message)
+          if (written.length) setSelectedRows(selected => new Set([...selected].filter(id => !written.includes(id))))
+        }}/>}
 
         {pendingRiskAction && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[1px]" role="dialog" aria-modal="true" aria-label="确认高风险账套操作">
@@ -2001,6 +2065,24 @@ function FilterSelect({
       </select>
     </label>
   )
+}
+
+function PipelineStatus({ phase }: { phase: ReturnType<typeof classifyAgencyRolePipeline> }) {
+  const states: Record<string, { text: string; dot: string }> = {
+    done: { text: '完成', dot: 'bg-emerald-600 dark:bg-emerald-400' },
+    active: { text: '当前', dot: 'bg-[#145369] dark:bg-[#67c6df]' },
+    blocked: { text: '阻断', dot: 'bg-rose-600 dark:bg-rose-400' },
+    pending: { text: '待处理', dot: 'bg-slate-400 dark:bg-slate-500' },
+  }
+  return <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+    <span className={phase.main.key === 'risk' ? 'font-medium text-rose-700 dark:text-rose-300' : 'font-medium text-[#145369] dark:text-[#67c6df]'}>{phase.main.name}</span>
+    <ul className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-slate-600 dark:text-slate-300" aria-label="四岗状态">
+      {phase.stages.map(role => <li key={role.key} title={role.name + '：' + states[role.state].text} className="inline-flex items-center gap-0.5">
+        <span className={'h-1.5 w-1.5 shrink-0 rounded-full ' + states[role.state].dot} aria-hidden="true"/>
+        {role.short}<span className="sr-only">：{states[role.state].text}</span>
+      </li>)}
+    </ul>
+  </div>
 }
 
 function formatProgressTime(value?: string | null) {

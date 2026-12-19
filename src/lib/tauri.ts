@@ -56,6 +56,7 @@ import {
   browserPreviewAuxiliaryItems,
 } from "./browserPreviewAuxiliary.js";
 import {appendPreviewAudit} from './auditLogWorkflow.js';
+import { documentOriginalToRaw, readBrowserDocumentData } from './documentRecordWorkflow.js';
 
 const isTauriEnv =
   typeof window !== "undefined" &&
@@ -160,7 +161,6 @@ const EMPTY_RESULTS: Record<string, unknown> = {
   get_all_auxiliary_items: [],
   get_special_deduction_records: [],
   get_bank_transactions: [],
-  get_document_records: [],
   get_account_auxiliary_links: [],
   get_voucher_entry_auxiliaries: [],
   get_auxiliary_ledger: { rows: [], opening_issues: [], opening_period_id: "" },
@@ -2068,6 +2068,12 @@ async function browserInvoke<T>(
         right.transaction_date.localeCompare(left.transaction_date),
       ) as T;
   }
+  if (cmd === "get_document_records") {
+    return readBrowserDocumentData(browserStorage()).documentRecords
+      .filter((row: any) => row.companyId === filters.companyId && row.period === filters.period)
+      .sort((a: any, b: any) => b.businessDate.localeCompare(a.businessDate) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      .map(documentOriginalToRaw) as T;
+  }
   if ([
     'get_bank_reconciliation_records', 'create_bank_reconciliation_record', 'update_bank_reconciliation_record',
     'get_settlement_records', 'create_settlement_record', 'update_settlement_record',
@@ -3634,20 +3640,30 @@ async function browserInvoke<T>(
     return data.collaborations.filter(
       (item) =>
         (!companyId || item.company_id === companyId) &&
-        (!status || item.status === status),
-    ) as T;
+        (!status || item.status === status || item.reply_status === status),
+    ).sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.reminder_count - a.reminder_count ||
+      (a.company_name ?? '').localeCompare(b.company_name ?? '')) as T;
   }
   if (
     cmd === "create_agency_collaboration_item" ||
     cmd === "update_agency_collaboration_item"
   ) {
-    const existing = data.collaborations.find(
+    const updating = cmd === "update_agency_collaboration_item";
+    const existing = updating ? data.collaborations.find(
       (item) => item.id === asPreviewText(input.id),
-    );
-    const companyId = asPreviewText(
-      input.company_id,
-      existing?.company_id || firstCompanyId,
-    );
+    ) : undefined;
+    const companyId = asPreviewText(input.company_id);
+    const title = asPreviewText(input.todo_title).trim();
+    const reply = asPreviewText(input.reply_status, "pending");
+    const status = updating ? asPreviewText(input.status) : reply === "replied" ? "completed" : "pending";
+    const reminders = updating ? asPreviewNumber(input.reminder_count, NaN) : 0;
+    if (!companyId.trim() || !title || !readBrowserPreviewCompanies().some(company => company.id === companyId)) {
+      throw new Error("客户账套和协同事项不能为空，账套必须存在");
+    }
+    if (updating && (!existing || !Number.isSafeInteger(reminders) || reminders < 0 ||
+      !["pending", "replied", "overdue"].includes(reply) || !["pending", "completed", "overdue"].includes(status))) {
+      throw new Error("未找到可更新的协同事项，或答复状态、催办次数不合法");
+    }
     const record: BrowserAgencyCollaboration = {
       id: existing?.id || browserAgencyId("agency-collaboration"),
       company_id: companyId,
@@ -3655,28 +3671,18 @@ async function browserInvoke<T>(
         companyId,
         existing?.company_name || null,
       ),
-      todo_title: asPreviewText(input.todo_title, existing?.todo_title || ""),
+      todo_title: title,
       material_type:
-        asPreviewText(input.material_type, existing?.material_type || "") ||
-        null,
+        asPreviewText(input.material_type) || null,
       customer_contact:
         asPreviewText(
           input.customer_contact,
-          existing?.customer_contact || "",
         ) || null,
-      reminder_count: asPreviewNumber(
-        input.reminder_count,
-        existing?.reminder_count || 0,
-      ),
-      last_contact_at:
-        asPreviewText(input.last_contact_at, existing?.last_contact_at || "") ||
-        null,
-      reply_status: asPreviewText(
-        input.reply_status,
-        existing?.reply_status || "pending",
-      ),
-      owner: asPreviewText(input.owner, existing?.owner || "") || null,
-      status: asPreviewText(input.status, existing?.status || "pending"),
+      reminder_count: reminders,
+      last_contact_at: updating ? asPreviewText(input.last_contact_at) || null : null,
+      reply_status: reply,
+      owner: asPreviewText(input.owner) || null,
+      status,
       created_at: existing?.created_at || now,
       updated_at: now,
     };
