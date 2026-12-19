@@ -66,7 +66,7 @@ function ToastContainer({ toasts, onRemove }: ToastContainerProps) {
   if (toasts.length === 0) return null
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+    <div className="fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 sm:left-auto sm:w-full sm:max-w-sm">
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onRemove={onRemove} />
       ))}
@@ -80,17 +80,17 @@ interface ToastItemProps {
 }
 
 const toastIcons: Record<ToastType, React.ReactNode> = {
-  success: <CheckCircle className="w-5 h-5 text-green-500" />,
-  error: <AlertCircle className="w-5 h-5 text-red-500" />,
-  info: <Info className="w-5 h-5 text-blue-500" />,
-  warning: <AlertTriangle className="w-5 h-5 text-amber-500" />,
+  success: <CheckCircle aria-hidden className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-300" />,
+  error: <AlertCircle aria-hidden className="h-5 w-5 shrink-0 text-rose-700 dark:text-rose-300" />,
+  info: <Info aria-hidden className="h-5 w-5 shrink-0 text-[#145369] dark:text-[#67c6df]" />,
+  warning: <AlertTriangle aria-hidden className="h-5 w-5 shrink-0 text-amber-800 dark:text-amber-300" />,
 }
 
 const toastStyles: Record<ToastType, string> = {
-  success: 'bg-green-50 border-green-200',
-  error: 'bg-red-50 border-red-200',
-  info: 'bg-blue-50 border-blue-200',
-  warning: 'bg-amber-50 border-amber-200',
+  success: 'bg-emerald-50 border-emerald-200 dark:bg-[#141b23] dark:border-emerald-800',
+  error: 'bg-rose-50 border-rose-200 dark:bg-[#141b23] dark:border-rose-800',
+  info: 'bg-[#e9f3f6] border-[#b7d5df] dark:bg-[#132b36] dark:border-[#265363]',
+  warning: 'bg-amber-50 border-amber-200 dark:bg-[#141b23] dark:border-amber-800',
 }
 
 function ToastItem({ toast, onRemove }: ToastItemProps) {
@@ -102,10 +102,11 @@ function ToastItem({ toast, onRemove }: ToastItemProps) {
       )}
     >
       {toastIcons[toast.type]}
-      <p className="flex-1 text-sm text-gray-700">{toast.message}</p>
+      <p role={toast.type === 'error' ? 'alert' : 'status'} className="min-w-0 flex-1 text-sm text-slate-800 [overflow-wrap:anywhere] dark:text-slate-100">{toast.message}</p>
       <button
+        type="button"
         onClick={() => onRemove(toast.id)}
-        className="text-gray-400 hover:text-gray-600"
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
         aria-label="关闭提示"
       >
         <X className="w-4 h-4" />

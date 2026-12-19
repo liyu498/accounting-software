@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -107,7 +108,7 @@ try {
   await flag('__assetWriteFail', true); await page.getByRole('button', { name: '计算本期折旧', exact: true }).click(); await expect(page.getByRole('alert')).toContainText('模拟资产保存失败')
   await flag('__assetWriteFail', false); await page.getByRole('button', { name: '计算本期折旧', exact: true }).click(); await expect(page.getByRole('button', { name: '查看折旧明细 FA1-原编码', exact: true }).first()).toBeVisible()
   const beforeCancel = await page.evaluate(() => window.__assetCalls.filter(row => row.command === 'prepare_fixed_asset_depreciation_batch').length)
-  page.once('dialog', dialog => dialog.dismiss()); await page.getByRole('button', { name: '计算本期折旧', exact: true }).click()
+   await page.getByRole('button', { name: '计算本期折旧', exact: true }).click(); await chooseConfirmation(page, 'cancel');
   assert.equal(await page.evaluate(() => window.__assetCalls.filter(row => row.command === 'prepare_fixed_asset_depreciation_batch').length), beforeCancel)
   await page.getByRole('button', { name: '资产卡片', exact: true }).click()
   await expect(page.getByRole('button', { name: '编辑资产卡片 FA3', exact: true }).first()).toBeDisabled()
@@ -133,7 +134,7 @@ try {
   await flag('__assetHoldWrite', true); await editor.getByRole('button', { name: '保存资产', exact: true }).click(); await page.waitForFunction(() => Boolean(window.__releaseAssetWrite)); await setPeriod('asset-october'); await setPeriod(data.period.id)
   await expect(page.getByRole('button', { name: '新增资产', exact: true })).toBeEnabled(); await page.getByRole('button', { name: '新增资产', exact: true }).click(); await editor.getByLabel('资产名称', { exact: true }).fill('当前新表单')
   await page.evaluate(() => { window.__assetHoldWrite = false; window.__releaseAssetWrite() }); await page.waitForFunction(() => window.__assetSaved.some(row => row.asset_code === 'LATE')); await expect(editor.getByLabel('资产名称', { exact: true })).toHaveValue('当前新表单')
-  page.once('dialog', dialog => dialog.accept()); await editor.getByRole('button', { name: '取消', exact: true }).click()
+   await editor.getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page);
   await navigate('/settings/asset-categories'); await page.getByRole('button', { name: '查看资产类别 EQ', exact: true }).first().click()
   const categoryDetail = page.getByRole('dialog', { name: '资产类别详情', exact: true }); await expect(categoryDetail).toBeVisible(); await expect(categoryDetail.getByRole('button', { name: /保存/ })).toHaveCount(0); await audit('category-detail', true)
   await categoryDetail.getByRole('button', { name: '关闭窗口', exact: true }).click(); await audit('category-ledger')
@@ -149,9 +150,9 @@ try {
   const categoryPayload = await page.evaluate(() => window.__assetCalls.filter(row => row.command === 'create_asset_category').at(-1).args.input); assert.equal(categoryPayload.expense_account, 'EXP2'); assert.equal(categoryPayload.residual_rate, 0.051234)
   await page.getByRole('button', { name: '编辑资产类别 NEWCAT', exact: true }).first().click(); await categoryEditor.getByLabel('类别名称', { exact: true }).fill('新类别已更新'); await categoryEditor.getByRole('button', { name: '保存类别', exact: true }).click(); await expect(categoryEditor).toHaveCount(0)
   await page.getByRole('button', { name: '停用资产类别 NEWCAT', exact: true }).first().click(); await expect(page.getByRole('button', { name: '启用资产类别 NEWCAT', exact: true }).first()).toBeVisible()
-  page.once('dialog', dialog => dialog.dismiss()); await page.getByRole('button', { name: '删除资产类别 NEWCAT', exact: true }).first().click(); await expect(page.getByRole('button', { name: '查看资产类别 NEWCAT', exact: true }).first()).toBeVisible()
-  await flag('__categoryReferenced', true); page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: '删除资产类别 NEWCAT', exact: true }).first().click(); await expect(page.getByRole('alert')).toContainText('已有固定资产引用'); await flag('__categoryReferenced', false)
-  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: '删除资产类别 NEWCAT', exact: true }).first().click(); await expect(page.getByRole('button', { name: '查看资产类别 NEWCAT', exact: true })).toHaveCount(0)
+   await page.getByRole('button', { name: '删除资产类别 NEWCAT', exact: true }).first().click(); await chooseConfirmation(page, 'cancel'); await expect(page.getByRole('button', { name: '查看资产类别 NEWCAT', exact: true }).first()).toBeVisible()
+  await flag('__categoryReferenced', true);  await page.getByRole('button', { name: '删除资产类别 NEWCAT', exact: true }).first().click(); await chooseConfirmation(page); await expect(page.getByRole('alert')).toContainText('已有固定资产引用'); await flag('__categoryReferenced', false)
+   await page.getByRole('button', { name: '删除资产类别 NEWCAT', exact: true }).first().click(); await chooseConfirmation(page); await expect(page.getByRole('button', { name: '查看资产类别 NEWCAT', exact: true })).toHaveCount(0)
   await flag('__categoryReadFail', true); await refresh(); await expect(page.getByRole('alert')).toBeVisible(); await expect(page.getByRole('button', { name: '新增类别', exact: true })).toBeDisabled(); await audit('category-read-error'); await flag('__categoryReadFail', false); await refresh()
   const previewContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
   await previewContext.addInitScript(data => {

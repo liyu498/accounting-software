@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -214,10 +215,8 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
       setNotice("没有已验证且具备流水同步能力的银行渠道，请先到“设置 > 授权中心”配置并验证。");
       return;
     }
-    const confirmed = window.confirm(
-      `确认通过已验证渠道“${authorization.adapterCode}”同步 ${period} 银行流水？外部数据只进入待复核区，不会直接生成正式流水、凭证或发起付款。`,
-    );
-    if (!confirmed) return;
+    const confirmed = await confirmAction(`确认通过已验证渠道“${authorization.adapterCode}”同步 ${period} 银行流水？外部数据只进入待复核区，不会直接生成正式流水、凭证或发起付款。`);
+    if (!confirmed || !isCurrent(expected)) return;
     setSyncingBank(true);
     const result = await automationApi.syncExternalBankStatement({
       companyId,
@@ -246,12 +245,10 @@ export function BankStatementWorkspace({ view = 'ledger' }: { view?: 'ledger' | 
   ) => {
     if (!writable || !stagedReady) return;
     const expected = captureScope();
-    const confirmed = window.confirm(
-      action === "import"
+    const confirmed = await confirmAction(action === "import"
         ? `确认将 ${item.transactionDate} 的 ${item.direction === "income" ? "收入" : "支出"} ${formatCurrency(item.amount)} 导入本地流水？不会自动生成凭证或发起付款。`
-        : `确认驳回外部流水 ${item.externalTransactionId}？`,
-    );
-    if (!confirmed) return;
+        : `确认驳回外部流水 ${item.externalTransactionId}？`);
+    if (!confirmed || !isCurrent(expected)) return;
     const result =
       action === "import"
         ? await automationApi.importExternalBankSyncItem({
@@ -695,7 +692,7 @@ function Placeholder({ message }: { message: string }) {
 function BankTransactionEditor({ draft, editing, saving, notice, accounts, originalAccount, onChange, onClose, onSubmit }: { draft: BankDraft; editing: boolean; saving: boolean; notice: string | null; accounts: CompanyAccount[]; originalAccount?: string; onChange: (draft: BankDraft) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const initial = useRef(JSON.stringify(draft));
   const [direction, setDirection] = useState<'income' | 'expense'>(draft.expenseAmount ? 'expense' : 'income');
-  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm("放弃尚未保存的流水修改？"))) onClose(); };
+  const close = async () => { if (!saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: "放弃尚未保存的流水修改？" }))) onClose(); };
   const chooseDirection = (next: 'income' | 'expense') => {
     const amount = draft.incomeAmount || draft.expenseAmount;
     setDirection(next);
@@ -703,7 +700,7 @@ function BankTransactionEditor({ draft, editing, saving, notice, accounts, origi
   };
   const fields: Array<{ key: keyof BankDraft; label: string; type?: string; required?: boolean }> = [{ key: 'serialNo', label: '流水号', required: true }, { key: 'transactionDate', label: '交易日期', type: 'date', required: true }, { key: 'counterparty', label: '对方户名' }, { key: 'balance', label: '银行余额', type: 'number' }];
   const inputClass = 'h-8 min-w-0 border border-slate-300 bg-transparent px-2 text-sm dark:border-[#2e3a4a]';
-  return <DocumentDialog title={editing ? '编辑银行流水' : '登记银行流水'} label="银行流水编辑" onClose={close} busy={saving} width="max-w-3xl">
+  return <DocumentDialog title={editing ? '编辑银行流水' : '登记银行流水'} label="银行流水编辑" onClose={() => void close()} busy={saving} width="max-w-3xl">
     <form onSubmit={onSubmit}>
       {notice && <p role="alert" className="px-4 py-2 text-xs">{notice}</p>}
       <fieldset disabled={saving} className="grid min-w-0 gap-3 p-4 text-xs sm:grid-cols-2">
@@ -714,7 +711,7 @@ function BankTransactionEditor({ draft, editing, saving, notice, accounts, origi
         <label className="grid min-w-0 gap-1">回单标记<select value={draft.receiptStatus} onChange={event => onChange({ ...draft, receiptStatus: event.target.value })} className={inputClass}>{[...new Set(['待上传', '已上传', '无需回单', draft.receiptStatus])].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <label className="grid min-w-0 gap-1 sm:col-span-2">交易摘要<input value={draft.summary} onChange={event => onChange({ ...draft, summary: event.target.value })} className={inputClass} /></label>
       </fieldset>
-      <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className="h-8 rounded-md border border-slate-300 px-3 text-xs hover:bg-slate-50 dark:border-[#2d3a4b] dark:hover:bg-[#222c3a]">取消</button><button type="submit" disabled={saving} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-60">{saving ? '保存中...' : editing ? '保存修改' : '登记流水'}</button></footer>
+      <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={() => void close()} className="h-8 rounded-md border border-slate-300 px-3 text-xs hover:bg-slate-50 dark:border-[#2d3a4b] dark:hover:bg-[#222c3a]">取消</button><button type="submit" disabled={saving} className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-60">{saving ? '保存中...' : editing ? '保存修改' : '登记流水'}</button></footer>
     </form>
   </DocumentDialog>;
 }

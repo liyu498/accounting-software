@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { Eye, FilePenLine, Plus, Power, RefreshCw, Search, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
@@ -102,7 +103,7 @@ export function CompanyAccountWorkspace() {
     if (!ready || !companyId || saving) return
     if (row.status === '停用' && issue(row)) { openEditor(row); setNotice('请先选择有效的独立明细科目再启用账户。'); return }
     const next = row.status === '启用' ? '停用' : '启用'
-    if (!window.confirm(`确认${next}账户“${row.account_name}”（尾号 ${row.account_number.slice(-4)}）？不改写历史流水和凭证。`)) return
+    if (!await confirmAction(`确认${next}账户“${row.account_name}”（尾号 ${row.account_number.slice(-4)}）？不改写历史流水和凭证。`)) return
     const expected = captureScope(); setSaving(true)
     try {
       await write(row, { companyId, accountName: row.account_name, accountType: row.account_type, bankName: row.bank_name || undefined, accountNumber: row.account_number, subjectCode: row.subject_code, openingBalance: row.opening_balance, attachmentNote: row.attachment_note || undefined, status: next })
@@ -139,8 +140,8 @@ export function CompanyAccountWorkspace() {
 
 function AccountEditor({ draft, originalSubject, editing, options, saving, notice, onChange, onClose, onSubmit }: { draft: AccountDraft; originalSubject?: string; editing: boolean; options: AccountCode[]; saving: boolean; notice: string | null; onChange: (draft: AccountDraft) => void; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
   const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的账户修改？'))) onClose() }
-  return <DocumentDialog title={editing ? '编辑账户档案' : '新增账户档案'} onClose={close} busy={saving} width="max-w-2xl"><form onSubmit={onSubmit}>
+  const close = async () => { if (!saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的账户修改？' }))) onClose() }
+  return <DocumentDialog title={editing ? '编辑账户档案' : '新增账户档案'} onClose={() => void close()} busy={saving} width="max-w-2xl"><form onSubmit={onSubmit}>
     {notice && <p role="alert" className="px-4 py-2 text-xs">{notice}</p>}
     <fieldset disabled={saving} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">
       <label className="grid min-w-0 gap-1">账户名称<input aria-label="账户名称" required value={draft.accountName} onChange={event => onChange({ ...draft, accountName: event.target.value })} className={inputClass} /></label>
@@ -151,6 +152,6 @@ function AccountEditor({ draft, originalSubject, editing, options, saving, notic
       <label className="grid min-w-0 gap-1">登记期初金额<input type="number" required step="0.01" value={draft.openingBalance} onChange={event => onChange({ ...draft, openingBalance: event.target.value })} className={inputClass} /></label>
       <label className="grid min-w-0 gap-1">状态<select value={draft.status} onChange={event => onChange({ ...draft, status: event.target.value as CompanyAccount['status'] })} className={inputClass}><option>启用</option><option>停用</option></select></label>
       <label className="grid min-w-0 gap-1">备注<input value={draft.attachmentNote} onChange={event => onChange({ ...draft, attachmentNote: event.target.value })} className={inputClass} /></label>
-    </fieldset><footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className={buttonClass}>取消</button><button type="submit" disabled={saving} className={buttonClass + ' border-[#145369] bg-[#145369] text-white'}>{saving ? '正在保存' : editing ? '保存修改' : '保存账户'}</button></footer>
+    </fieldset><footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={() => void close()} className={buttonClass}>取消</button><button type="submit" disabled={saving} className={buttonClass + ' border-[#145369] bg-[#145369] text-white'}>{saving ? '正在保存' : editing ? '保存修改' : '保存账户'}</button></footer>
   </form></DocumentDialog>
 }

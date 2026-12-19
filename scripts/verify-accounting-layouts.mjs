@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -226,17 +227,17 @@ try {
       await expect(reportTable).toBeVisible()
       await expect(page.getByRole('button', { name: '返回实时取数', exact: true })).toHaveCount(0)
       await page.evaluate(() => { window.__layoutDelaySnapshot = false })
-      page.once('dialog', dialog => dialog.dismiss())
       await page.getByRole('button', { name: '发布快照', exact: true }).click()
+      await chooseConfirmation(page, 'cancel')
       assert.equal((await page.evaluate(() => window.__layoutCommands)).filter(command => command === 'publish_report_snapshot').length, 0)
       await page.evaluate(() => { window.__layoutFailPublish = true })
-      page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '发布快照', exact: true }).click()
+      await chooseConfirmation(page)
       await expect(page.getByText(/发布报表快照失败.*模拟快照发布失败/)).toBeVisible()
       await expect(reportTable).toBeVisible()
       await page.evaluate(() => { window.__layoutFailPublish = false })
-      page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '发布快照', exact: true }).click()
+      await chooseConfirmation(page)
       await expect(page.getByText('只读快照 · 第 2 版 · 发布人 历史制表人', { exact: true })).toBeVisible()
       await page.getByRole('button', { name: '返回实时取数', exact: true }).click()
     }
@@ -477,10 +478,11 @@ try {
       await page.setViewportSize({ width: 1440, height: 1000 })
       await financialForm.getByRole('button', { name: '保存期初', exact: true }).click()
       await expect(financialForm).toHaveCount(0)
-      let dismissNext = false
-      const handleInitialDialog = async dialog => { if (dismissNext) { dismissNext = false; await dialog.dismiss() } else await dialog.accept() }
-      page.on('dialog', handleInitialDialog)
+
+
+
       await page.getByRole('button', { name: '删除期初 5001', exact: true }).first().click()
+      await chooseConfirmation(page)
       await expect(initialTable.locator('tbody tr')).toHaveCount(2)
       await page.evaluate(() => { window.__layoutFailInitialRead = true })
       await page.getByRole('button', { name: '刷新', exact: true }).click()
@@ -511,17 +513,18 @@ try {
       await openingForm.getByRole('spinbutton', { name: '项目甲借方期初', exact: true }).fill('834.56')
       await openingForm.getByRole('button', { name: '保存辅助期初', exact: true }).click()
       await expect(initialTable).toBeVisible()
-      dismissNext = true
       await page.getByRole('button', { name: '确认期初', exact: true }).click()
+      await chooseConfirmation(page, 'cancel')
       await expect(page.getByRole('status').filter({ hasText: '已取消确认。' })).toBeVisible()
       await page.getByRole('button', { name: '确认期初', exact: true }).click()
+      await chooseConfirmation(page)
       await expect(page.getByRole('button', { name: '期初已确认', exact: true })).toBeDisabled()
       await expect(page.getByRole('button', { name: '登记期初', exact: true })).toBeDisabled()
       await expect(page.getByRole('button', { name: '编辑期初 1001', exact: true }).first()).toBeDisabled()
       await expect(page.getByRole('button', { name: '删除期初 1001', exact: true }).first()).toBeDisabled()
       const initialInputs = await page.evaluate(() => window.__layoutInitialInputs)
       assert.ok(initialInputs.every(input => input.companyId === data.company.id && input.period_id === data.period.id))
-      page.off('dialog', handleInitialDialog)
+
       await page.locator('a[href="/reports/trial-balance"]').first().click()
       for (const path of ['general-ledger', 'subsidiary-ledger', 'trial-balance', 'account-summary', 'multi-column-ledger', 'auxiliary-balance', 'auxiliary-ledger']) {
         await page.evaluate(path => { window.__layoutScenario = path === 'multi-column-ledger' ? 'multi' : '' }, path)

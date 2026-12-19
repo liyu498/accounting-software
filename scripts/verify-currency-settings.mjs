@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -143,7 +144,7 @@ try {
   await visibleButton('修改期末汇率 USD').click(); await dialog.getByRole('spinbutton', { name: '期末汇率', exact: true }).fill('7.4')
   await page.evaluate(() => window.__fxRates[0].version++)
   await dialog.getByRole('button', { name: '保存定义' }).click(); await expect(dialog.getByRole('alert')).toContainText('原定义已变化')
-  page.once('dialog', dialog => dialog.accept()); await close(); await refresh()
+   await close(); await chooseConfirmation(page); await refresh()
   await visibleButton('修改期末汇率 USD').click(); await dialog.getByRole('spinbutton', { name: '期末汇率', exact: true }).fill('7.5')
   await flag('__fxMismatch', true); await dialog.getByRole('button', { name: '保存定义' }).click()
   await expect(dialog.getByRole('alert')).toContainText('回读不一致'); await expect(dialog.getByRole('button', { name: '保存定义' })).toBeDisabled()
@@ -172,7 +173,7 @@ try {
   await visibleButton('编辑币种 USD').click(); await dialog.getByRole('textbox', { name: '币种名称' }).fill('新窗口未保存内容')
   await page.evaluate(() => window.__fxReleaseWrite()); await expect.poll(() => page.evaluate(() => window.__fxCompleted.includes('write'))).toBe(true)
   await expect(dialog.getByRole('textbox', { name: '币种名称' })).toHaveValue('新窗口未保存内容')
-  page.once('dialog', dialog => dialog.accept()); await close()
+   await close(); await chooseConfirmation(page);
   await flag('__fxClosed', true)
   await page.evaluate(async () => { const { usePeriodStore } = await import('/src/stores/periodStore.ts'); await usePeriodStore.getState().fetchPeriods('layout-company') })
   await root.getByRole('button', { name: '期末汇率', exact: true }).click(); await expect(visibleButton('登记期末汇率 USD')).toBeDisabled()

@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { FilePenLine, LockKeyhole, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
@@ -100,15 +101,15 @@ export function InventoryOpeningWorkspace() {
       else { const result = await inventoryOpeningApi.saveInventoryOpeningBalance(input); if (!result.success) throw new Error(result.error || '保存期初库存失败') }
     }, '期初库存已保存。')
   }
-  const remove = (row: InventoryOpeningBalance) => {
-    if (!data || !canEdit || row.status !== '草稿' || !window.confirm('确认删除 ' + row.itemCode + ' / ' + row.warehouseName + ' 的期初库存？')) return
+  const remove = async (row: InventoryOpeningBalance) => {
+    if (!data || !canEdit || row.status !== '草稿' || !await confirmAction({ title: '删除确认', confirmLabel: '确认删除', tone: 'danger', message: '确认删除 ' + row.itemCode + ' / ' + row.warehouseName + ' 的期初库存？' })) return
     void mutate(async () => {
       if (!isTauri) deletePreviewOpening(data.scope, row.id, data.subjects)
       else { const result = await inventoryOpeningApi.deleteInventoryOpeningBalance({ id: row.id, companyId: companyId! }); if (!result.success) throw new Error(result.error || '删除期初库存失败') }
     }, '期初库存明细已删除。')
   }
-  const finalize = () => {
-    if (!data || !canFinalize || !window.confirm('确认并锁定本期全部期初库存？确认后不可修改，将生成已核验期初入库记录，不生成会计凭证。')) return
+  const finalize = async () => {
+    if (!data || !canFinalize || !await confirmAction('确认并锁定本期全部期初库存？确认后不可修改，将生成已核验期初入库记录，不生成会计凭证。')) return
     void mutate(async () => {
       if (!isTauri) finalizePreviewOpening(data.scope, data.subjects, currentActorName())
       else { const result = await inventoryOpeningApi.finalizeInventoryOpeningBalances({ companyId: companyId!, periodId: periodId! }); if (!result.success) throw new Error(result.error || '确认期初库存失败') }
@@ -120,7 +121,7 @@ export function InventoryOpeningWorkspace() {
   const exportRows = view === 'detail' ? filtered.map(row => [row.itemCode, row.itemName, row.warehouseName, row.unit, row.inventorySubject, row.quantity, row.amount, row.status]) : (reconciliation?.subjects || []).map(row => [row.accountCode, row.accountName || '科目名称未登记', row.detailAmount, row.ledgerAmount, row.differenceAmount])
 
   return <main data-operational-export-root className="@container min-h-full min-w-0 bg-white text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
-    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">期初库存</h1><p className={'mt-1 break-words text-xs ' + muted}>{company?.name || '未选择账套'} · {period || '未选择账期'} · 启用账期 {reconciliation?.openingPeriodLabel || '待核实'}</p></div><div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新期初库存" title="刷新期初库存" disabled={busy} className={button + ' w-8 px-0'} onClick={() => void collection.refresh()}><RefreshCw className="h-3.5 w-3.5" /></button><OperationalExportActions sourceResource="inventory" title={view === 'detail' ? '期初库存明细' : '期初库存科目核对'} companyName={company?.name} periodLabel={period || ''} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{ '期初数量': '0.############', '期初金额': '0.00', '库存明细金额': '0.00', '账面期初金额': '0.00', '差异金额': '0.00' }} disabled={!collection.ready || busy} /><button type="button" disabled={!canEdit} className={button} onClick={() => openEditor(null)}><Plus className="h-3.5 w-3.5" />新增明细</button><button type="button" disabled={!canFinalize} className={button + ' bg-[#145369] text-white hover:bg-[#0f4052]'} onClick={finalize}><LockKeyhole className="h-3.5 w-3.5" />{reconciliation?.inventoryOpeningFinalized ? '已锁定' : '确认并锁定'}</button></div></header>
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">期初库存</h1><p className={'mt-1 break-words text-xs ' + muted}>{company?.name || '未选择账套'} · {period || '未选择账期'} · 启用账期 {reconciliation?.openingPeriodLabel || '待核实'}</p></div><div className="flex max-w-full flex-wrap gap-2"><button type="button" aria-label="刷新期初库存" title="刷新期初库存" disabled={busy} className={button + ' w-8 px-0'} onClick={() => void collection.refresh()}><RefreshCw className="h-3.5 w-3.5" /></button><OperationalExportActions sourceResource="inventory" title={view === 'detail' ? '期初库存明细' : '期初库存科目核对'} companyName={company?.name} periodLabel={period || ''} exportHeaders={exportHeaders} exportRows={exportRows} exportColumnFormats={{ '期初数量': '0.############', '期初金额': '0.00', '库存明细金额': '0.00', '账面期初金额': '0.00', '差异金额': '0.00' }} disabled={!collection.ready || busy} /><button type="button" disabled={!canEdit} className={button} onClick={() => openEditor(null)}><Plus className="h-3.5 w-3.5" />新增明细</button><button type="button" disabled={!canFinalize} className={button + ' bg-[#145369] text-white hover:bg-[#0f4052]'} onClick={() => void finalize()}><LockKeyhole className="h-3.5 w-3.5" />{reconciliation?.inventoryOpeningFinalized ? '已锁定' : '确认并锁定'}</button></div></header>
     <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-xs dark:border-[#26303d]">{[['库存明细金额', reconciliation ? currency(reconciliation.detailAmount) : '—'], ['账面期初金额', reconciliation ? currency(reconciliation.ledgerAmount) : '—'], ['差异科目', reconciliation ? reconciliation.subjects.filter(row => row.differenceAmount !== 0).length + ' 项' : '—'], ['存货 / 仓库', collection.ready ? new Set(rows.map(row => row.inventoryItemId)).size + ' / ' + new Set(rows.map(row => row.warehouseId)).size : '—']].map(([label, value]) => <div key={label} className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className={'text-xs ' + muted}>{label}</dt><dd className="break-words font-semibold tabular-nums">{value}</dd></div>)}</dl>
     {notice && <p role="status" className="break-words border-b border-slate-200 px-4 py-2 text-sm dark:border-[#26303d]">{notice}</p>}
     {(collection.error || previewError) && <p role="alert" className="break-words p-4 text-sm text-red-700 dark:text-red-300">{collection.error || previewError}</p>}

@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArrowLeft, BadgeCheck, Copy, FileDown, FilePenLine, FileText, MessageSquarePlus, Printer, RotateCcw, Trash2, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -186,14 +187,14 @@ export function VoucherDetailWorkspace() {
 
   const handleDelete = async () => {
     if (!voucher || !companyId || voucher.status !== 'draft') return
-    if (!window.confirm(`确认删除草稿凭证 ${voucher.voucher_number} 吗？删除后可在凭证回收站恢复。`)) return
+    if (!await confirmAction({ title: '删除确认', confirmLabel: '确认删除', tone: 'danger', message: `确认删除草稿凭证 ${voucher.voucher_number} 吗？删除后可在凭证回收站恢复。桌面端会记录删除操作。` })) return
     const deleted = await runVoucherAction('delete', () => deleteVoucher(voucher.id, companyId), `草稿凭证 ${voucher.voucher_number} 已移入回收站。`)
     if (deleted !== null) navigate('/vouchers')
   }
 
   const handleReverse = async () => {
     if (!voucher || !companyId || voucher.status !== 'approved') return
-    if (!window.confirm(`确认红冲凭证 ${voucher.voucher_number} 吗？系统会创建反向凭证并保留操作留痕。`)) return
+    if (!await confirmAction({ title: '红冲确认', confirmLabel: '确认红冲', tone: 'danger', message: `确认红冲凭证 ${voucher.voucher_number} 吗？系统会创建反向凭证并保留操作留痕。` })) return
     const reversed = await runVoucherAction('reverse', () => reverseVoucher(voucher.id, companyId), `已为 ${voucher.voucher_number} 创建红冲凭证。`)
     if (reversed) navigate(`/vouchers/detail/${reversed.id}`)
   }

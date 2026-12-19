@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
@@ -1259,7 +1260,7 @@ function AgencyModuleContent({ kind }: AgencyModulePageProps) {
       return
     }
     const highRisk = row.values.taskType === 'closing_precheck'
-    const confirmed = window.confirm(highRisk
+    const confirmed = await confirmAction(highRisk
       ? `确认执行 ${object}？通过全部会计校验的账套将立即结账，失败账套会被单独阻断。`
       : `确认执行 ${object}？系统会按账套写入采集、凭证建议或本地资料处理队列。`)
     if (!confirmed) return

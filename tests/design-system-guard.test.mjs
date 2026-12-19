@@ -11,7 +11,7 @@ function read(relPath) {
   return readFileSync(join(root, relPath), 'utf8')
 }
 
-function walkTsxFiles(relDir) {
+function walkTsxFiles(relDir, extensions = /\.tsx$/) {
   const results = []
   const fullDir = join(root, relDir)
   if (!existsSync(fullDir)) return results
@@ -19,15 +19,15 @@ function walkTsxFiles(relDir) {
     const fullPath = join(fullDir, entry)
     const relPath = join(relDir, entry)
     if (statSync(fullPath).isDirectory()) {
-      results.push(...walkTsxFiles(relPath))
-    } else if (entry.endsWith('.tsx')) {
+      results.push(...walkTsxFiles(relPath, extensions))
+    } else if (extensions.test(entry)) {
       results.push(relPath)
     }
   }
   return results
 }
 
-test('no legacy hex or neutral dark surface classes remain in src/pages or src/components', () => {
+test('no legacy hex or neutral dark surface classes remain in the app or workspaces', () => {
   const forbiddenTokens = [
     '#1f65a7',
     '#174f82',
@@ -52,7 +52,7 @@ test('no legacy hex or neutral dark surface classes remain in src/pages or src/c
   ]
 
   const violations = []
-  for (const relPath of [...walkTsxFiles('src/pages'), ...walkTsxFiles('src/components')]) {
+  for (const relPath of ['src/App.tsx', ...walkTsxFiles('src/pages'), ...walkTsxFiles('src/components')]) {
     const content = read(relPath)
     for (const token of forbiddenTokens) {
       if (content.includes(token)) {
@@ -62,6 +62,21 @@ test('no legacy hex or neutral dark surface classes remain in src/pages or src/c
   }
 
   assert.deepEqual(violations, [])
+})
+
+test('source uses no blocking browser dialogs; the alertdialog host owns Top Layer confirmation', () => {
+  const browserDialog = /\bwindow\s*(?:\??\.\s*(?:confirm|alert|prompt)\b|\[\s*['"](?:confirm|alert|prompt)['"]\s*\])/
+  for (const file of walkTsxFiles('src', /\.(?:ts|tsx|js)$/)) assert.doesNotMatch(read(file), browserDialog, file)
+  const host = read('src/components/ui/ConfirmDialog.tsx')
+  assert.match(host, /<dialog\b/)
+  assert.match(host, /role="alertdialog"/)
+  assert.match(host, /aria-modal="true"/)
+  assert.match(host, /\.showModal\(\)/)
+  assert.match(host, /cancelRef\.current\?\.focus\(\)/)
+  assert.match(host, /data-confirm-action="cancel"/)
+  assert.match(host, /data-confirm-action="confirm"/)
+  assert.doesNotMatch(host, /\btransition-colors\b/)
+  assert.equal([...read('src/App.tsx').matchAll(/<ConfirmDialogHost\s*\/>/g)].length, 1)
 })
 
 test('sidebar core navigation stays concise and keeps extended business collapsible', () => {

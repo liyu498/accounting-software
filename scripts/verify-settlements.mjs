@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -191,7 +192,7 @@ try {
     await page.evaluate(() => { window.__settlementHoldWrite = false; window.__releaseSettlementWrite() })
     await page.waitForFunction(count => window.__settlementCompleted.filter(row => row === 'write').length > count, writes)
     await expect(editor().getByLabel('经办人登记', { exact: true })).toHaveValue('新表单不被旧保存关闭')
-    page.once('dialog', dialog => dialog.accept()); await editor().getByRole('button', { name: '取消', exact: true }).click()
+     await editor().getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page);
   }
   assert.deepEqual(errors, []); assert.deepEqual(await page.evaluate(() => window.__settlementUnexpected), [])
   const previewContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } })

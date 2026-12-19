@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { FilePenLine, FilePlus2, FileText, RefreshCw, Warehouse } from 'lucide-react'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
@@ -81,7 +82,7 @@ export function CostCarryoverWorkspace(){
     try{input=costReviewInput(editing,draft,scope,subjects,movements)}catch(error){setFailure(documentErrorMessage(error));return}
     await mutate(async()=>{if(!isTauri)return savePreviewCostReview(editing.id,draft,scope,subjects);const result=await costCarryoverApi.updateCostCarryoverRecord(input);if(!result.success||!result.data)throw new Error(result.error||'保存成本复核失败');return result.data},'成本复核已保存；可生成待复核凭证草稿，审核仍在凭证流程中完成。')
   }
-  const create=(row:InventoryMovement)=>{if(!writable||!window.confirm('从已核验出库单 '+row.billNo+' 生成成本结转待确认批次？'))return
+  const create=async (row:InventoryMovement)=>{if(!writable||!await confirmAction('从已核验出库单 '+row.billNo+' 生成成本结转待确认批次？'))return
     void mutate(async()=>{if(!isTauri)return carryoverPreviewMovement(row.id,scope);const result=await inventoryMovementApi.createCostCarryoverFromInventoryMovement({id:row.id,companyId:companyId!});if(!result.success||!result.data)throw new Error(result.error||'生成成本结转失败');return result.data},'已取得来源锁定的待确认批次。',row=>{setView('register');setDetailId(row.id)})
   }
   const recordIdentity=(row:CostCarryoverRecord)=><button type="button" aria-label={'查看结转批次 '+row.batchNo} title="查看只读结转详情" className="break-words text-left font-mono text-[#145369] hover:underline dark:text-[#67c6df]" onClick={()=>setDetailId(row.id)}>{row.batchNo}</button>

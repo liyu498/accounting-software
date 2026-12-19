@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { Eye, Link2, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -77,8 +78,9 @@ export function InvoiceVoucherMatchingWorkspace() {
   const choose = (invoice: Invoice) => { setSelectedId(invoice.id); setVoucherId(invoice.voucherId || ''); setVoucherKeyword(''); setNotice(null) }
   const handleMatch = async () => {
     if (!canMatch || !selected || !selectedVoucher) return
-    if (!window.confirm('确认关联发票 ' + selected.invoiceNo + ' 与凭证 ' + selectedVoucher.voucher_number + '？' + (difference !== 0 ? '金额差异为 ' + difference.toFixed(2) + ' 元，差异不会自动消除。' : '金额已核对一致。'))) return
     const expected = captureScope()
+    if (!await confirmAction('确认关联发票 ' + selected.invoiceNo + ' 与凭证 ' + selectedVoucher.voucher_number + '？' + (difference !== 0 ? '金额差异为 ' + difference.toFixed(2) + ' 元，差异不会自动消除。' : '金额已核对一致。'))) return
+    if (!isCurrent(expected)) return
     setMatching(true)
     try {
       await invoke('match_invoice_to_voucher', { invoiceId: selected.id, voucherId: selectedVoucher.id, companyId })

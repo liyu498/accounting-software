@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { FilePenLine, Plus, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
@@ -146,16 +147,16 @@ function AmountBand({ row }: { row: SettlementRecord }) {
 }
 function SettlementEditor({ mode, draft, setDraft, saving, editing, notice, onClose, onSubmit }: { mode: SettlementMode; draft: SettlementDraft; setDraft: (draft: SettlementDraft) => void; saving: boolean; editing: boolean; notice: string | null; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
   const config = configs[mode]; const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的核销登记修改？'))) onClose() }
+  const close = async () => { if (!saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的核销登记修改？' }))) onClose() }
   const change = (key: keyof SettlementDraft, value: string) => setDraft({ ...draft, [key]: value })
   let balance = '—'; let state = '—'
   try { const values = settlementFigures({ totalAmount: draft.totalAmount.trim() ? Number(draft.totalAmount) : NaN, settledAmount: draft.settledAmount.trim() ? Number(draft.settledAmount) : NaN }); balance = money(values.balance); state = values.status } catch { /* Invalid input has no invented balance. */ }
   const fields: Array<[keyof SettlementDraft, string, string]> = [['settlementNo', '核销编号', 'text'], ['settlementDate', '登记日期', 'date'], ['counterparty', config.party, 'text'], ['owner', '经办人登记', 'text'], ['invoiceNo', config.invoice, 'text'], ['transactionNo', config.transaction, 'text'], ['settlementMethod', '核销方式登记', 'text'], ['sourceDocument', '来源单据登记', 'text']]
-  return <DocumentDialog title={(editing ? '编辑' : '新增') + config.title} label={config.title + '编辑'} width="max-w-2xl" busy={saving} onClose={close}><form onSubmit={onSubmit}>
+  return <DocumentDialog title={(editing ? '编辑' : '新增') + config.title} label={config.title + '编辑'} width="max-w-2xl" busy={saving} onClose={() => void close()}><form onSubmit={onSubmit}>
     {notice && <p role="alert" className="px-4 pt-3 text-sm text-red-700 dark:text-red-300">{notice}</p>}
     <fieldset disabled={saving} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">{fields.map(([key, label, type]) => <label key={key} className="grid min-w-0 gap-1">{label}<input aria-label={label} className={inputClass} type={type} required={['settlementNo', 'settlementDate', 'counterparty'].includes(key)} value={draft[key]} onChange={event => change(key, event.target.value)} /></label>)}
       <div className="grid min-w-0 gap-4 border-t border-slate-200 pt-3 sm:col-span-2 sm:grid-cols-2 dark:border-[#26303d]">{([['totalAmount', config.total], ['settledAmount', '累计核销额']] as Array<[keyof SettlementDraft, string]>).map(([key, label]) => <label key={key} className="grid min-w-0 gap-1">{label}<input aria-label={label} className={inputClass} type="number" required min={key === 'totalAmount' ? '0.01' : '0'} step="0.01" max="99999999999.99" value={draft[key]} onChange={event => change(key, event.target.value)} /></label>)}<dl className="flex flex-wrap justify-between gap-3 sm:col-span-2"><div className="min-w-0"><dt className={muted}>剩余金额</dt><dd className="mt-1 break-all font-semibold tabular-nums">{balance}</dd></div><div><dt className={muted}>金额状态</dt><dd className="mt-1">{state}</dd></div></dl></div>
     </fieldset>
-    <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className={button}>取消</button><button type="submit" disabled={saving} className={button + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'}>{saving ? '保存中...' : '保存核销登记'}</button></footer>
+    <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={() => void close()} className={button}>取消</button><button type="submit" disabled={saving} className={button + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'}>{saving ? '保存中...' : '保存核销登记'}</button></footer>
   </form></DocumentDialog>
 }

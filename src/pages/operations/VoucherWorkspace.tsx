@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { BadgeCheck, Bot, Check, Combine, Copy, FilePlus2, FileText, FileUp, MessageSquarePlus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -275,15 +276,15 @@ export function VoucherWorkspace() {
     }, `已从 ${voucher.voucher_number} 复制一张草稿凭证，并保留其电子附件关联。`)
   }
 
-  const handleDelete = (voucher: Voucher) => {
+  const handleDelete = async (voucher: Voucher) => {
     if (!companyId || voucher.status !== 'draft') return
-    if (!window.confirm(`确认删除草稿凭证 ${voucher.voucher_number} 吗？删除后可在凭证回收站恢复。`)) return
+    if (!await confirmAction({ title: '删除确认', confirmLabel: '确认删除', tone: 'danger', message: `确认删除草稿凭证 ${voucher.voucher_number} 吗？删除后可在凭证回收站恢复。桌面端会记录删除操作。` })) return
     void runAction(`delete-${voucher.id}`, () => deleteVoucher(voucher.id, companyId), `草稿凭证 ${voucher.voucher_number} 已移入回收站。`)
   }
 
-  const handleReverse = (voucher: Voucher) => {
+  const handleReverse = async (voucher: Voucher) => {
     if (!companyId || voucher.status !== 'approved') return
-    if (!window.confirm(`确认红冲凭证 ${voucher.voucher_number} 吗？红冲会创建新的反向凭证并保留留痕。`)) return
+    if (!await confirmAction({ title: '红冲确认', confirmLabel: '确认红冲', tone: 'danger', message: `确认红冲凭证 ${voucher.voucher_number} 吗？红冲会创建新的反向凭证并保留留痕。` })) return
     void runAction(`reverse-${voucher.id}`, () => reverseVoucher(voucher.id, companyId), `已为 ${voucher.voucher_number} 创建红冲凭证。`)
   }
 
@@ -311,12 +312,12 @@ export function VoucherWorkspace() {
     void runAction('batch-reverse-approve', () => batchReverseApprove(approvedIds, companyId), `已批量反审核 ${approvedIds.length} 张凭证。`)
   }
 
-  const handleBatchDelete = () => {
+  const handleBatchDelete = async () => {
     if (!companyId || selectedDraftIds.length === 0) {
       setNotice('请先勾选待审核草稿凭证。')
       return
     }
-    if (!window.confirm(`确认批量删除 ${selectedDraftIds.length} 张草稿凭证吗？删除后可在凭证回收站恢复。`)) return
+    if (!await confirmAction({ title: '删除确认', confirmLabel: '确认删除', tone: 'danger', message: `确认批量删除 ${selectedDraftIds.length} 张草稿凭证吗？删除后可在凭证回收站恢复。桌面端会记录删除操作。` })) return
     void runAction('batch-delete', async () => {
       const results = await Promise.allSettled(selectedDraftIds.map((id) => deleteVoucher(id, companyId)))
       const failed = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
@@ -418,9 +419,9 @@ export function VoucherWorkspace() {
     }
   }
 
-  const handleReorganizeNumbers = () => {
+  const handleReorganizeNumbers = async () => {
     if (!companyId || !periodId) return
-    if (!window.confirm(`确认整理 ${periodLabel} 的凭证断号吗？系统会重新编排当前账期凭证字号。`)) return
+    if (!await confirmAction(`确认整理 ${periodLabel} 的凭证断号吗？系统会重新编排当前账期凭证字号。`)) return
     void runAction('reorganize', () => reorganizeNumbers(periodId, companyId), '当前账期凭证字号已整理。')
   }
 
@@ -502,8 +503,8 @@ export function VoucherWorkspace() {
         <button type="button" disabled={!canMutate || selectedDraftIds.length < 2 || actionId !== null} onClick={() => void handleMergeDrafts()} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:border-[#145369] hover:text-[#145369] disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><Combine className="h-3.5 w-3.5" />合并为草稿</button>
         <button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-approve'} onClick={handleBatchApprove} className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 text-xs text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-45 dark:border-emerald-800 dark:bg-[#141b23] dark:text-emerald-300"><Check className="h-3.5 w-3.5" />批量审核</button>
         <button type="button" disabled={!canMutate || selectedApprovedIds.length === 0 || actionId === 'batch-reverse-approve'} onClick={handleBatchReverseApprove} className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 text-xs text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-amber-800 dark:bg-[#141b23] dark:text-amber-300"><Undo2 className="h-3.5 w-3.5" />批量反审核</button>
-        <button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-delete'} onClick={handleBatchDelete} className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 text-xs text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-rose-800 dark:bg-[#141b23] dark:text-rose-300"><Trash2 className="h-3.5 w-3.5" />批量删除</button>
-        <button type="button" disabled={!canMutate || actionId === 'reorganize'} onClick={handleReorganizeNumbers} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><RotateCcw className="h-3.5 w-3.5" />整理断号</button></div>
+        <button type="button" disabled={!canMutate || selectedDraftIds.length === 0 || actionId === 'batch-delete'} onClick={() => void handleBatchDelete()} className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 text-xs text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-rose-800 dark:bg-[#141b23] dark:text-rose-300"><Trash2 className="h-3.5 w-3.5" />批量删除</button>
+        <button type="button" disabled={!canMutate || actionId === 'reorganize'} onClick={() => void handleReorganizeNumbers()} className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200"><RotateCcw className="h-3.5 w-3.5" />整理断号</button></div>
       </div>
       {showAnnotationEditor && <div className="grid gap-3 border-b border-slate-200 bg-slate-50 p-3 dark:border-[#26303d] dark:bg-[#19212b] lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end"><label className="min-w-0 text-xs text-slate-600 dark:text-slate-300">批注内容<textarea value={annotationDraft} onChange={(event) => setAnnotationDraft(event.target.value)} maxLength={500} rows={2} placeholder="记录复核意见、待补资料或处理说明" className="mt-1 w-full resize-y rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-[#145369] dark:border-[#344254] dark:bg-[#0e131a] dark:text-slate-100" /></label><div className="flex gap-2"><button type="button" onClick={() => { setShowAnnotationEditor(false); setAnnotationDraft('') }} className="h-8 rounded-md border border-slate-300 px-3 text-xs text-slate-700 dark:border-[#2d3a4b] dark:text-slate-200">取消</button><button type="button" disabled={actionId === 'batch-annotation'} onClick={() => void handleBatchAnnotation()} className="inline-flex h-8 items-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50"><MessageSquarePlus className="h-3.5 w-3.5" />{actionId === 'batch-annotation' ? '保存中' : '保存批注'}</button></div></div>}
 

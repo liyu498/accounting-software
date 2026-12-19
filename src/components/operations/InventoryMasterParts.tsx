@@ -1,3 +1,4 @@
+import { confirmAction } from '../ui/ConfirmDialog'
 import { useRef, type FormEvent, type ReactNode } from 'react'
 import { DocumentDialog } from './DocumentDialog'
 import { VoucherAccountCombobox } from './VoucherAccountCombobox'
@@ -15,6 +16,6 @@ export function InventorySubjectPicker({ label, value, subjects, companyId, onCh
 }
 export function InventoryEditor({ label, title, draft, busy, failure, onClose, onSubmit, children, wide = false }: { label: string; title: string; draft: unknown; busy: boolean; failure: string | null; onClose: () => void; onSubmit: (event: FormEvent) => void; children: ReactNode; wide?: boolean }) {
   const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!busy && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的修改？'))) onClose() }
-  return <DocumentDialog title={title} label={label} width={wide ? 'max-w-4xl' : 'max-w-2xl'} busy={busy} onClose={close}><form onSubmit={onSubmit}>{failure && <p role="alert" className="px-4 pt-3 text-sm text-red-700 dark:text-red-300">{failure}</p>}<fieldset disabled={busy} className="min-w-0 p-4">{children}</fieldset><footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={busy} className={inventoryButton} onClick={close}>取消</button><button type="submit" disabled={busy} className={inventoryButton + ' bg-[#145369] text-white hover:bg-[#0f4052]'}>{busy ? '保存中...' : '保存'}</button></footer></form></DocumentDialog>
+  const close = async () => { if (!busy && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的修改？' }))) onClose() }
+  return <DocumentDialog title={title} label={label} width={wide ? 'max-w-4xl' : 'max-w-2xl'} busy={busy} onClose={() => void close()}><form onSubmit={onSubmit}>{failure && <p role="alert" className="px-4 pt-3 text-sm text-red-700 dark:text-red-300">{failure}</p>}<fieldset disabled={busy} className="min-w-0 p-4">{children}</fieldset><footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={busy} className={inventoryButton} onClick={() => void close()}>取消</button><button type="submit" disabled={busy} className={inventoryButton + ' bg-[#145369] text-white hover:bg-[#0f4052]'}>{busy ? '保存中...' : '保存'}</button></footer></form></DocumentDialog>
 }

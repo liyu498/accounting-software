@@ -1,3 +1,4 @@
+import { confirmAction } from '../ui/ConfirmDialog'
 import { AlertTriangle, Download, FileSpreadsheet, Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke, isTauri } from '../../lib/tauri'
@@ -244,7 +245,7 @@ export function VoucherImportDialog({ companyId, periodId, onClose, onImported }
       setNotice('请先完成文件解析并处理全部校验问题。')
       return
     }
-    if (!window.confirm(`确认向当前账套写入 ${grouped.vouchers.length} 张凭证草稿吗？系统可能按文件日期补建账期或科目，导入后仍需人工审核。`)) return
+    if (!await confirmAction(`确认向当前账套写入 ${grouped.vouchers.length} 张凭证草稿吗？系统可能按文件日期补建账期或科目，导入后仍需人工审核。`)) return
 
     setBusy(true)
     setNotice(null)

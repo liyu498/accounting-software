@@ -93,6 +93,10 @@ Codex 在开发新页面或改造页面时，优先复用以下既有组件，�
 | **财务报表导出** | `AccountingReportExportActions` | `src/components/operations/AccountingReportExportActions.tsx` | 账簿与法定财务报表专用导出组件 |
 | **分页控件** | `OperationalPagination` | `src/components/operations/OperationalPagination.tsx` | 统一列表分页与每页条数切换 |
 | **纸质凭证网格** | `VoucherSheetTable` / `VoucherAmountCell` | `src/components/operations/VoucherSheetTable.tsx` / `VoucherAmountCell.tsx` | 记账凭证 13 位亿千百十万千百十元角分格线与键盘快捷录入 |
+| **组合导出** | `ExportSplitButton` | `src/components/operations/ExportSplitButton.tsx` | 主按钮直出 Excel，下拉收纳 PDF 与打印 |
+| **规则与日志** | `WorkspaceRulesButton` | `src/components/operations/WorkspaceRulesButton.tsx` | 在工具栏触发规则与日志弹窗 |
+| **凭证单据对照** | `VoucherReferencePanel` | `src/components/operations/VoucherReferencePanel.tsx` | 只读展示制证来源、待归档附件和已保存附件入口 |
+| **操作确认** | `confirmAction` / `ConfirmDialogHost` | `src/components/ui/ConfirmDialog.tsx` | 原生 Top Layer 确认；默认聚焦取消，Escape 只关闭本层，作用域切换作废 |
 
 ---
 

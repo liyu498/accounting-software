@@ -1,3 +1,4 @@
+import { confirmAction } from '../ui/ConfirmDialog'
 import { WorkspaceRulesButton } from './WorkspaceRulesButton'
 import { FilePenLine, FilePlus2, Plus, RefreshCw, Search } from 'lucide-react'
 import { useRef } from 'react'
@@ -66,12 +67,12 @@ export function DocumentWindows({ state }: { state: DocumentWorkspace }) {
 function DocumentEditor({ state }: { state: DocumentWorkspace }) {
   const { draft } = state
   const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!state.saving && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的单据修改？'))) state.closeEditor() }
+  const close = async () => { if (!state.saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的单据修改？' }))) state.closeEditor() }
   const change = (key: keyof typeof draft, value: string) => state.setDraft({ ...draft, [key]: value })
   const label = state.mode === 'register' ? '单据登记编辑' : state.mode === 'expense' ? '费用报销编辑' : '票据编辑'
   const partnerLabel = state.mode === 'expense' ? '报销人登记' : state.mode === 'receipt' ? '出票/收款方' : '往来单位/部门'
   const types = [...new Set([...documentTypes[state.mode], ...(state.editing ? [state.editing.businessType] : [])])]
-  return <DocumentDialog title={(state.editing ? '编辑' : '新增') + documentNoun(state)} label={label} width="max-w-2xl" onClose={close} busy={state.saving}><form onSubmit={state.save}>
+  return <DocumentDialog title={(state.editing ? '编辑' : '新增') + documentNoun(state)} label={label} width="max-w-2xl" onClose={() => void close()} busy={state.saving}><form onSubmit={state.save}>
     {state.notice && <p role="alert" className="px-4 py-3 text-sm text-red-700 dark:text-red-300">{state.notice}</p>}
     <fieldset disabled={state.saving} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">
       <label className="grid min-w-0 gap-1">业务日期<input aria-label="业务日期" type="date" required value={draft.businessDate} onChange={event => change('businessDate', event.target.value)} className={documentInput} /></label>
@@ -83,6 +84,6 @@ function DocumentEditor({ state }: { state: DocumentWorkspace }) {
       <label className="grid min-w-0 gap-1 sm:col-span-2">资料状态登记<select aria-label="资料状态登记" value={draft.attachmentStatus} onChange={event => change('attachmentStatus', event.target.value)} className={documentInput}>{[...new Set([...documentAttachmentStates, draft.attachmentStatus])].map(status => <option key={status}>{status}</option>)}</select></label>
       <details open={state.mode === 'register' || undefined} className="border-t border-slate-200 pt-3 sm:col-span-2 dark:border-[#26303d]"><summary className="cursor-pointer">税务登记</summary><div className="mt-3 grid gap-4 sm:grid-cols-2"><label className="grid min-w-0 gap-1">印花税税目<input aria-label="印花税税目" value={draft.stampTaxItem} onChange={event => change('stampTaxItem', event.target.value)} className={documentInput} /></label><label className="grid min-w-0 gap-1">登记印花税率（%）<input aria-label="登记印花税率（%）" type="number" min="0" max="100" step="any" value={draft.stampTaxRate} onChange={event => change('stampTaxRate', event.target.value)} className={documentInput} /></label></div></details>
     </fieldset>
-    <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" disabled={state.saving} onClick={close} className={documentButton}>取消</button><button type="submit" disabled={state.saving} className={documentButton + ' bg-[#145369] text-white hover:bg-[#0f4052]'}>{state.saving ? '保存中...' : '保存' + documentNoun(state)}</button></footer>
+    <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" disabled={state.saving} onClick={() => void close()} className={documentButton}>取消</button><button type="submit" disabled={state.saving} className={documentButton + ' bg-[#145369] text-white hover:bg-[#0f4052]'}>{state.saving ? '保存中...' : '保存' + documentNoun(state)}</button></footer>
   </form></DocumentDialog>
 }

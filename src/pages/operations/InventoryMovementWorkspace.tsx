@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArrowDownToLine, ArrowUpFromLine, FilePenLine, FileText, PackageCheck, Plus, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
@@ -114,12 +115,12 @@ export function InventoryMovementWorkspace() {
       await mutate(async()=>{if(!isTauri)savePreviewWarehouse(input,companyId!,editing.row?.id || null);else{const result=editing.row?await inventoryMasterDataApi.updateInventoryWarehouse({...input,id:editing.row.id}):await inventoryMasterDataApi.createInventoryWarehouse(input);if(!result.success)throw new Error(result.error || '保存仓库失败')}},'仓库档案已保存，历史单据名称保持原样。')
     }
   }
-  const confirm=(row:InventoryMovement) => {
-    if(!writable || row.status!=='待确认' || !window.confirm('核验单据 '+row.billNo+'？核验后锁定来源字段与实际库存成本。'))return
+  const confirm=async (row:InventoryMovement) => {
+    if(!writable || row.status!=='待确认' || !await confirmAction('核验单据 '+row.billNo+'？核验后锁定来源字段与实际库存成本。'))return
     void mutate(async()=>{if(!isTauri)confirmPreviewMovement(row.id,scope);else{const result=await inventoryMovementApi.confirmInventoryMovement({id:row.id,companyId:companyId!});if(!result.success)throw new Error(result.error || '核验失败')}},'单据已核验，实际库存成本已锁定。')
   }
-  const generateCost=(row:InventoryMovement) => {
-    if(!writable || !confirmed(row) || !['销售出库','其他出库'].includes(row.movementType) || row.direction!=='outbound' || row.amount<=0 || !window.confirm('从出库单 '+row.billNo+' 生成成本结转待确认记录？'))return
+  const generateCost=async (row:InventoryMovement) => {
+    if(!writable || !confirmed(row) || !['销售出库','其他出库'].includes(row.movementType) || row.direction!=='outbound' || row.amount<=0 || !await confirmAction('从出库单 '+row.billNo+' 生成成本结转待确认记录？'))return
     void mutate(async()=>{if(!isTauri)return carryoverPreviewMovement(row.id,scope);const result=await inventoryMovementApi.createCostCarryoverFromInventoryMovement({id:row.id,companyId:companyId!});if(!result.success || !result.data)throw new Error(result.error || '生成成本结转失败');return result.data},'已取得成本结转记录；是否制证以实际关联凭证为准。')
   }
   const identity=(row:InventoryMovement)=><button type="button" aria-label={'查看出入库单 '+row.billNo} title="查看原单据" className="max-w-full break-words text-left font-mono text-[#145369] underline-offset-2 hover:underline dark:text-[#67c6df]" onClick={()=>setViewing({kind:'movement',id:row.id})}>{row.billNo}</button>

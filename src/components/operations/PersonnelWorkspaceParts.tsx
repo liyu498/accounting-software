@@ -1,3 +1,4 @@
+import { confirmAction } from '../ui/ConfirmDialog'
 import { Search } from 'lucide-react'
 import { useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
@@ -36,12 +37,12 @@ export function EmployeePicker({ employees, value, disabled = false, onChange }:
 }
 export function PersonnelForm({ title, label, draft, saving, notice, onClose, onSubmit, children, submitLabel }: { title: string; label: string; draft: unknown; saving: boolean; notice: string | null; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; children: ReactNode; submitLabel: string }) {
   const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的修改？'))) onClose() }
-  return <DocumentDialog title={title} label={label} onClose={close} busy={saving} width="max-w-2xl">
+  const close = async () => { if (!saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的修改？' }))) onClose() }
+  return <DocumentDialog title={title} label={label} onClose={() => void close()} busy={saving} width="max-w-2xl">
     <form onSubmit={onSubmit}>
       {notice && <p role="alert" className="px-4 py-2 text-xs">{notice}</p>}
       <fieldset disabled={saving} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">{children}</fieldset>
-      <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className={personnelButton}>取消</button><button type="submit" disabled={saving} className={personnelButton + ' bg-[#145369] text-white hover:bg-[#0f4052] dark:hover:bg-[#0f4052]'}>{saving ? '保存中...' : submitLabel}</button></footer>
+      <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={() => void close()} className={personnelButton}>取消</button><button type="submit" disabled={saving} className={personnelButton + ' bg-[#145369] text-white hover:bg-[#0f4052] dark:hover:bg-[#0f4052]'}>{saving ? '保存中...' : submitLabel}</button></footer>
     </form>
   </DocumentDialog>
 }

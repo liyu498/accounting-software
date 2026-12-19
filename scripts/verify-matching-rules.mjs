@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -154,12 +155,12 @@ try {
   await root.getByRole('button', { name: '编辑规则 发票用途规则', exact: true }).first().click(); await editor.getByRole('textbox', { name: '规则名称', exact: true }).fill('当前范围未提交输入')
   await page.evaluate(() => window.__ruleReleaseWrite()); await expect.poll(() => page.evaluate(() => window.__ruleCompleted.includes('old-write'))).toBe(true); await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))); await expect(editor.getByRole('textbox', { name: '规则名称', exact: true })).toHaveValue('当前范围未提交输入')
   await editor.getByRole('button', { name: '保存规则', exact: true }).click(); await expect(editor.getByRole('alert')).toContainText('已发生变化')
-  page.once('dialog', dialog => dialog.accept()); await editor.getByRole('button', { name: '取消', exact: true }).click(); await root.getByRole('button', { name: '刷新规则', exact: true }).click(); await expect(root.getByRole('button', { name: '编辑规则 迟到保存的规则', exact: true }).first()).toBeVisible()
+   await editor.getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page); await root.getByRole('button', { name: '刷新规则', exact: true }).click(); await expect(root.getByRole('button', { name: '编辑规则 迟到保存的规则', exact: true }).first()).toBeVisible()
   await root.getByRole('button', { name: '编辑规则 迟到保存的规则', exact: true }).first().click(); await editor.getByRole('textbox', { name: '规则名称', exact: true }).fill('回读异常的保存')
   await flag('__ruleReplyMismatch', true); await editor.getByRole('button', { name: '保存规则', exact: true }).click(); await expect(editor.getByRole('alert')).toContainText('回读定义不一致'); await flag('__ruleReplyMismatch', false)
   const writesAfterMismatch = await page.evaluate(() => window.__ruleCalls.filter(row => row.command === 'update_matching_rule').length)
   await editor.getByRole('button', { name: '保存规则', exact: true }).click(); await expect(editor.getByRole('alert')).toContainText('已发生变化'); assert.equal(await page.evaluate(() => window.__ruleCalls.filter(row => row.command === 'update_matching_rule').length), writesAfterMismatch)
-  page.once('dialog', dialog => dialog.accept()); await editor.getByRole('button', { name: '取消', exact: true }).click()
+   await editor.getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page);
   await navigate('/settings/cash-flow-mapping'); await expect(root.getByRole('button', { name: '新增规则', exact: true })).toBeEnabled(); await root.getByRole('button', { name: '新增规则', exact: true }).click()
   await expect(editor.getByRole('checkbox', { name: '启用此规则', exact: true })).not.toBeChecked(); await editor.getByRole('textbox', { name: '规则名称', exact: true }).fill('人工新增现金映射')
   await source.fill('往来根'); await source.press('Enter'); await editor.getByRole('combobox', { name: '规则报表项目', exact: true }).selectOption('CF1'); await editor.getByRole('button', { name: '保存规则', exact: true }).click(); await expect(editor).toHaveCount(0)

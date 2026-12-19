@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import {
   ArrowLeft,
   BookTemplate,
@@ -1945,7 +1946,7 @@ function VoucherEntryWorkspace({ mode }: { mode: "create" | "edit" }) {
             </button>
             <button
               type="button"
-              onClick={() => { if (!dirty || window.confirm('重新读取将放弃当前未保存的修改，是否继续？')) { clearWorkspaceDraft(sessionKey); void load(); } }}
+              onClick={async () => { if (!dirty || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '重新读取将放弃当前未保存的修改，是否继续？' })) { clearWorkspaceDraft(sessionKey); void load(); } }}
               className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-[#344254] dark:bg-[#141b23] dark:text-slate-200 dark:hover:bg-[#1c2430]"
             >
               <RefreshCw className="h-3.5 w-3.5" />

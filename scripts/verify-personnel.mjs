@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium } from 'playwright'
@@ -187,8 +188,8 @@ try {
       const createCommand = route.key === 'payroll' ? 'create_payroll_record' : 'create_social_security_record'
       const finalPayload = await page.evaluate(command => window.__personnelCalls.filter(row => row.command === command).at(-1).args.input, createCommand)
       assert.equal(finalPayload.employee_id, 'employee5')
-      page.once('dialog', dialog => dialog.accept())
       await finalEditor.getByRole('button', { name: '取消', exact: true }).click()
+      await chooseConfirmation(page)
       await page.evaluate(() => { window.__personnelWriteFail = false; window.__personnelOnlyInactive = false })
       await page.getByRole('button', { name: '刷新', exact: true }).click()
       await page.evaluate(() => window.__personnelFutureEntry = true)
@@ -218,8 +219,8 @@ try {
       await page.evaluate(() => { window.__personnelHoldWrite = false; window.__releasePersonnelWrite() })
       await page.waitForFunction(({ command, count }) => window.__personnelCompleted.filter(value => value === 'write:' + command).length > count, { command: route.command, count: previousWrites })
       await expect(fresh).toBeVisible(); await expect(fresh.getByLabel(route.field, { exact: true })).toHaveValue(route.value)
-      page.once('dialog', dialog => dialog.accept())
       await fresh.getByRole('button', { name: '取消', exact: true }).click()
+      await chooseConfirmation(page)
       await page.evaluate(() => window.__personnelDelayOld = true)
       const oldReturns = await page.evaluate(() => window.__personnelCompleted.filter(value => value === 'old').length)
       const count = await page.evaluate(() => window.__personnelCalls.length)

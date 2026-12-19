@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -63,7 +64,7 @@ try{
   let scenes=0,xlsxDownloads=0
   const audit=async(label,dialog=false)=>{if(process.env.DIRECTORY_SKIP_AUDIT==='1')return;for(const theme of ['light','dark']){await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);for(const width of [1440,1024,390]){await page.setViewportSize({width,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,label+': page overflow');const target=dialog?page.getByRole('dialog',typeof dialog==='string'?{name:dialog,exact:true}:{}):page.locator('main').last();assert.equal(await target.evaluate(node=>node.scrollWidth>node.clientWidth+1),false,label+': content overflow');const result=await new AxeBuilder({page}).include(typeof dialog==='string'?'dialog[aria-label="'+dialog+'"]':dialog?'dialog[open]':'main').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();assert.deepEqual(result.violations.map(row=>({id:row.id,nodes:row.nodes.map(node=>node.target)})),[],label+': accessibility');if(theme==='dark'&&[1440,390].includes(width))await page.screenshot({path:'output/playwright/directory-'+label+'-'+width+'.png',fullPage:true});scenes++}}await page.setViewportSize({width:1440,height:1000})}
   const flag=(key,value)=>page.evaluate(([key,value])=>window[key]=value,[key,value])
-  const discard=async()=>{page.once('dialog',dialog=>dialog.accept());await modal.getByRole('button',{name:'取消',exact:true}).click()}
+  const discard=async()=>{await modal.getByRole('button',{name:'取消',exact:true}).click(); await chooseConfirmation(page);}
   for(const [path,title,view] of [['/settings/contracts','合同台账','查看合同 CT-01'],['/settings/tags','标签档案','查看标签 标签原始定义']]){
     if(process.env.DIRECTORY_PAGE&&process.env.DIRECTORY_PAGE!==path)continue
     await go(path);await expect(root.getByRole('heading',{name:title,exact:true})).toBeVisible()

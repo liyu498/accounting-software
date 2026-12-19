@@ -28,7 +28,7 @@
 [ Summary Strip（可选，最多 4 项真实指标） ]
 [ Filter Toolbar: 互斥分段筛选 + 条件选择 | 搜索框 ]
 [ Data Surface: @container 表格 + 窄屏卡片 / DetailDrawer / RowActionMenu ]
-[ Footer: OperationalPagination + <details>规则与日志</details> ]
+[ Footer: OperationalPagination；规则与日志从顶部工具栏 WorkspaceRulesButton 打开 ]
 ```
 - **复用的现有组件**：`<列出具体文件，如 DetailDrawer / DocumentDialog / LedgerAnalysisTables 等>`
 - **表头差异化检查**：`<若复用现有组件，列明本路由独有的表头列名，确保通过 verify:route-content>`

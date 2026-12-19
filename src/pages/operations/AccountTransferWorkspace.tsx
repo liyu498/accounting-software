@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArrowRight, FilePenLine, FilePlus2, Plus, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
@@ -145,10 +146,10 @@ function FundingPicker({ label, value, accounts, onChange }: { label: string; va
 
 function TransferEditor({ draft, editing, saving, notice, accounts, subjects, onChange, onClose, onSubmit }: { draft: TransferDraft; editing: boolean; saving: boolean; notice: string | null; accounts: CompanyAccount[]; subjects: AccountCode[]; onChange: (draft: TransferDraft) => void; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
   const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的转账修改？'))) onClose() }
+  const close = async () => { if (!saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的转账修改？' }))) onClose() }
   let figures = null
   try { if (draft.amount.trim()) figures = transferFigures({ amount: Number(draft.amount), fee: Number(draft.fee || 0) }) } catch { /* Keep incomplete numeric input editable. */ }
-  return <DocumentDialog title={editing ? '编辑账户转账' : '登记账户转账'} label="账户转账编辑" width="max-w-3xl" busy={saving} onClose={close}><form onSubmit={onSubmit}>
+  return <DocumentDialog title={editing ? '编辑账户转账' : '登记账户转账'} label="账户转账编辑" width="max-w-3xl" busy={saving} onClose={() => void close()}><form onSubmit={onSubmit}>
     {notice && <p role="alert" className="px-4 py-3 text-sm text-red-700 dark:text-red-300">{notice}</p>}
     <fieldset disabled={saving} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">
       <label className="grid gap-1">转账日期<input aria-label="转账日期" type="date" required value={draft.transferDate} onChange={event => onChange({ ...draft, transferDate: event.target.value })} className={input} /></label>
@@ -159,6 +160,6 @@ function TransferEditor({ draft, editing, saving, notice, accounts, subjects, on
       {Number(draft.fee) > 0 && <div className="min-w-0 sm:col-span-2"><p>手续费明细科目</p><VoucherAccountCombobox compact label="手续费明细科目" value={draft.feeSubjectCode} options={subjects} onChange={feeSubjectCode => onChange({ ...draft, feeSubjectCode })} /></div>}
       <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-3 text-sm sm:col-span-2 dark:border-[#26303d]"><span>转出合计</span><strong className="tabular-nums">{figures ? money(figures.outflow) : '—'}</strong></div>
     </fieldset>
-    <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className={button}>取消</button><button type="submit" disabled={saving} className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50">{saving ? '保存中...' : '保存转账'}</button></footer>
+    <footer className="flex justify-end gap-2 border-t border-slate-200 p-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={() => void close()} className={button}>取消</button><button type="submit" disabled={saving} className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-50">{saving ? '保存中...' : '保存转账'}</button></footer>
   </form></DocumentDialog>
 }

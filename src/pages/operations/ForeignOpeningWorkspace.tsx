@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { Eye, FilePenLine, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
@@ -64,7 +65,7 @@ export function ForeignOpeningWorkspace() {
   })
   const refresh=async()=>{setEditor(null);setRemoving(null);setView(null);setError('');const stamp=state.captureScope();await state.refresh();if(state.isCurrent(stamp))setUncertain(false)}
   const open=(original:Opening|null)=>{if(!writable||original&&data?.financial_finalized_at)return;setError('');setEditor({original:original?structuredClone(original):null,changed:false,draft:original?{accountCode:original.account_code,baseCurrencyBalance:String(original.base_currency_balance),source:original.source,allocations:original.allocations.map(line=>({currencyId:line.currency_id,originalBalance:String(line.original_balance),baseBalance:String(line.base_balance)}))}:structuredClone(blank)})}
-  const close=()=>{if(!busy&&(!editor?.changed||window.confirm('放弃尚未保存的修改？')))setEditor(null)}
+  const close=async ()=>{if(!busy&&(!editor?.changed||await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的修改？' })))setEditor(null)}
   const change=(patch:Partial<Draft>)=>setEditor(current=>current?{...current,changed:true,draft:{...current.draft,...patch}}:current)
   const save=async(event:FormEvent)=>{
     event.preventDefault();if(!writable||!data||(!editor&&!removing)||pending.current||removing&&!ack)return

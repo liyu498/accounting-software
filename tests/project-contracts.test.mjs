@@ -1951,7 +1951,7 @@ test("voucher workspace exposes the desktop import review workflow", () => {
   assert.match(dialog, /download_voucher_template/);
   assert.match(dialog, /@tauri-apps\/plugin-dialog/);
   assert.match(dialog, /role="dialog"/);
-  assert.match(dialog, /window\.confirm/);
+  assert.match(dialog, /if \(!await confirmAction\([\s\S]*?\)\) return[\s\S]*?invoke<ImportResult>\('import_vouchers'/);
 });
 
 test("voucher import also supports bounded browser-local Excel review and draft creation", () => {

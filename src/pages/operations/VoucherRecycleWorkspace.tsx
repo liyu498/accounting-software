@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArchiveRestore, ArrowLeft, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -89,7 +90,7 @@ export function VoucherRecycleWorkspace() {
 
   const restore = async (voucher: Voucher) => {
     if (!companyId || !ready || restoringId !== null) return;
-    if (!window.confirm("确认恢复凭证 " + voucher.voucher_number + " 到原账期 " + voucher.voucher_date.slice(0, 7) + " 吗？原分录与凭证号保持不变。")) return;
+    if (!await confirmAction("确认恢复凭证 " + voucher.voucher_number + " 到原账期 " + voucher.voucher_date.slice(0, 7) + " 吗？原分录与凭证号保持不变。")) return;
     const request = ++actionRef.current;
     const active = () => companyRef.current === companyId && actionRef.current === request;
     setRestoringId(voucher.id);

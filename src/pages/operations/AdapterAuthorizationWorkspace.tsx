@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import {
   Building2,
   CircleAlert,
@@ -392,9 +393,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
     }
     if (
       typeof window !== "undefined" &&
-      !window.confirm(
-        `确认停用渠道“${record.adapterCode}”吗？历史导入、对账和审计记录不会删除。`,
-      )
+      !await confirmAction(`确认停用渠道“${record.adapterCode}”吗？历史导入、对账和审计记录不会删除。`)
     )
       return;
     try {
@@ -479,9 +478,7 @@ function AdapterAuthorizationWorkspace({ type }: { type: AdapterType }) {
     }
     if (
       typeof window !== "undefined" &&
-      !window.confirm(
-        `确认使用本机环境变量 ${connectionConfig.credentialEnv} 向“${connectionConfig.providerName}”发起一次授权验证吗？`,
-      )
+      !await confirmAction(`确认使用本机环境变量 ${connectionConfig.credentialEnv} 向“${connectionConfig.providerName}”发起一次授权验证吗？`)
     )
       return;
     setVerifying(true);

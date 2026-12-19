@@ -69,7 +69,6 @@ try {
   }, data)
   const page = await context.newPage()
   page.setDefaultTimeout(10000)
-  page.on('dialog', dialog => dialog.accept())
   await page.route('**/__source-test', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module">
     import {injectIntoGlobalHook} from '/@react-refresh'; injectIntoGlobalHook(window); window.$RefreshReg$=()=>{}; window.$RefreshSig$=()=>type=>type;
     const {useAuthStore}=await import('/src/stores/authStore.ts'); useAuthStore.setState({isAuthenticated:true,user:{id:'source-reviewer',username:'ui-reviewer',realName:'隔离验收员',role:'admin',roleId:null,permissions:[]}});
@@ -210,6 +209,7 @@ try {
     await page.waitForFunction(count => window.__sourceCompleted.filter(value => value === 'write').length > count, completed)
     await expect(editor).toBeVisible()
     await editor.getByRole('button', { name: '关闭窗口', exact: true }).click()
+    await expect(editor).toHaveCount(0)
     if (path.endsWith('input')) {
       await page.evaluate(() => { window.__sourceTaxFail = true })
       await page.getByRole('button', { name: '发票 ' + value + ' 更多操作', exact: true }).first().click()

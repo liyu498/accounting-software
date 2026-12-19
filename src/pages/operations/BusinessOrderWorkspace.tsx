@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { FilePenLine, FilePlus2, Plus, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
@@ -130,14 +131,14 @@ function StageLines({ row, mode }: { row: BusinessOrder; mode: BusinessOrderMode
 }
 function OrderEditor({ mode, draft, setDraft, editing, saving, notice, onClose, onSubmit }: { mode: BusinessOrderMode; draft: OrderDraft; setDraft: (draft: OrderDraft) => void; editing: boolean; saving: boolean; notice: string | null; onClose: () => void; onSubmit: (event: FormEvent) => void }) {
   const config = configs[mode]; const initial = useRef(JSON.stringify(draft))
-  const close = () => { if (!saving && (initial.current === JSON.stringify(draft) || window.confirm('放弃尚未保存的订单修改？'))) onClose() }
+  const close = async () => { if (!saving && (initial.current === JSON.stringify(draft) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的订单修改？' }))) onClose() }
   const change = (key: keyof OrderDraft, value: string) => setDraft({ ...draft, [key]: value })
   const fields: Array<[keyof OrderDraft, string, string]> = [['orderNo', '订单编号', 'text'], ['businessDate', '业务日期', 'date'], ['counterparty', config.party, 'text'], ['goodsName', '商品 / 服务', 'text'], ['amount', '订单金额', 'number'], ['sourceDocument', '来源单据登记', 'text']]
-  return <DocumentDialog title={(editing ? '编辑' : '新增') + config.noun} label={config.noun + '编辑'} width="max-w-2xl" busy={saving} onClose={close}><form onSubmit={onSubmit}>
+  return <DocumentDialog title={(editing ? '编辑' : '新增') + config.noun} label={config.noun + '编辑'} width="max-w-2xl" busy={saving} onClose={() => void close()}><form onSubmit={onSubmit}>
     {notice && <p role="alert" className="px-4 pt-3 text-sm text-red-700 dark:text-red-300">{notice}</p>}
     <fieldset disabled={saving} className="grid min-w-0 gap-4 p-4 text-xs sm:grid-cols-2">{fields.map(([key, label, type]) => <label key={key} className="grid min-w-0 gap-1">{label}<input aria-label={label} className={inputClass} required={key !== 'sourceDocument'} type={type} min={key === 'amount' ? '0.01' : undefined} max={key === 'amount' ? '99999999999.99' : undefined} step={key === 'amount' ? '0.01' : undefined} value={draft[key]} onChange={event => change(key, event.target.value)} /></label>)}
       <div className="grid min-w-0 gap-3 border-t border-slate-200 pt-3 sm:col-span-2 sm:grid-cols-3 dark:border-[#26303d]">{(['fulfillmentStatus', 'invoiceStatus', 'settlementStatus'] as const).map((key, index) => <label key={key} className="grid min-w-0 gap-1">{[config.fulfillment, config.invoice, config.settlement][index]}<select aria-label={[config.fulfillment, config.invoice, config.settlement][index]} value={draft[key]} onChange={event => change(key, event.target.value)} className={inputClass}>{[...new Set([...orderStages[mode][key], draft[key]])].map(value => <option key={value}>{value}</option>)}</select></label>)}</div>
     </fieldset>
-    <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} className={button} onClick={close}>取消</button><button type="submit" disabled={saving} className={button + ' bg-[#145369] text-white hover:bg-[#0f4052]'}>{saving ? '保存中...' : '保存订单'}</button></footer>
+    <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} className={button} onClick={() => void close()}>取消</button><button type="submit" disabled={saving} className={button + ' bg-[#145369] text-white hover:bg-[#0f4052]'}>{saving ? '保存中...' : '保存订单'}</button></footer>
   </form></DocumentDialog>
 }

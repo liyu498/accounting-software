@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { BadgeCheck, Bot, FileOutput, FilePlus2, FileText, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -251,7 +252,8 @@ export function OutputInvoiceWorkspace() {
   const deleteInvoice = async (invoice: Invoice) => {
     if (!writable || invoice.status !== 'pending') return
     const expected = captureScope()
-    if (!window.confirm(`确认删除待复核销项发票 ${invoice.invoiceNo}？此操作会同步删除其明细。`)) return
+    if (!await confirmAction({ title: '删除确认', confirmLabel: '确认删除', tone: 'danger', message: `确认删除待复核销项发票 ${invoice.invoiceNo}？此操作会同步删除其明细。` })) return
+    if (!isCurrent(expected)) return
     const result = await invoiceApi.delete(invoice.id, companyId)
     if (!isCurrent(expected)) return
     if (!result.success) {
@@ -331,18 +333,18 @@ function Placeholder({ message }: { message: string }) {
 
 function OutputInvoiceEditor({ draft, lineDrafts, editing, saving, notice, onChange, onLinesChange, onClose, onSubmit }: { draft: OutputInvoiceDraft; lineDrafts: InvoiceLineDraft[]; editing: boolean; saving: boolean; notice: string | null; onChange: (draft: OutputInvoiceDraft) => void; onLinesChange: (drafts: InvoiceLineDraft[]) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const initial = useRef(JSON.stringify([draft, lineDrafts]))
-  const close = () => { if (!saving && (initial.current === JSON.stringify([draft, lineDrafts]) || window.confirm('放弃尚未保存的发票修改？'))) onClose() }
+  const close = async () => { if (!saving && (initial.current === JSON.stringify([draft, lineDrafts]) || await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的发票修改？' }))) onClose() }
   const fields: Array<{ key: keyof OutputInvoiceDraft; label: string; type?: string; required?: boolean; min?: string; step?: string; span?: boolean }> = [
     { key: 'invoiceNo', label: '发票号码', required: true }, { key: 'invoiceCode', label: '发票代码' }, { key: 'invoiceDate', label: '开票日期', type: 'date', required: true }, { key: 'amount', label: '不含税收入', type: 'number', required: true, min: '0.01', step: '0.01' }, { key: 'taxAmount', label: '销项税额', type: 'number', min: '0', step: '0.01' }, { key: 'taxRate', label: '税率（%）', type: 'number', min: '0', step: '0.01' }, { key: 'buyerName', label: '购方名称', required: true }, { key: 'buyerTaxId', label: '购方税号' }, { key: 'sellerName', label: '销售方名称' }, { key: 'sellerTaxId', label: '销售方税号' }, { key: 'remarks', label: '货物/服务或业务备注', span: true },
   ]
-  return <DocumentDialog title={editing ? '编辑销项发票' : '登记销项发票'} label="销项发票编辑" onClose={close} busy={saving}>
+  return <DocumentDialog title={editing ? '编辑销项发票' : '登记销项发票'} label="销项发票编辑" onClose={() => void close()} busy={saving}>
     <form onSubmit={onSubmit}>
       {notice && <p role="alert" className="border-b border-slate-200 px-4 py-2 text-xs dark:border-[#26303d]">{notice}</p>}
       <fieldset disabled={saving} className="min-w-0">
         <div className="grid min-w-0 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">{fields.map(field => <label key={field.key} className={'grid min-w-0 gap-1 text-xs text-slate-600 dark:text-slate-300 ' + (field.span ? 'sm:col-span-2 lg:col-span-3' : '')}><span>{field.label}{field.required ? ' *' : ''}</span><input required={field.required} type={field.type || 'text'} min={field.min} step={field.step} value={draft[field.key]} onChange={event => onChange({ ...draft, [field.key]: event.target.value })} className="h-8 min-w-0 border border-slate-300 bg-transparent px-2 text-sm text-slate-900 dark:border-[#2e3a4a] dark:text-slate-100" /></label>)}</div>
         <InvoiceLineEditor drafts={lineDrafts} onChange={onLinesChange} headerAmount={draft.amount} headerTaxAmount={draft.taxAmount} disabled={saving} />
       </fieldset>
-      <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={close} className="h-8 rounded-md border border-slate-300 px-3 text-xs hover:bg-slate-50 dark:border-[#2d3a4b] dark:hover:bg-[#222c3a]">取消</button><button disabled={saving} type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-60">{saving ? '保存中...' : editing ? '保存修改' : '登记销项票'}</button></footer>
+      <footer className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-[#26303d]"><button type="button" disabled={saving} onClick={() => void close()} className="h-8 rounded-md border border-slate-300 px-3 text-xs hover:bg-slate-50 dark:border-[#2d3a4b] dark:hover:bg-[#222c3a]">取消</button><button disabled={saving} type="submit" className="h-8 rounded-md bg-[#145369] px-3 text-xs font-medium text-white hover:bg-[#0f4052] disabled:opacity-60">{saving ? '保存中...' : editing ? '保存修改' : '登记销项票'}</button></footer>
     </form>
   </DocumentDialog>
 }

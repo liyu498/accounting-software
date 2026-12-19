@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import {
   BadgeCheck,
@@ -558,12 +559,13 @@ function FinancialInitialBalanceWorkspace() {
   };
   const finalize = async () => {
     if (!companyId || !periodId || !canEdit || busy) return;
+    const target = scopeKey;
     await runChange("确认期初", async () => {
       if (isTauri) {
         const result = await validateInitialBalances(periodId, companyId);
         if (!result.is_balanced) throw new Error(result.message);
       }
-      if (!window.confirm("确认锁定 " + periodLabel + " 的财务期初及已登记辅助、外币期初吗？确认后不能直接修改。")) throw new DOMException("已取消确认。", "AbortError");
+      if (target !== currentScope.current || !await confirmAction("确认锁定 " + periodLabel + " 的财务期初及已登记辅助、外币期初吗？确认后不能直接修改。") || target !== currentScope.current) throw new DOMException("已取消确认。", "AbortError");
       if (isTauri) await finalizeInitialBalances(periodId, companyId);
       else {
         assertForeignOpeningPreviewReconciled(localStorage,companyId,periodId,periodLabel,loadBrowserInitialBalances());
@@ -573,7 +575,7 @@ function FinancialInitialBalanceWorkspace() {
     }, "财务期初已确认并锁定。");
   };
   const remove = async (row: InitialBalanceRow) => {
-    if (!companyId || !periodId || !canEdit || busy || !window.confirm("删除 " + row.account_code + " " + row.account_name + " 的期初草稿及其辅助期初分配？会计凭证不受影响。")) return;
+    if (!companyId || !periodId || !canEdit || busy || !await confirmAction({ title: '删除确认', confirmLabel: '确认删除', tone: 'danger', message: "删除 " + row.account_code + " " + row.account_name + " 的期初草稿及其辅助期初分配？会计凭证不受影响。" })) return;
     await runChange("删除期初", async () => {
       if (isTauri) await deleteInitialBalance(periodId, companyId, row.account_code);
       else {

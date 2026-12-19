@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium } from 'playwright'
@@ -121,12 +122,11 @@ try {
       await page.getByRole('button', { name: '刷新候选', exact: true }).click()
       await page.getByRole('button', { name: '复核发票 INV-1', exact: true }).click()
       await page.getByRole('combobox', { name: '目标凭证', exact: true }).selectOption('review-v204')
-      let confirmation = ''
-      page.once('dialog', dialog => { confirmation = dialog.message(); return dialog.dismiss() })
       await page.getByRole('button', { name: '确认人工关联', exact: true }).click()
+      const confirmation = await page.getByRole('alertdialog').innerText(); await chooseConfirmation(page, 'cancel')
       assert.match(confirmation, /金额差异为 0\.01 元/, 'one cent is a difference, not a reconciled amount')
-      page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '确认人工关联', exact: true }).click()
+      await chooseConfirmation(page)
       const row = page.getByRole('table').locator('tbody tr').filter({ has: page.getByRole('button', { name: '复核发票 INV-1', exact: true }) })
       await expect(row).toContainText('差异复核')
       const tinyDownloadEvent = page.waitForEvent('download')
@@ -153,17 +153,17 @@ try {
       await target.selectOption('review-v205')
       await auditScene('matching-candidate')
       const before = await page.evaluate(() => window.__reviewCalls.filter(row => row.command === 'match_invoice_to_voucher').length)
-      page.once('dialog', dialog => dialog.dismiss())
       await page.getByRole('button', { name: '确认人工关联', exact: true }).click()
+      await chooseConfirmation(page, 'cancel')
       assert.equal(await page.evaluate(() => window.__reviewCalls.filter(row => row.command === 'match_invoice_to_voucher').length), before)
       await page.evaluate(() => { window.__reviewWriteFail = true })
-      page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '确认人工关联', exact: true }).click()
+      await chooseConfirmation(page)
       await expect(page.getByRole('status').filter({ hasText: '模拟关联失败' })).toBeVisible()
       await expect(target).toHaveValue('review-v205')
       await page.evaluate(() => { window.__reviewWriteFail = false })
-      page.once('dialog', dialog => dialog.accept())
       await page.getByRole('button', { name: '确认人工关联', exact: true }).click()
+      await chooseConfirmation(page)
       await expect(page.locator('main table a[href="/vouchers/detail/review-v205"]')).toBeVisible()
       await page.getByRole('button', { name: '查看发票 INV-1', exact: true }).click()
       const detail = page.getByRole('dialog', { name: '进项发票详情', exact: true })

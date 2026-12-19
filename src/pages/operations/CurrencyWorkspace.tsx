@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { Calculator, Eye, FilePenLine, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -63,7 +64,7 @@ function CurrencyCatalogWorkspace() {
   const openCurrency=(row:Currency|null)=>{if(!writable)return;setFormError('');setEditor({kind:'currency',currency:row,original:row?structuredClone(row):null,changed:false,draft:{code:row?.code||(bundle.currencies.length?'':'CNY'),name:row?.name||(bundle.currencies.length?'':'人民币'),rate:String(row?.exchange_rate??1),isBase:row?row.is_base===1:!bundle.currencies.length,currencyId:'',rateDate:'',source:''}})}
   const openRate=(row:Currency)=>{if(!writable)return;const original=quote(row);setFormError('');setEditor({kind:'rate',currency:structuredClone(row),original:original?structuredClone(original):null,changed:false,draft:{code:'',name:'',isBase:false,currencyId:row.id,rate:original?String(original.exchange_rate):'',rateDate:original?.rate_date||period?.end_date||'',source:original?.source||''}})}
   const change=(key:keyof Draft,value:string|boolean)=>setEditor(current=>current?{...current,changed:true,draft:{...current.draft,[key]:value}}:current)
-  const closeEditor=()=>{if(!saving&&(!editor?.changed||window.confirm('放弃尚未保存的修改？')))setEditor(null)}
+  const closeEditor=async ()=>{if(!saving&&(!editor?.changed||await confirmAction({ title: '放弃未保存修改', confirmLabel: '放弃修改', cancelLabel: '继续编辑', tone: 'danger', message: '放弃尚未保存的修改？' })))setEditor(null)}
   const beginRemove=(row:Selection)=>{if(!writable)return;setRemoving(structuredClone(row));setAck(false);setFormError('')}
   const apply=async(event?:FormEvent)=>{
     event?.preventDefault();if(!writable||!companyId||!editor&&!removing||removing&&!ack)return

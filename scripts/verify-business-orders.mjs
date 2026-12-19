@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -178,7 +179,7 @@ try {
     await page.evaluate(() => { window.__orderHoldWrite = false; window.__releaseOrderWrite() })
     await page.waitForFunction(count => window.__orderCompleted.filter(row => row === 'write').length > count, writes)
     await expect(editor().getByLabel('来源单据登记', { exact: true })).toHaveValue('新表单不被旧保存关闭')
-    page.once('dialog', dialog => dialog.accept()); await editor().getByRole('button', { name: '取消', exact: true }).click()
+     await editor().getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page);
     await page.getByRole('button', { name: '生成凭证', exact: true }).first().click()
     const voucher = page.getByRole('table', { name: '凭证分录', exact: true })
     await expect(voucher.getByLabel('分录 1 会计科目', { exact: true })).toHaveValue(route.kind === 'purchase' ? '1405 · 测试科目1405' : '1122 · 测试科目1122')

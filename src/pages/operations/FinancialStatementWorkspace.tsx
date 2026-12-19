@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import {
   BarChart3,
@@ -841,7 +842,7 @@ function FinancialStatementWorkspace({ view }: { view: FinancialView }) {
   )
   const publishSnapshot = useCallback(async () => {
     if (!selectedCompanyId || !periodId || !snapshotType || !canPublishSnapshot) return
-    if (!window.confirm('发布后该版本将保持只读。确认按服务端当前取数结果发布报表快照？')) return
+    if (!await confirmAction('发布后该版本将保持只读。确认按服务端当前取数结果发布报表快照？')) return
     const request = ++publishRequest.current
     const active = () => scopeRef.current === scope && publishRequest.current === request
     setPublishing(true)

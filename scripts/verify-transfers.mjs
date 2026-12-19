@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -134,7 +135,7 @@ try {
   await editor().getByRole('button', { name: '保存转账', exact: true }).click()
   await expect(editor().getByRole('alert')).toContainText('当前账期')
   assert.equal(await page.evaluate(() => window.__transferCalls.filter(row => row.command === 'update_account_transfer').length), before)
-  page.once('dialog', dialog => dialog.accept()); await editor().getByRole('button', { name: '取消', exact: true }).click()
+   await editor().getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page);
   await page.getByRole('button', { name: '登记转账', exact: true }).click()
   await editor().getByLabel('银行流水编号', { exact: true }).fill('ZZ-NEW')
   await editor().getByLabel('转出账户', { exact: true }).selectOption('a0')
@@ -198,7 +199,7 @@ try {
   await page.evaluate(() => { window.__transferHoldWrite = false; window.__releaseTransferWrite() })
   await page.waitForFunction(count => window.__transferCompleted.filter(row => row === 'write').length > count, completedWrites)
   await expect(editor().getByLabel('银行流水编号', { exact: true })).toHaveValue('新表单不被关闭')
-  page.once('dialog', dialog => dialog.accept()); await editor().getByRole('button', { name: '取消', exact: true }).click()
+   await editor().getByRole('button', { name: '取消', exact: true }).click(); await chooseConfirmation(page);
   await page.getByRole('button', { name: '生成凭证', exact: true }).first().click()
   const voucher = page.getByRole('table', { name: '凭证分录', exact: true })
   await expect(voucher.getByLabel('分录 1 会计科目', { exact: true })).toHaveValue('TO · TO明细')

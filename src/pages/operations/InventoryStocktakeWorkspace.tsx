@@ -1,3 +1,4 @@
+import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
 import { ArrowLeft, Ban, CheckCircle2, FilePenLine, Plus, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
@@ -130,8 +131,8 @@ export function InventoryStocktakeWorkspace(){
       const result=await inventoryStocktakeApi.confirmInventoryStocktake({id:selected.id,companyId:companyId!,adjustmentAccountCode:adjustmentCode || undefined});if(!result.success||!result.data)throw new Error(result.error || '确认盘点失败');return result.data
     },'盘点已确认；库存调整已核验，有差异时关联调整凭证草稿。',()=>setEditMode(false))
   }
-  const voidDocument=(row:InventoryStocktake)=>{
-    if(!writable||row.status!=='草稿'||!window.confirm('确认作废盘点单 '+row.stocktakeNo+'？'))return
+  const voidDocument=async (row:InventoryStocktake)=>{
+    if(!writable||row.status!=='草稿'||!await confirmAction({ title: '作废确认', confirmLabel: '确认作废', tone: 'danger', message: '确认作废盘点单 '+row.stocktakeNo+'？' }))return
     void mutate(async()=>{if(!isTauri)return voidPreviewStocktake(row.id,scope,currentActorName());const result=await inventoryStocktakeApi.voidInventoryStocktake({id:row.id,companyId:companyId!});if(!result.success||!result.data)throw new Error(result.error || '作废失败');return result.data},'盘点单已作废，库存及凭证不变。',()=>setEditMode(false))
   }
   const openCount=(row:InventoryStocktakeLine)=>{if(!editingActive)return;setLineId(row.id);setCountDraft({actualQuantity:row.actualQuantity===null?'':String(row.actualQuantity),actualUnitCost:row.actualUnitCost===null?'':String(row.actualUnitCost),reason:row.reason || ''});begin('count')}

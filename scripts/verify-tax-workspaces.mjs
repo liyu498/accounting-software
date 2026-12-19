@@ -1,3 +1,4 @@
+import { chooseConfirmation } from './confirm-dialog.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { chromium, expect } from '@playwright/test'
@@ -208,7 +209,7 @@ try {
   await flag('__taxReleaseWrite',null);await flag('__taxDelayWrite',true);await editor.getByRole('button',{name:'保存本地事项',exact:true}).click();await expect.poll(()=>page.evaluate(()=>typeof window.__taxReleaseWrite)).toBe('function')
   await selectCompany('company-b');await expect(editor).toHaveCount(0);await selectCompany(data.company.id);await expect(root.getByRole('button',{name:'新增事项',exact:true})).toBeEnabled();await root.getByRole('button',{name:'编辑申报事项 增值税登记',exact:true}).first().click();await editor.getByRole('textbox',{name:'取数依据 / 人工复核说明',exact:true}).fill('新范围未提交输入')
   await page.evaluate(()=>window.__taxReleaseWrite());await expect.poll(()=>page.evaluate(()=>window.__taxCompleted.includes('old-write'))).toBe(true);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await expect(editor.getByRole('textbox',{name:'取数依据 / 人工复核说明',exact:true})).toHaveValue('新范围未提交输入');await editor.getByRole('button',{name:'保存本地事项',exact:true}).click();await expect(editor.getByRole('alert')).toContainText('变化')
-  page.once('dialog',dialog=>dialog.accept());await editor.getByRole('button',{name:'取消',exact:true}).click();await root.getByRole('button',{name:'刷新事项',exact:true}).click();await expect(root.getByRole('button',{name:'新增事项',exact:true})).toBeEnabled()
+  await editor.getByRole('button',{name:'取消',exact:true}).click(); await chooseConfirmation(page);await root.getByRole('button',{name:'刷新事项',exact:true}).click();await expect(root.getByRole('button',{name:'新增事项',exact:true})).toBeEnabled()
   await root.getByRole('button',{name:'本地确认 增值税登记',exact:true}).first().click();await confirm.getByRole('checkbox',{name:'确认已复核所选快照',exact:true}).check();await confirm.getByRole('button',{name:'确认本地申报',exact:true}).click();await expect(confirm).toHaveCount(0)
   const confirmed=await page.evaluate(()=>window.__taxTasks.find(row=>row.id==='vat'));assert.equal(confirmed.declaration_status,'confirmed');assert.equal(confirmed.adapter_code,'original-channel');assert.equal(confirmed.source_snapshot,'迟到保存的取数记录')
   await flag('__taxAuthorized',true);await root.getByRole('button',{name:'刷新事项',exact:true}).click();await root.getByRole('checkbox',{name:'选择事项 增值税登记',exact:true}).first().check();await expect(root.getByRole('button',{name:'提交税局',exact:true})).toBeEnabled()

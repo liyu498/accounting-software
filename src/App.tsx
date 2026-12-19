@@ -7,6 +7,7 @@ import { Dashboard } from './pages/Dashboard'
 import { Welcome } from './pages/Welcome'
 import { AppShell } from './components/layout/AppShell'
 import { ToastProvider } from './components/ui/Toast'
+import { ConfirmDialogHost } from './components/ui/ConfirmDialog'
 import type { AgencyModuleKind } from './pages/agency/AgencyModulePage'
 import { AgencyLayout } from './pages/agency/AgencyLayout'
 import { RoleManager } from './pages/settings/RoleManager'
@@ -220,9 +221,10 @@ function App() {
   return (
     <ToastProvider>
       <BrowserRouter>
+        <ConfirmDialogHost />
         <Suspense
           fallback={
-            <div className="min-h-screen bg-slate-50 dark:bg-[#0d0d0d]" role="status">
+            <div className="min-h-screen bg-[#f4f7fa] dark:bg-[#0b0f14]" role="status">
               <span className="sr-only">正在加载</span>
             </div>
           }
