@@ -60,3 +60,39 @@ export function writeBrowserSettlement(record, storage = globalThis.localStorage
   storage.setItem(key, JSON.stringify([next, ...data.filter(row => row.id !== record.id)]))
   return next
 }
+
+const settlementFields = [
+  ['id', 'id'], ['companyId', 'company_id'], ['period', 'period'], ['settlementType', 'settlement_type'],
+  ['settlementNo', 'settlement_no'], ['settlementDate', 'settlement_date'], ['counterparty', 'counterparty'],
+  ['invoiceNo', 'invoice_no'], ['transactionNo', 'transaction_no'], ['totalAmount', 'total_amount'],
+  ['settledAmount', 'settled_amount'], ['balanceAmount', 'balance_amount'], ['settlementMethod', 'settlement_method'],
+  ['owner', 'owner'], ['status', 'status'], ['sourceDocument', 'source_document'], ['createdAt', 'created_at'], ['updatedAt', 'updated_at'],
+]
+const asRaw = row => Object.fromEntries(settlementFields.map(([camel, raw]) => [raw, row[camel]]))
+const optional = value => typeof value === 'string' ? value.trim() || null : null
+
+export function runBrowserSettlementCommand(storage, command, filters, { assertOpen, now, id }) {
+  const rows = readBrowserSettlements(storage)
+  if (command === 'get_settlement_records') {
+    const { companyId, period, settlementType } = filters
+    if (!optional(companyId) || !['receivable', 'payable'].includes(settlementType)) throw new Error('账套或核销类型无效')
+    if (period != null && !/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(period)) throw new Error('核销账期无效')
+    return rows.filter(row => row.companyId === companyId && (period == null || row.period === period) && row.settlementType === settlementType)
+      .sort((a, b) => b.settlementDate.localeCompare(a.settlementDate) || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)).map(asRaw)
+  }
+  const input = filters.input || {}
+  const companyId = optional(input.company_id)
+  const previous = command === 'update_settlement_record' && rows.find(row => row.id === input.id && row.companyId === companyId)
+  if (command === 'update_settlement_record' && !previous) throw new Error('未找到当前账套的核销记录')
+  const period = previous?.period || input.period
+  assertOpen(companyId, period)
+  const row = {
+    id: previous?.id || id, companyId, period, settlementType: previous?.settlementType || input.settlement_type,
+    settlementNo: optional(input.settlement_no), settlementDate: input.settlement_date, counterparty: optional(input.counterparty),
+    invoiceNo: optional(input.invoice_no), transactionNo: optional(input.transaction_no), sourceDocument: optional(input.source_document),
+    totalAmount: input.total_amount, settledAmount: input.settled_amount, owner: optional(input.owner),
+    settlementMethod: optional(input.settlement_method) || '待人工核销', createdAt: previous?.createdAt || now, updatedAt: now,
+  }
+  const figures = validateSettlementFields(row, period)
+  return asRaw(writeBrowserSettlement({ ...row, balanceAmount: figures.balance, status: figures.status }, storage))
+}

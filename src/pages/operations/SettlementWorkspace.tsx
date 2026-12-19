@@ -1,15 +1,16 @@
 import { confirmAction } from '../../components/ui/ConfirmDialog'
 import { WorkspaceRulesButton } from '../../components/operations/WorkspaceRulesButton'
-import { FilePenLine, Plus, RefreshCw, Search } from 'lucide-react'
+import { FilePenLine, ListChecks, Plus, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { SettlementAutoMatchDialog } from '../../components/operations/SettlementAutoMatchDialog'
 import { DocumentDialog } from '../../components/operations/DocumentDialog'
 import { OperationalExportActions } from '../../components/operations/OperationalExportActions'
 import { OperationalPagination } from '../../components/operations/OperationalPagination'
 import { settlementRecordApi, type SettlementRecord } from '../../lib/api'
 import { loadBrowserPreviewOpenPeriod, previewPeriodLabel } from '../../lib/browserPreviewPeriod'
 import { documentErrorMessage } from '../../lib/documentRecordWorkflow.js'
-import { readBrowserSettlements, settlementDraftFromRecord, settlementDraftInput, settlementFigures, sumSettlementMoney, validateSettlementCollection, writeBrowserSettlement } from '../../lib/settlementRecordWorkflow.js'
+import { settlementDraftFromRecord, settlementDraftInput, settlementFigures, sumSettlementMoney, validateSettlementCollection } from '../../lib/settlementRecordWorkflow.js'
 import { paginateOperationalRows } from '../../lib/operationalPagination'
 import { isTauri } from '../../lib/tauri'
 import { useScopedCollection } from '../../lib/useScopedCollection'
@@ -46,10 +47,10 @@ export function SettlementWorkspace({ mode }: { mode: SettlementMode }) {
   useEffect(() => { if (companyId && !periods.some(row => row.company_id === companyId)) void fetchPeriods(companyId) }, [companyId, fetchPeriods, periods])
   const [horizon, setHorizon] = useState<Horizon>('period')
   const ownerKey = JSON.stringify([companyId, period, mode])
-  const scopeKey = JSON.stringify([companyId, period, mode, horizon])
+  const scopeKey = JSON.stringify([companyId, period, periodRecord?.id, mode, horizon])
   const queryPeriod = horizon === 'period' ? period : undefined
   const collection = useScopedCollection<SettlementRecord>(scopeKey, async () => {
-    const response = isTauri ? await settlementRecordApi.getSettlementRecords({ companyId: companyId!, period: queryPeriod, settlementType: mode }) : { success: true, data: readBrowserSettlements().filter((row: SettlementRecord) => row.companyId === companyId && (!queryPeriod || row.period === queryPeriod) && row.settlementType === mode) }
+    const response = await settlementRecordApi.getSettlementRecords({ companyId: companyId!, period: queryPeriod, settlementType: mode })
     if (!response.success) throw new Error('error' in response ? response.error : '读取核销登记失败')
     const rows = validateSettlementCollection(response.data, { companyId, period: queryPeriod, settlementType: mode })
     for (const field of ['totalAmount', 'settledAmount', 'balanceAmount']) sumSettlementMoney(rows.map((row: SettlementRecord) => row[field as keyof SettlementRecord]))
@@ -60,12 +61,13 @@ export function SettlementWorkspace({ mode }: { mode: SettlementMode }) {
   const [status, setStatus] = useState('all'); const [party, setParty] = useState(''); const [keyword, setKeyword] = useState('')
   const [page, setPage] = useState(1); const [pageSize, setPageSize] = useState(20)
   const [viewingId, setViewingId] = useState<string | null>(null)
+  const [autoScope, setAutoScope] = useState<string | null>(null)
   const [editing, setEditing] = useState<SettlementRecord | null | undefined>(undefined)
   const [editorScope, setEditorScope] = useState('')
   const [draft, setDraft] = useState<SettlementDraft>(() => blankDraft(''))
   const [saving, setSaving] = useState(false); const [notice, setNotice] = useState<string | null>(null)
   useEffect(() => { setHorizon('period'); setKeyword('') }, [ownerKey])
-  useEffect(() => { setViewingId(null); setEditing(undefined); setSaving(false); setNotice(null); setParty(''); setStatus('all'); setPage(1) }, [scopeKey])
+  useEffect(() => { setViewingId(null); setEditing(undefined); setAutoScope(null); setSaving(false); setNotice(null); setParty(''); setStatus('all'); setPage(1) }, [scopeKey])
   const groups = useMemo(() => {
     const map = new Map<string, SettlementRecord[]>()
     for (const row of records) { const name = row.counterparty.trim(); map.set(name, [...(map.get(name) || []), row]) }
@@ -108,13 +110,8 @@ export function SettlementWorkspace({ mode }: { mode: SettlementMode }) {
     } catch (failure) { setNotice(documentErrorMessage(failure)); return }
     const expected = collection.captureScope(); setSaving(true)
     try {
-      if (isTauri) {
-        const result = activeEditor ? await settlementRecordApi.updateSettlementRecord({ ...input, id: activeEditor.id }) : await settlementRecordApi.createSettlementRecord(input)
-        if (!result.success) throw new Error(result.error || '未知错误')
-      } else {
-        const now = new Date().toISOString()
-        writeBrowserSettlement({ ...activeEditor, ...input, id: activeEditor?.id || 'preview-settlement-' + crypto.randomUUID(), invoiceNo: input.invoiceNo || null, transactionNo: input.transactionNo || null, owner: input.owner || null, sourceDocument: input.sourceDocument || null, balanceAmount: settlementFigures(input).balance, createdAt: activeEditor?.createdAt || now, updatedAt: now })
-      }
+      const result = activeEditor ? await settlementRecordApi.updateSettlementRecord({ ...input, id: activeEditor.id }) : await settlementRecordApi.createSettlementRecord(input)
+      if (!result.success) throw new Error(result.error || '未知错误')
       if (!collection.isCurrent(expected)) return
       setEditing(undefined); setNotice('核销登记已保存。'); await collection.refresh()
     } catch (failure) { if (collection.isCurrent(expected)) setNotice('保存核销登记失败：' + documentErrorMessage(failure)) }
@@ -123,7 +120,7 @@ export function SettlementWorkspace({ mode }: { mode: SettlementMode }) {
   const identity = (row: SettlementRecord) => <><button type="button" aria-label={'查看' + config.title + ' ' + row.settlementNo} onClick={() => setViewingId(row.id)} className="break-all text-left font-medium text-[#145369] hover:underline dark:text-[#67c6df]">{row.settlementNo}</button><p className={'mt-1 ' + muted}>{row.settlementDate}</p>{horizon === 'outstanding' && <p className={'mt-1 ' + muted}>{row.period}</p>}</>
   const actions = (row: SettlementRecord) => <button type="button" aria-label={'编辑' + config.title + ' ' + row.settlementNo} title={'编辑' + config.title} disabled={!writable || saving || row.period !== period} className={button + ' w-8 px-0'} onClick={() => openEditor(row)}><FilePenLine className="h-3.5 w-3.5" /></button>
   return <main data-operational-export-root className="@container min-h-full min-w-0 bg-white text-slate-900 dark:bg-[#141b23] dark:text-slate-100">
-    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">{config.title}</h1><p className={'mt-1 break-words text-xs ' + muted}>{[company?.name, horizon === 'period' ? period : '全部账期当前未清 · 只读', periodRecord?.status === 'closed' && horizon === 'period' ? '已结账' : ''].filter(Boolean).join(' · ')}</p></div><div className="flex min-w-0 flex-wrap gap-2"><WorkspaceRulesButton><p className={'mt-2 max-w-[75ch] leading-6 ' + muted}>本台账登记单据总额和累计核销额，不自动生成或过账凭证。发票、流水、来源及经办人仅为文字登记，不代表实际匹配、到账、付款或审批。登记单位按名称分组，不等于客户档案身份去重；全部账期未清显示当前剩余金额，非历史余额快照。尚未记录逐次核销事件；已结账登记只读。</p><Link className="mt-2 inline-block text-[#145369] hover:underline dark:text-[#67c6df]" to="/settings/audit-log">系统操作日志</Link></WorkspaceRulesButton><OperationalExportActions sourceResource="bank" title={config.title + '登记台账'} companyName={company?.name} periodLabel={horizon === 'period' ? period : '全部账期当前未清'} exportHeaders={exportHeaders} exportRows={exportRows} disabled={!collection.ready} onNotice={setNotice} /><button type="button" className={button} disabled={saving} onClick={() => void collection.refresh()}><RefreshCw className="h-3.5 w-3.5" />刷新</button><button type="button" className={button + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!writable || saving} onClick={() => openEditor(null)}><Plus className="h-3.5 w-3.5" />新增{config.title}</button></div></header>
+    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-3 dark:border-[#26303d]"><div className="min-w-0"><h1 className="text-base font-semibold">{config.title}</h1><p className={'mt-1 break-words text-xs ' + muted}>{[company?.name, horizon === 'period' ? period : '全部账期当前未清 · 只读', periodRecord?.status === 'closed' && horizon === 'period' ? '已结账' : ''].filter(Boolean).join(' · ')}</p></div><div className="flex min-w-0 flex-wrap gap-2"><WorkspaceRulesButton><p className={'mt-2 max-w-[75ch] leading-6 ' + muted}>本台账登记单据总额和累计核销额，不自动生成或过账凭证。手工填写的来源仅作登记。单据自动核销使用本地发票和流水按往来单位先进先出预检，不执行银行收付款。登记单位按名称分组，不等于客户档案身份去重；全部账期未清显示当前剩余金额，非历史余额快照。尚未记录逐次核销事件；已结账登记只读。</p><Link className="mt-2 inline-block text-[#145369] hover:underline dark:text-[#67c6df]" to="/settings/audit-log">系统操作日志</Link></WorkspaceRulesButton><OperationalExportActions sourceResource="bank" title={config.title + '登记台账'} companyName={company?.name} periodLabel={horizon === 'period' ? period : '全部账期当前未清'} exportHeaders={exportHeaders} exportRows={exportRows} disabled={!collection.ready} onNotice={setNotice} /><button type="button" className={button} disabled={saving} onClick={() => void collection.refresh()}><RefreshCw className="h-3.5 w-3.5" />刷新</button><button type="button" className={button} disabled={!writable || saving} onClick={() => setAutoScope(scopeKey)}><ListChecks className="h-3.5 w-3.5" />单据自动核销</button><button type="button" className={button + ' border-transparent bg-[#145369] text-white hover:bg-[#0f4052]'} disabled={!writable || saving} onClick={() => openEditor(null)}><Plus className="h-3.5 w-3.5" />新增{config.title}</button></div></header>
     <nav aria-label="核销关联业务" className="flex flex-wrap gap-x-3 gap-y-1 border-b border-slate-200 px-3 py-2 text-xs dark:border-[#26303d]">{[[config.invoicePath, config.invoiceLink], ['/bank', mode === 'receivable' ? '收款流水' : '付款流水'], [config.reportPath, config.reportLink]].map(([path, label]) => <Link key={path} to={path} className="text-[#145369] hover:underline dark:text-[#67c6df]">{label}</Link>)}</nav>
     <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b border-slate-200 px-3 py-1.5 text-xs dark:border-[#26303d]">{[[config.total, money(totals.total)], ['累计核销额', money(totals.settled)], ['剩余金额', money(totals.balance)], ['未清登记', filteredRecords.filter(row => row.balanceAmount > 0).length + ' 笔']].map(([label, value]) => <div key={label} className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5"><dt className={'text-xs ' + muted}>{label}</dt><dd className="break-words font-semibold tabular-nums">{collection.ready ? value : '—'}</dd></div>)}</dl>
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-3 dark:border-[#26303d]"><div role="group" aria-label="核销查询范围" className="flex max-w-full flex-wrap gap-1">{([['period', '本期登记'], ['outstanding', '全部账期当前未清']] as Array<[Horizon, string]>).map(([key, label]) => <button key={key} type="button" aria-pressed={horizon === key} className={button + (horizon === key ? ' border-[#145369] bg-[#e9f3f6] font-semibold text-[#145369] dark:border-[#67c6df] dark:bg-[#1a232e] dark:text-[#67c6df]' : '')} onClick={() => setHorizon(key)}>{label}</button>)}</div><label className="min-w-0 text-xs">金额状态<select aria-label="金额状态" className={inputClass + ' mt-1'} value={status} onChange={event => setStatus(event.target.value)}>{['all', '待核销', '部分核销', ...(horizon === 'period' ? ['已核销'] : [])].map(value => <option key={value} value={value}>{value === 'all' ? '全部状态' : value}</option>)}</select></label><label className="min-w-0 flex-1 basis-52 @[68rem]:hidden"><span className="sr-only">登记单位</span><select aria-label="登记单位" className={inputClass} value={party} onChange={event => setParty(event.target.value)}><option value="">全部登记单位</option>{groups.map(row => <option key={row.name} value={row.name}>{row.name} · {row.count} 笔</option>)}</select></label><label className="relative min-w-0 flex-1 basis-64"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" /><input aria-label="搜索核销登记" className={inputClass + ' pl-8'} placeholder="核销编号 / 登记单位 / 发票 / 流水 / 经办人" value={keyword} onChange={event => setKeyword(event.target.value)} /></label></div>
@@ -138,6 +135,7 @@ export function SettlementWorkspace({ mode }: { mode: SettlementMode }) {
         <OperationalPagination page={settlementPage} onPageChange={setPage} onPageSizeChange={setPageSize} />
       </section>
     </div>}
+    {autoScope === scopeKey && writable && companyId && period && periodRecord && <SettlementAutoMatchDialog key={scopeKey} mode={mode} companyId={companyId} periodId={periodRecord.id} period={period} endDate={periodRecord.end_date} onClose={() => setAutoScope(null)} onComplete={message => { setAutoScope(null); setNotice(message); void collection.refresh() }} />}
     {viewing && collection.ready && <DocumentDialog title={config.title + '详情'} width="max-w-3xl" onClose={closeViewing}><div className="p-4"><div className="border-b border-slate-200 pb-3 dark:border-[#26303d]"><h2 className="break-all text-base font-semibold">{viewing.settlementNo}</h2><p className={'mt-1 text-xs ' + muted}>{viewing.settlementDate} · {viewing.period} · {settlementFigures(viewing).status}</p></div><AmountBand row={viewing} /><dl className="grid gap-4 text-sm sm:grid-cols-2">{[[config.party, viewing.counterparty], ['核销方式登记', viewing.settlementMethod || '未登记'], [config.invoice, viewing.invoiceNo || '未登记'], [config.transaction, viewing.transactionNo || '未登记'], ['经办人登记', viewing.owner || '未登记'], ['来源单据登记', viewing.sourceDocument || '未登记'], ['创建记录时间', viewing.createdAt || '未记录'], ['最近修改时间', viewing.updatedAt || '未记录']].map(([label, value]) => <div key={label} className="min-w-0"><dt className={'text-xs ' + muted}>{label}</dt><dd className="mt-1 break-words">{value}</dd></div>)}</dl></div></DocumentDialog>}
     {activeEditor !== undefined && <SettlementEditor key={scopeKey + (activeEditor?.id || 'new')} mode={mode} draft={draft} setDraft={setDraft} saving={saving} editing={Boolean(activeEditor)} notice={notice} onClose={() => setEditing(undefined)} onSubmit={saveRecord} />}
   </main>

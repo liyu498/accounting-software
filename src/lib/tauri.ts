@@ -2068,6 +2068,29 @@ async function browserInvoke<T>(
         right.transaction_date.localeCompare(left.transaction_date),
       ) as T;
   }
+  if ([
+    'get_bank_reconciliation_records', 'create_bank_reconciliation_record', 'update_bank_reconciliation_record',
+    'get_settlement_records', 'create_settlement_record', 'update_settlement_record',
+  ].includes(cmd)) {
+    const assertOpen = (companyId: string, label: string) => {
+      if (!companyId || !readBrowserPreviewPeriods().some(row => row.company_id === companyId && row.status === 'open' &&
+        `${row.period_year}-${String(row.period_month).padStart(2, '0')}` === label)) throw new Error('账期不存在或未开放，不能写入登记');
+    };
+    if (cmd.endsWith('settlement_record') || cmd === 'get_settlement_records') {
+      const { runBrowserSettlementCommand } = await import('./settlementRecordWorkflow.js');
+      return runBrowserSettlementCommand(browserStorage(), cmd, filters, { assertOpen, now, id: browserAgencyId('settlement') }) as T;
+    }
+    const { readBrowserReconciliations, writeBrowserReconciliation } = await import('./bankReconciliationPreview.js');
+    if (cmd === 'get_bank_reconciliation_records') {
+      return readBrowserReconciliations(browserStorage())
+        .filter((row: any) => row.company_id === filters.companyId && row.period === filters.period)
+        .sort((a: any, b: any) => b.reconciliation_date.localeCompare(a.reconciliation_date) || b.created_at.localeCompare(a.created_at)) as T;
+    }
+    return writeBrowserReconciliation(browserStorage(), input, {
+      update: cmd === 'update_bank_reconciliation_record', sources: data.bankTransactions,
+      assertOpen, now, id: browserAgencyId('bank-reconciliation'),
+    }) as T;
+  }
   if (cmd === "create_bank_transaction" || cmd === "update_bank_transaction") {
     const existing = cmd === "update_bank_transaction" ? data.bankTransactions.find(
       (record) => record.id === asPreviewText(input.id) && record.company_id === asPreviewText(input.company_id),
