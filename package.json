@@ -39,6 +39,7 @@
     "verify:rule-batch": "node scripts/verify-p5b-rule-voucher-batch.mjs",
     "verify:auto-reconcile": "node scripts/verify-p5c-reconciliation-and-settlement.mjs",
     "verify:tax-pipeline": "node scripts/verify-p5d-tax-and-agency-pipeline.mjs",
+    "verify:personnel-batch": "node scripts/verify-p6a-personnel-batch-and-iit.mjs",
     "verify:reconciliation": "node scripts/verify-reconciliation.mjs",
     "verify:bank-accounts": "node scripts/verify-bank-accounts.mjs",
     "verify:personnel": "node scripts/verify-personnel.mjs",

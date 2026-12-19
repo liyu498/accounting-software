@@ -33,7 +33,8 @@ import {
 import { readBrowserPreviewSettlementRules } from "./browserPreviewSettlementRules.js";
 import { persistSettlementRule, removeSettlementRule } from './settlementRuleWorkflow.js';
 import { validatePeriodCollection } from './periodSettingsWorkflow.js';
-import { readTaxPreviewDocument, saveTaxPreviewDocument, taxMoney } from './taxWorkflow.js';
+import { readTaxPreviewDocument, saveTaxPreviewDocument, taxMoney, taxPeriodPattern } from './taxWorkflow.js';
+import { payrollFigures, sumPersonnelMoney, validateDeductions } from './personnelWorkflow.js';
 import { exactAiAmount, readAiPreviewDocument, saveAiPreviewRecord } from './aiOperationsWorkflow.js';
 import { validateAutomationJobFailureCategory } from './automationJob.js';
 import { readCompanyProfilePreview, saveCompanyProfilePreview } from './companyProfileWorkflow.js';
@@ -159,7 +160,6 @@ const EMPTY_RESULTS: Record<string, unknown> = {
   get_auxiliary_categories: [],
   get_auxiliary_items: [],
   get_all_auxiliary_items: [],
-  get_special_deduction_records: [],
   get_bank_transactions: [],
   get_account_auxiliary_links: [],
   get_voucher_entry_auxiliaries: [],
@@ -622,6 +622,20 @@ type BrowserSocialSecurityRecord = {
   updated_at: string;
 };
 
+type BrowserSpecialDeductionRecord = {
+  id: string;
+  company_id: string;
+  employee_id: string;
+  deduction_type: string;
+  start_month: string;
+  end_month: string | null;
+  monthly_amount: number;
+  source: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+};
+
 type BrowserAgencyPreviewData = {
   approvalRecords?: unknown;
   agentL1Policies?: unknown;
@@ -639,6 +653,7 @@ type BrowserAgencyPreviewData = {
   employees: BrowserEmployee[];
   payrollRecords: BrowserPayrollRecord[];
   socialSecurityRecords: BrowserSocialSecurityRecord[];
+  specialDeductionRecords: BrowserSpecialDeductionRecord[];
 };
 
 type BrowserPreviewCompany = {
@@ -695,6 +710,7 @@ function emptyBrowserAgencyPreviewData(): BrowserAgencyPreviewData {
     employees: [],
     payrollRecords: [],
     socialSecurityRecords: [],
+    specialDeductionRecords: [],
   };
 }
 
@@ -759,6 +775,7 @@ function loadBrowserAgencyPreviewData(): BrowserAgencyPreviewData {
       socialSecurityRecords: Array.isArray(parsed.socialSecurityRecords)
         ? (parsed.socialSecurityRecords as BrowserSocialSecurityRecord[])
         : [],
+      specialDeductionRecords: Array.isArray(parsed.specialDeductionRecords) ? parsed.specialDeductionRecords : [],
     };
   } catch {
     return emptyBrowserAgencyPreviewData();
@@ -773,6 +790,24 @@ function saveBrowserAgencyPreviewData(data: BrowserAgencyPreviewData) {
   } catch {
     // Browser preview remains read-only when local storage is unavailable.
   }
+}
+
+function saveBrowserPersonnelRecords<K extends 'payrollRecords' | 'socialSecurityRecords' | 'specialDeductionRecords'>(key: K, rows: BrowserAgencyPreviewData[K]) {
+  const storage = browserStorage();
+  if (!storage) throw new Error('人员资料存储不可用');
+  const document = JSON.parse(storage.getItem(AGENCY_PREVIEW_STORAGE_KEY) ?? '{}');
+  if (!document || typeof document !== 'object' || Array.isArray(document) ||
+    (document[key] !== undefined && !Array.isArray(document[key]))) throw new Error('人员资料存储无效');
+  storage.setItem(AGENCY_PREVIEW_STORAGE_KEY, JSON.stringify({ ...document, [key]: rows }));
+}
+
+function assertBrowserPersonnelPeriodOpen(companyId: string, period: string, rows: Array<BrowserPayrollRecord | BrowserSocialSecurityRecord>) {
+  const target = readBrowserPreviewPeriods().find(row => row.company_id === companyId &&
+    `${row.period_year}-${String(row.period_month).padStart(2, '0')}` === period);
+  if (!target) throw new Error('账期不存在或不属于当前账套');
+  if (target.status !== 'open') throw new Error('账期已结账，不能新增或修改人员明细');
+  if (rows.some(row => row.company_id === companyId && row.period === period &&
+    (row.voucher_id != null || row.status === '已生成凭证'))) throw new Error('本期批次已关联凭证，不能新增或修改明细');
 }
 
 function asPreviewText(value: unknown, fallback = "") {
@@ -1874,30 +1909,26 @@ async function browserInvoke<T>(
       ) as T;
   }
   if (cmd === "create_payroll_record" || cmd === "update_payroll_record") {
-    const existing = data.payrollRecords.find(
-      (record) => record.id === asPreviewText(input.id),
-    );
+    const companyId = asPreviewText(input.company_id);
+    const existing = cmd === "update_payroll_record" ? data.payrollRecords.find(
+      (record) => record.id === asPreviewText(input.id) && record.company_id === companyId,
+    ) : undefined;
     if (cmd === "update_payroll_record" && !existing) {
       throw new Error("未找到需要更新的薪酬行");
     }
     if (existing?.voucher_id || existing?.status === "已生成凭证") {
       throw new Error("该薪酬行已关联凭证，不能修改");
     }
-    const companyId = asPreviewText(
-      input.company_id,
-      existing?.company_id || firstCompanyId,
-    );
-    const employeeId = asPreviewText(
-      input.employee_id,
-      existing?.employee_id || "",
-    );
-    const period = asPreviewText(input.period, existing?.period || "");
+    const employeeId = asPreviewText(input.employee_id);
+    const period = asPreviewText(input.period).trim();
     const employee = data.employees.find(
       (item) => item.id === employeeId && item.company_id === companyId,
     );
     if (!employee || !period) {
       throw new Error("请选择当前账套的人员和有效账期");
     }
+    assertBrowserPersonnelPeriodOpen(companyId, period, data.payrollRecords);
+    if (existing && existing.period !== period) assertBrowserPersonnelPeriodOpen(companyId, existing.period, data.payrollRecords);
     if (
       data.payrollRecords.some(
         (record) =>
@@ -1909,26 +1940,13 @@ async function browserInvoke<T>(
     ) {
       throw new Error("该人员当前账期已存在薪酬行");
     }
-    const baseSalary = asPreviewNumber(
-      input.base_salary,
-      existing?.base_salary || 0,
-    );
-    const bonus = asPreviewNumber(input.bonus, existing?.bonus || 0);
-    const taxAmount = asPreviewNumber(
-      input.tax_amount,
-      existing?.tax_amount || 0,
-    );
-    const socialPersonal = asPreviewNumber(
-      input.social_personal,
-      existing?.social_personal || 0,
-    );
-    const netSalary = baseSalary + bonus - taxAmount - socialPersonal;
-    if (
-      [baseSalary, bonus, taxAmount, socialPersonal, netSalary].some(
-        (value) => value < 0,
-      )
-    ) {
-      throw new Error("薪酬金额不能为负，且扣款不能超过应发金额");
+    const baseSalary = input.base_salary as number;
+    const bonus = (input.bonus ?? 0) as number;
+    const taxAmount = (input.tax_amount ?? 0) as number;
+    const socialPersonal = (input.social_personal ?? 0) as number;
+    const { net: netSalary, gross } = payrollFigures({ baseSalary, bonus, taxAmount, socialPersonal });
+    if (netSalary < 0 || gross >= 1e11) {
+      throw new Error("扣款不能超过应发金额，应发金额须小于一千亿元");
     }
     const record: BrowserPayrollRecord = {
       id: existing?.id || browserAgencyId("payroll"),
@@ -1943,7 +1961,7 @@ async function browserInvoke<T>(
       net_salary: netSalary,
       voucher_id: null,
       voucher_number: null,
-      status: "待确认",
+      status: existing?.status || "待确认",
       created_at: existing?.created_at || now,
       updated_at: now,
     };
@@ -1952,7 +1970,7 @@ async function browserInvoke<T>(
           item.id === existing.id ? record : item,
         )
       : [record, ...data.payrollRecords];
-    saveBrowserAgencyPreviewData(data);
+    saveBrowserPersonnelRecords('payrollRecords', data.payrollRecords);
     return record as T;
   }
 
@@ -1973,30 +1991,25 @@ async function browserInvoke<T>(
     cmd === "create_social_security_record" ||
     cmd === "update_social_security_record"
   ) {
-    const existing = data.socialSecurityRecords.find(
-      (record) => record.id === asPreviewText(input.id),
-    );
+    const companyId = asPreviewText(input.company_id);
+    const existing = cmd === "update_social_security_record" ? data.socialSecurityRecords.find(
+      (record) => record.id === asPreviewText(input.id) && record.company_id === companyId,
+    ) : undefined;
     if (cmd === "update_social_security_record" && !existing) {
       throw new Error("未找到需要更新的社保缴费资料");
     }
     if (existing?.voucher_id || existing?.status === "已生成凭证") {
       throw new Error("该社保缴费资料已关联凭证，不能修改");
     }
-    const companyId = asPreviewText(
-      input.company_id,
-      existing?.company_id || firstCompanyId,
-    );
-    const employeeId = asPreviewText(
-      input.employee_id,
-      existing?.employee_id || "",
-    );
-    const period = asPreviewText(input.period, existing?.period || "");
+    const employeeId = existing?.employee_id || asPreviewText(input.employee_id);
+    const period = existing?.period || asPreviewText(input.period).trim();
     const employee = data.employees.find(
       (item) => item.id === employeeId && item.company_id === companyId,
     );
     if (!employee || !period) {
       throw new Error("请选择当前账套的人员和有效账期");
     }
+    assertBrowserPersonnelPeriodOpen(companyId, period, data.socialSecurityRecords);
     if (
       data.socialSecurityRecords.some(
         (record) =>
@@ -2009,40 +2022,29 @@ async function browserInvoke<T>(
       throw new Error("该人员当前账期已存在社保缴费资料");
     }
     const amounts = {
-      contributionBase: asPreviewNumber(
-        input.contribution_base,
-        existing?.contribution_base || 0,
-      ),
-      companyAmount: asPreviewNumber(
-        input.company_amount,
-        existing?.company_amount || 0,
-      ),
-      personalAmount: asPreviewNumber(
-        input.personal_amount,
-        existing?.personal_amount || 0,
-      ),
-      fundAmount: asPreviewNumber(
-        input.fund_amount,
-        existing?.fund_amount || 0,
-      ),
+      contributionBase: input.contribution_base as number,
+      companyAmount: input.company_amount as number,
+      personalAmount: input.personal_amount as number,
+      fundAmount: input.fund_amount as number,
     };
     if (Object.values(amounts).some((value) => value < 0)) {
       throw new Error("社保缴费金额不能为负数");
     }
+    sumPersonnelMoney(Object.values(amounts));
     const record: BrowserSocialSecurityRecord = {
       id: existing?.id || browserAgencyId("social-security"),
       company_id: companyId,
       employee_id: employeeId,
       employee_name: employee.name,
       period,
-      city: asPreviewText(input.city, existing?.city || "") || null,
+      city: asPreviewText(input.city) || null,
       contribution_base: amounts.contributionBase,
       company_amount: amounts.companyAmount,
       personal_amount: amounts.personalAmount,
       fund_amount: amounts.fundAmount,
       voucher_id: null,
       voucher_number: null,
-      status: "待确认",
+      status: existing?.status || "待确认",
       created_at: existing?.created_at || now,
       updated_at: now,
     };
@@ -2051,8 +2053,47 @@ async function browserInvoke<T>(
           item.id === existing.id ? record : item,
         )
       : [record, ...data.socialSecurityRecords];
-    saveBrowserAgencyPreviewData(data);
+    saveBrowserPersonnelRecords('socialSecurityRecords', data.socialSecurityRecords);
     return record as T;
+  }
+
+  if (cmd === 'get_special_deduction_records' || cmd === 'create_special_deduction_record' || cmd === 'update_special_deduction_record') {
+    const companyId = asPreviewText(cmd === 'get_special_deduction_records' ? filters.companyId : input.company_id);
+    const people = data.employees.filter(row => row.company_id === companyId).map(row => ({
+      id: row.id, companyId, employeeCode: row.employee_code, name: row.name, idNo: row.id_no, department: row.department,
+      position: row.position, mobile: row.mobile, entryDate: row.entry_date, employmentStatus: row.employment_status,
+    }));
+    const person = (row: BrowserSpecialDeductionRecord) => people.find(employee => employee.id === row.employee_id);
+    const validate = (rows: BrowserSpecialDeductionRecord[], period: string) => validateDeductions(rows.map(row => ({
+      id: row.id, companyId: row.company_id, employeeId: row.employee_id, employeeName: person(row)?.name, deductionType: row.deduction_type,
+      startMonth: row.start_month, endMonth: row.end_month, monthlyAmount: row.monthly_amount,
+    })), { companyId, period, employees: people });
+    if (cmd === 'get_special_deduction_records') {
+      const period = asPreviewText(filters.period);
+      if (!taxPeriodPattern.test(period)) throw new Error('月份必须为有效的 YYYY-MM');
+      const rows = data.specialDeductionRecords.filter(row => row.company_id === companyId && person(row) &&
+        row.start_month <= period && (!row.end_month || row.end_month >= period));
+      validate(rows, period);
+      return rows.sort((a, b) => person(a)!.employeeCode.localeCompare(person(b)!.employeeCode) ||
+        a.deduction_type.localeCompare(b.deduction_type)).map(row => ({ ...row, employee_name: person(row)!.name })) as T;
+    }
+    const original = cmd === 'update_special_deduction_record' ? data.specialDeductionRecords.find(row =>
+      row.id === input.id && row.company_id === companyId) : undefined;
+    if (cmd === 'update_special_deduction_record' && !original) throw new Error('未找到当前账套专项扣除资料');
+    const record: BrowserSpecialDeductionRecord = {
+      id: original?.id || browserAgencyId('special-deduction'), company_id: companyId,
+      employee_id: original?.employee_id || asPreviewText(input.employee_id), deduction_type: asPreviewText(input.deduction_type).trim(),
+      start_month: asPreviewText(input.start_month).trim(), end_month: asPreviewText(input.end_month).trim() || null,
+      monthly_amount: input.monthly_amount as number, source: asPreviewText(input.source, '手工').trim(),
+      status: original?.status || '待确认', created_at: original?.created_at || now, updated_at: now,
+    };
+    validate([record], record.start_month);
+    if (data.specialDeductionRecords.some(row => row.id !== record.id && row.company_id === companyId &&
+      row.employee_id === record.employee_id && row.deduction_type === record.deduction_type && row.start_month === record.start_month)) {
+      throw new Error('同一人员的扣除类型与起始月份已存在');
+    }
+    saveBrowserPersonnelRecords('specialDeductionRecords', upsertBrowserAgencyRecord(data.specialDeductionRecords, record));
+    return { ...record, employee_name: person(record)!.name } as T;
   }
 
   if (cmd === "get_bank_transactions") {
